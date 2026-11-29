@@ -42,6 +42,23 @@ struct PanelSnapshotTests {
         }
     }
 
+    @Test(.enabled(if: PanelSnapshot.isEnabled))
+    @MainActor func renderCostPeriodSwitch() async throws {
+        let bundle = try #require(PanelTestResources.bundle)
+        AppFonts.register(from: bundle)
+        let directory = PanelSnapshot.outputDirectory
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            let fixture = PanelFixture(PanelScene(id: "154", title: "费用：30D → 今天",
+                                                  recent: .init(range: .thirtyDays, thirtyDaySpend: 125)))
+            defer { fixture.tearDown() }
+            try await fixture.prepare()
+            let frames = try await PanelSnapshot.renderCostPeriodSwitch(fixture: fixture, appearance: appearance)
+            try frames.before.write(to: directory.appendingPathComponent("154-\(name)-before.png"))
+            try frames.after.write(to: directory.appendingPathComponent("154-\(name)-after.png"))
+        }
+    }
+
     /// One hosting view, as in the app: switching the style in memory swaps
     /// the panel without rebuilding the window.
     @Test(.enabled(if: PanelSnapshot.isEnabled))
@@ -448,6 +465,7 @@ struct RecentUsageScene {
     var activityFails = false
     /// Today peaks at its first hour (`RecentUsageFixtures`).
     var peakAtMidnight = false
+    var thirtyDaySpend: Double?
     var loading: Loading = .none
     var preview = RecentUsagePreview()
 
@@ -500,9 +518,12 @@ final class PanelFixture {
             initialConfig: config,
             loadConfig: { config },
             usageFetcher: { _, _, range in
-                if recent != nil {
+                if let recent {
                     try await reads.waitIfHanging()
                     if await reads.fails { throw URLError(.timedOut) }
+                    if range == .days(30), let cost = recent.thirtyDaySpend {
+                        return PanelUsage.spend(cost).response(for: range, now: RecentUsageFixtures.now)
+                    }
                     return RecentUsageFixtures.response(for: range, empty: reads.empty,
                                                         peakAtMidnight: reads.peakAtMidnight)
                 }
@@ -715,6 +736,37 @@ enum PanelSnapshot {
     /// that height with the window's 16 pt corners and shadow.
     static func render(fixture: PanelFixture, maxHeight: CGFloat, scrolledToEnd: Bool = false,
                        scale: CGFloat = 2) async throws -> Data {
+        let host = try await panelHost(fixture: fixture, maxHeight: maxHeight)
+        if scrolledToEnd {
+            host.scrollToEnd()
+            try await host.settle()
+        }
+        return try host.png(scale: scale)
+    }
+
+    static func renderCostPeriodSwitch(fixture: PanelFixture, appearance: NSAppearance.Name) async throws
+        -> (before: Data, after: Data) {
+        // The host follows the requested appearance. The panel itself pins
+        // its dark palette in both appearances, as it does on screen.
+        let reported = HeightBox()
+        let host = try await panelHost(fixture: fixture, maxHeight: .infinity, appearance: appearance) {
+            reported.value = $0
+        }
+        let beforeHeight = try #require(reported.value)
+        let before = try host.png(scale: 2)
+        fixture.state.selectUsagePeriod(.today)
+        try await waitForDashboard { !fixture.state.isLoadingData && fixture.state.activity?.isHourly == true }
+        try await host.settle()
+        try await Task.sleep(for: .milliseconds(300))
+        try await host.settle()
+        #expect(reported.value == beforeHeight)
+        return (before, try host.png(scale: 2))
+    }
+
+    private static func panelHost(
+        fixture: PanelFixture, maxHeight: CGFloat, appearance: NSAppearance.Name = .darkAqua,
+        onPreferredHeightChange: @escaping (CGFloat) -> Void = { _ in }
+    ) async throws -> OffscreenHost<some View> {
         var preview = fixture.scene.recent?.preview ?? RecentUsagePreview()
         preview.now = RecentUsageFixtures.now
         let reported = HeightBox()
@@ -723,14 +775,15 @@ enum PanelSnapshot {
             .environment(\.recentUsagePreview, preview)
             .environmentObject(fixture.updater)
             .environment(\.modernQuotaPreview, fixture.scene.quotaPreview)
-        let probe = OffscreenHost(measuring, size: CGSize(width: ModernTheme.panelWidth, height: 2_000))
+        let probe = OffscreenHost(measuring, size: CGSize(width: ModernTheme.panelWidth, height: 2_000),
+                                  appearance: appearance)
         for _ in 0..<40 where reported.value == nil {
             try await probe.settle()
         }
         try await probe.settle()
         let height = try #require(reported.value)
 
-        let framed = ModernPanelView(maxHeight: maxHeight)
+        let framed = ModernPanelView(maxHeight: maxHeight, onPreferredHeightChange: onPreferredHeightChange)
             .environment(fixture.state)
             .environment(\.recentUsagePreview, preview)
             .environmentObject(fixture.updater)
@@ -745,7 +798,7 @@ enum PanelSnapshot {
             .padding(margin)
             .background(board)
         let size = CGSize(width: ModernTheme.panelWidth + 2 * margin, height: height + 2 * margin)
-        let host = OffscreenHost(framed, size: size)
+        let host = OffscreenHost(framed, size: size, appearance: appearance)
         try await host.settle()
         try await host.settle()
         if let action = fixture.afterFirstLayout {
@@ -753,11 +806,7 @@ enum PanelSnapshot {
             try await host.settle()
             try await host.settle()
         }
-        if scrolledToEnd {
-            host.scrollToEnd()
-            try await host.settle()
-        }
-        return try host.png(scale: scale)
+        return host
     }
 
     /// The details cards alone (135c–135e crops): the grid at the panel's
@@ -813,7 +862,7 @@ private final class OffscreenHost<Content: View> {
     private let window: NSWindow
     private let host: NSHostingView<Content>
 
-    init(_ content: Content, size: CGSize) {
+    init(_ content: Content, size: CGSize, appearance: NSAppearance.Name = .darkAqua) {
         _ = NSApplication.shared
         host = NSHostingView(rootView: content)
         host.sizingOptions = []
@@ -821,7 +870,7 @@ private final class OffscreenHost<Content: View> {
             contentRect: NSRect(origin: CGPoint(x: -20_000, y: -20_000), size: size),
             styleMask: [.borderless], backing: .buffered, defer: false
         )
-        window.appearance = NSAppearance(named: .darkAqua)
+        window.appearance = NSAppearance(named: appearance)
         window.isReleasedWhenClosed = false
         window.contentView = host
         host.frame = NSRect(origin: .zero, size: size)

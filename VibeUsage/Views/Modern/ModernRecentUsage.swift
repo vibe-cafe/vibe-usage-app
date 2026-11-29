@@ -9,9 +9,12 @@ struct RecentUsagePreview {
     var activityHovered = false
     var menu: UsageFilterMenuState.Submenu??
     var expandedFamilies: Set<String> = []
+    var reduceMotion: Bool?
     /// View tests: what the card settled on after each update.
     var onShow: (@MainActor (RecentUsageShown) -> Void)?
     var onActivityNumbers: (@MainActor (RecentUsageActivityShown) -> Void)?
+    /// What SwiftUI passes to the amount text during an update.
+    var onCostTransition: (@MainActor (ContentTransition, Animation?) -> Void)?
 }
 
 /// The 活跃 and AI 工时 figures as drawn (nil: a loading block), reported
@@ -26,6 +29,7 @@ struct RecentUsageShown: Equatable {
     enum Kind: Equatable { case loading, unavailable, figures, faded }
     let kind: Kind
     let cost: Double?
+    var rollsCost = false
 }
 
 extension EnvironmentValues {
@@ -59,9 +63,12 @@ enum RecentUsageStyle {
 struct ModernRecentUsageBody: View {
     @Environment(AppState.self) private var appState
     @Environment(\.recentUsagePreview) private var preview
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var keeper = UsageFiguresKeeper()
     @State private var figures = UsageFigures.loading
+    @State private var costRollPending = false
+    @State private var costRoll = 0
     @State private var builtAt = Date()
     @State private var builtRange = TimeRange.today
     /// The slots of the activity curve (period, terminal and tool; never the model).
@@ -111,16 +118,18 @@ struct ModernRecentUsageBody: View {
                 if previous.filters.sources != current.filters.sources || previous.filters.hostnames != current.filters.hostnames {
                     activity = nil
                 }
-                rebuild()
+                rebuild(from: previous, to: current)
             }
             .onChange(of: appState.activity) { _, latest in
                 if !isFaded { activity = latest }
             }
     }
 
-    private func rebuild() {
+    private func rebuild(from previous: RebuildKey, to current: RebuildKey) {
         let now = preview.now ?? Date()
-        figures = keeper.figures(appState, filters: filters, now: now)
+        let next = keeper.figures(appState, filters: filters, now: now)
+        let rollsCost = updateCostRoll(from: previous, to: current, next: next)
+        figures = next
         switch figures {
         case .figures(let snapshot, faded: false):
             builtAt = now
@@ -140,9 +149,41 @@ struct ModernRecentUsageBody: View {
             case .loading: report(RecentUsageShown(kind: .loading, cost: nil))
             case .unavailable: report(RecentUsageShown(kind: .unavailable, cost: nil))
             case .figures(let snapshot, let faded):
-                report(RecentUsageShown(kind: faded ? .faded : .figures, cost: snapshot.total.cost))
+                report(RecentUsageShown(kind: faded ? .faded : .figures, cost: snapshot.total.cost, rollsCost: rollsCost))
             }
         }
+    }
+
+    private func updateCostRoll(from previous: RebuildKey, to current: RebuildKey, next: UsageFigures) -> Bool {
+        guard !(preview.reduceMotion ?? reduceMotion), appState.modernPanel.hero == .cost,
+              previous.account == current.account, previous.presentation == current.presentation else {
+            costRollPending = false
+            return false
+        }
+        let periodChanged = previous.range != current.range ||
+            (current.range == .custom && (previous.from != current.from || previous.to != current.to))
+        if periodChanged || previous.filters != current.filters {
+            costRollPending = visibleCost(in: figures) != nil
+        }
+        // An uncached selection keeps its roll until the read ends. A cached
+        // selection consumes it now, even if the rounded amount stayed the same.
+        if case .figures(_, faded: true) = next { return false }
+        defer { costRollPending = false }
+        guard costRollPending, let oldCost = visibleCost(in: figures), let newCost = visibleCost(in: next),
+              oldCost != newCost else { return false }
+        let units = appState.modernPanel.usage
+        let oldText = RecentUsageNumber.cost(oldCost, units: units)
+        let newText = RecentUsageNumber.cost(newCost, units: units)
+        guard RecentUsageNumber.parts(oldText, dropsCentsFromHundred: true) !=
+              RecentUsageNumber.parts(newText, dropsCentsFromHundred: true) else { return false }
+        costRoll &+= 1
+        return true
+    }
+
+    private func visibleCost(in figures: UsageFigures) -> Double? {
+        guard case .figures(let snapshot, let faded) = figures,
+              !faded || !snapshot.series.isEmpty else { return nil }
+        return snapshot.total.cost
     }
 
     @ViewBuilder
@@ -164,20 +205,16 @@ struct ModernRecentUsageBody: View {
             let figures = RecentUsageFigures(total: snapshot.total, activity: activity?.summary, units: units)
             if isEmpty && faded {
                 loading(hero)
-            } else if isEmpty {
-                // 134s
-                HStack(alignment: .top, spacing: 0) {
-                    RecentUsageNumbers(figures: figures, hero: hero, activity: activity, isEmpty: true)
-                    emptyMessage
-                }
             } else {
                 HStack(alignment: .top, spacing: 0) {
                     // 134r: the old figures fade while the new period loads.
-                    RecentUsageNumbers(figures: figures, hero: hero, activity: activity, isEmpty: false,
-                                       isInteractive: !faded)
+                    RecentUsageNumbers(figures: figures, hero: hero, activity: activity, isEmpty: isEmpty,
+                                       isInteractive: !faded, costRoll: costRoll)
                         .opacity(faded ? 0.38 : 1)
                         .zIndex(1)
-                    if hero == .activeTime && activity == nil && appState.isLoadingActivity {
+                    if isEmpty {
+                        emptyMessage
+                    } else if hero == .activeTime && activity == nil && appState.isLoadingActivity {
                         RecentUsageLoadingPlot(showsLabel: true)
                     } else {
                         RecentUsagePlot(chart: makeChart(snapshot, hero: hero, units: units), isFaded: faded,
@@ -243,6 +280,7 @@ private struct RecentUsageNumbers: View {
     let activity: ActivityReport?
     let isEmpty: Bool
     var isInteractive = true
+    var costRoll = 0
 
     @State private var heroHovered = false
     @State private var activityHovered = false
@@ -282,7 +320,9 @@ private struct RecentUsageNumbers: View {
                 if let value {
                     RecentUsageBigNumber(
                         parts: RecentUsageNumber.parts(value, dropsCentsFromHundred: hero == .cost),
-                        isMuted: isEmpty
+                        isMuted: isEmpty,
+                        cost: hero == .cost ? figures.total?.cost : nil,
+                        costRoll: costRoll
                     )
                 } else {
                     RecentUsageHeroPlaceholder()
@@ -371,11 +411,22 @@ private struct RecentUsageNumbers: View {
 private struct RecentUsageBigNumber: View {
     let parts: [RecentUsageNumberPart]
     var isMuted = false
+    var cost: Double?
+    var costRoll = 0
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 0) {
-            ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
-                piece(part, next: index + 1 < parts.count ? parts[index + 1] : nil)
+        Group {
+            if let cost {
+                RecentUsageCostText(text: costText)
+                    .contentTransition(.numericText(value: cost))
+                    .animation(.easeInOut(duration: 0.28), value: costRoll)
+                    .transaction { $0.animation = nil }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                    ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
+                        piece(part, next: index + 1 < parts.count ? parts[index + 1] : nil)
+                    }
+                }
             }
         }
         .foregroundStyle(isMuted ? ModernTheme.text.opacity(0.3) : ModernTheme.text)
@@ -385,6 +436,32 @@ private struct RecentUsageBigNumber: View {
         // puts it, not the font's taller natural line.
         .frame(height: 58)
         .padding(.vertical, -7)
+    }
+
+    /// One Text lays out both versions of the amount during the roll, including
+    /// the decimal point and cents that can appear when the integer shrinks.
+    private var costText: Text {
+        let small = ModernTheme.mono(22, .light)
+        let secondary = isMuted ? ModernTheme.text.opacity(0.3) : ModernTheme.secondaryText
+        return parts.reduce(Text(verbatim: "")) { amount, part in
+            let run = Text(verbatim: part.text)
+            let styled: Text
+            switch part.role {
+            case .symbol:
+                styled = run.font(small)
+                    .foregroundStyle(isMuted ? ModernTheme.text.opacity(0.3) : ModernTheme.tertiaryText)
+                    .tracking(1)
+            case .integer:
+                styled = run.font(ModernTheme.mono(44, .light)).tracking(-2.64)
+            case .fraction:
+                let dot = Text(verbatim: ".").tracking(-3)
+                let cents = run.tracking(-1.1)
+                styled = Text("\(dot)\(cents)").font(small).foregroundStyle(secondary)
+            case .unit:
+                styled = run.font(small).foregroundStyle(secondary)
+            }
+            return Text("\(amount)\(styled)")
+        }
     }
 
     @ViewBuilder
@@ -413,6 +490,20 @@ private struct RecentUsageBigNumber: View {
                 .foregroundStyle(isMuted ? ModernTheme.text.opacity(0.3) : ModernTheme.secondaryText)
                 .padding(.leading, 2)
                 .padding(.trailing, next?.role == .integer ? 7 : 0)
+        }
+    }
+}
+
+private struct RecentUsageCostText: View {
+    @Environment(\.contentTransition) private var transition
+    @Environment(\.recentUsagePreview) private var preview
+    let text: Text
+
+    var body: some View {
+        if let report = preview.onCostTransition {
+            text.transaction { [transition] in report(transition, $0.animation) }
+        } else {
+            text
         }
     }
 }
