@@ -193,22 +193,24 @@ struct RecentUsageCardTests {
     }
 
     @Test(arguments: [false, true])
-    func smallNumbersRollOnceForASelectionIncludingLateActivity(reduceMotion: Bool) async throws {
+    func visibleTokenRollsOnSelectionButLateDurationsReplaceTheirPlaceholders(reduceMotion: Bool) async throws {
         let domain = TestPreferences.makeDomain("RecentUsageCard")
         defer { TestPreferences.remove(domain) }
         let reads = Reads()
-        reads.activeSeconds = 600
+        reads.activeSeconds = (19 * 60 + 5) * 60
         let state = makeState(reads, domain: domain)
         state.timeRange = .thirtyDays
         await state.fetchUsageData()
         try await waitForDashboard { state.activity != nil }
 
         var animated: [RecentUsageRow: ContentTransition] = [:]
-        let card = Card(state, reduceMotion: reduceMotion, onNumberTransition: { row, transition, animation in
-            if animation == .easeInOut(duration: 0.28) { animated[row] = transition }
-        })
+        var times: RecentUsageActivityShown?
+        let card = Card(state, reduceMotion: reduceMotion, onActivityNumbers: { times = $0 }) { row, transition, animation in
+            if animation != nil { animated[row] = transition }
+        }
         _ = try await card.update()
         #expect(animated.isEmpty)
+        #expect(times == RecentUsageActivityShown(active: "19h 05m", work: "38h 10m"))
 
         // The cost stays the same. Usage answers before activity; the two
         // time rows pass through loading blocks before their new numbers arrive.
@@ -219,16 +221,15 @@ struct RecentUsageCardTests {
         try await waitForDashboard { state.buckets.first?.totalTokens == 80 && reads.activityRead != nil }
         _ = try await card.update()
         let token: RecentUsageRow = .metric(.token)
-        #expect(animated == (reduceMotion ? [:] : [token: .numericText(value: 80)]))
+        let expected: [RecentUsageRow: ContentTransition] = reduceMotion ? [:] : [token: .numericText(value: 80)]
+        #expect(times == RecentUsageActivityShown(active: nil, work: nil))
+        #expect(animated == expected)
         reads.holdsActivity = false
         reads.activityRead?.resume()
         try await waitForDashboard { state.activity != nil }
         _ = try await card.update()
-        let expected: [RecentUsageRow: ContentTransition] = [
-            token: .numericText(value: 80), .metric(.activeTime): .numericText(value: 3_750),
-            .workTime: .numericText(value: 7_500)
-        ]
-        #expect(animated == (reduceMotion ? [:] : expected))
+        #expect(times == RecentUsageActivityShown(active: "1h 02m", work: "2h 05m"))
+        #expect(animated == expected)
 
         animated.removeAll()
         // A model filter only changes Token. An automatic refresh may change
@@ -245,7 +246,7 @@ struct RecentUsageCardTests {
         #expect(animated.isEmpty)
     }
 
-    @Test func subscriptionSelectionRollsTheRowsButReopenAndRelinkUpdateDirectly() async throws {
+    @Test func cachedSubscriptionSelectionRollsTheRowsButReopenAndRelinkUpdateDirectly() async throws {
         let domain = TestPreferences.makeDomain("RecentUsageCard")
         defer { TestPreferences.remove(domain) }
         let reads = Reads()
@@ -255,14 +256,20 @@ struct RecentUsageCardTests {
         await state.fetchUsageData()
         try await waitForDashboard { state.activity != nil }
 
+        // Warm both selections so the time rows stay visible across the switch.
+        reads.activeSeconds = 1_200
+        state.modernPanel.selectedSubscription = .claudeCode
+        try await waitForDashboard { state.activity?.summary?.activeSeconds == 1_200 }
+        state.modernPanel.selectedSubscription = nil
+        #expect(state.activity?.summary?.activeSeconds == 600)
+
         var animated: Set<RecentUsageRow> = []
         let card = Card(state, onNumberTransition: { row, _, animation in
             if animation != nil && row != .metric(.cost) { animated.insert(row) }
         })
         _ = try await card.update()
-        reads.activeSeconds = 1_200
         state.modernPanel.selectedSubscription = .claudeCode
-        try await waitForDashboard { state.activity?.summary?.activeSeconds == 1_200 }
+        #expect(state.activity?.summary?.activeSeconds == 1_200)
         _ = try await card.update()
         #expect(animated == [.metric(.token), .metric(.activeTime), .workTime])
 

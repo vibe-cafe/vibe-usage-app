@@ -591,35 +591,27 @@ private struct RecentUsageRowLabel: View {
         .onHover { isHovered = $0 }
     }
 
-    private var number: some View {
-        let reading = selection.flatMap { selection in
-            value.map { Reading(text: $0, amount: amount, selection: selection) }
-        }
-        let rolls = selection?.animates == true && selection != previous?.selection &&
-            previous?.amount != nil && amount != nil && previous?.text != value &&
-            !(preview.reduceMotion ?? reduceMotion)
-        // Keep the old glyphs behind the loading block. The new duration can
-        // then roll from the previous one even when activity answers after usage.
-        let text = value ?? previous?.text ?? "—"
-        return RecentUsageWords(text, spacing: 4.5, row: row)
-            .font(ModernTheme.mono(13, .medium))
-            .foregroundStyle(isMuted ? ModernTheme.secondaryText : ModernTheme.text)
-            .lineLimit(1)
-            .recentUsageRoll(amount: amount, trigger: text, animated: rolls)
-            .opacity(value == nil ? 0 : 1)
-            .accessibilityHidden(value == nil)
-            .frame(width: value == nil ? 42 : nil)
-            .overlay {
-                if value == nil {
-                    RoundedRectangle(cornerRadius: 3, style: .continuous)
-                        .fill(ModernTheme.placeholder)
-                        .frame(width: 42, height: 10)
-                        .accessibilityLabel("加载中")
+    @ViewBuilder private var number: some View {
+        if let value {
+            let reading = selection.map { Reading(text: value, amount: amount, selection: $0) }
+            let rolls = selection?.animates == true && selection != previous?.selection &&
+                previous?.amount != nil && amount != nil && previous?.text != value &&
+                !(preview.reduceMotion ?? reduceMotion)
+            RecentUsageWords(value, spacing: 4.5, row: row)
+                .font(ModernTheme.mono(13, .medium))
+                .foregroundStyle(isMuted ? ModernTheme.secondaryText : ModernTheme.text)
+                .lineLimit(1)
+                .recentUsageRoll(amount: amount, trigger: value, animated: rolls)
+                .onChange(of: reading, initial: true) { _, next in
+                    if let next { previous = next }
                 }
-            }
-            .onChange(of: reading, initial: true) { _, next in
-                if let next { previous = next }
-            }
+        } else {
+            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                .fill(ModernTheme.placeholder)
+                .frame(width: 42, height: 10)
+                .accessibilityLabel("加载中")
+                .onAppear { previous = nil }
+        }
     }
 }
 
