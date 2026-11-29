@@ -13,6 +13,8 @@ struct RecentUsagePreview {
     /// View tests: what the card settled on after each update.
     var onShow: (@MainActor (RecentUsageShown) -> Void)?
     var onActivityNumbers: (@MainActor (RecentUsageActivityShown) -> Void)?
+    /// What SwiftUI passes to the amount text during an update.
+    var onCostTransition: (@MainActor (ContentTransition, Animation?) -> Void)?
 }
 
 /// The 活跃 and AI 工时 figures as drawn (nil: a loading block), reported
@@ -413,9 +415,18 @@ private struct RecentUsageBigNumber: View {
     var costRoll = 0
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 0) {
-            ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
-                piece(part, next: index + 1 < parts.count ? parts[index + 1] : nil)
+        Group {
+            if let cost {
+                RecentUsageCostText(text: costText)
+                    .contentTransition(.numericText(value: cost))
+                    .animation(.easeInOut(duration: 0.28), value: costRoll)
+                    .transaction { $0.animation = nil }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                    ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
+                        piece(part, next: index + 1 < parts.count ? parts[index + 1] : nil)
+                    }
+                }
             }
         }
         .foregroundStyle(isMuted ? ModernTheme.text.opacity(0.3) : ModernTheme.text)
@@ -425,6 +436,32 @@ private struct RecentUsageBigNumber: View {
         // puts it, not the font's taller natural line.
         .frame(height: 58)
         .padding(.vertical, -7)
+    }
+
+    /// One Text lays out both versions of the amount during the roll, including
+    /// the decimal point and cents that can appear when the integer shrinks.
+    private var costText: Text {
+        let small = ModernTheme.mono(22, .light)
+        let secondary = isMuted ? ModernTheme.text.opacity(0.3) : ModernTheme.secondaryText
+        return parts.reduce(Text(verbatim: "")) { amount, part in
+            let run = Text(verbatim: part.text)
+            let styled: Text
+            switch part.role {
+            case .symbol:
+                styled = run.font(small)
+                    .foregroundStyle(isMuted ? ModernTheme.text.opacity(0.3) : ModernTheme.tertiaryText)
+                    .tracking(1)
+            case .integer:
+                styled = run.font(ModernTheme.mono(44, .light)).tracking(-2.64)
+            case .fraction:
+                let dot = Text(verbatim: ".").tracking(-3)
+                let cents = run.tracking(-1.1)
+                styled = Text("\(dot)\(cents)").font(small).foregroundStyle(secondary)
+            case .unit:
+                styled = run.font(small).foregroundStyle(secondary)
+            }
+            return Text("\(amount)\(styled)")
+        }
     }
 
     @ViewBuilder
@@ -437,13 +474,13 @@ private struct RecentUsageBigNumber: View {
                 .foregroundStyle(isMuted ? ModernTheme.text.opacity(0.3) : ModernTheme.tertiaryText)
                 .padding(.trailing, 1)
         case .integer:
-            digits(Text(part.text)
+            Text(part.text)
                 .font(ModernTheme.mono(44, .light))
-                .tracking(-2.64))
+                .tracking(-2.64)
         case .fraction:
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 Text(".").padding(.leading, -3).padding(.trailing, -4)
-                digits(Text(part.text).tracking(-1.1))
+                Text(part.text).tracking(-1.1)
             }
             .font(small)
             .foregroundStyle(isMuted ? ModernTheme.text.opacity(0.3) : ModernTheme.secondaryText)
@@ -455,16 +492,16 @@ private struct RecentUsageBigNumber: View {
                 .padding(.trailing, next?.role == .integer ? 7 : 0)
         }
     }
+}
 
-    @ViewBuilder
-    private func digits(_ text: Text) -> some View {
-        if let cost {
-            text
-                .contentTransition(.numericText(value: cost))
-                // Keep the animation inside the digits. The sign, colors
-                // and the fixed-width column take the current layout at once.
-                .animation(.easeInOut(duration: 0.28), value: costRoll)
-                .transaction { $0.animation = nil }
+private struct RecentUsageCostText: View {
+    @Environment(\.contentTransition) private var transition
+    @Environment(\.recentUsagePreview) private var preview
+    let text: Text
+
+    var body: some View {
+        if let report = preview.onCostTransition {
+            text.transaction { [transition] in report(transition, $0.animation) }
         } else {
             text
         }

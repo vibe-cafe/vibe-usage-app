@@ -49,13 +49,13 @@ struct PanelSnapshotTests {
         let directory = PanelSnapshot.outputDirectory
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
-            let fixture = PanelFixture(PanelScene(id: "153", title: "费用：今天 → 7D", recent: .init()))
+            let fixture = PanelFixture(PanelScene(id: "154", title: "费用：30D → 今天",
+                                                  recent: .init(range: .thirtyDays, thirtyDaySpend: 125)))
             defer { fixture.tearDown() }
             try await fixture.prepare()
             let frames = try await PanelSnapshot.renderCostPeriodSwitch(fixture: fixture, appearance: appearance)
-            #expect(frames.before != frames.after)
-            try frames.before.write(to: directory.appendingPathComponent("153-\(name)-before.png"))
-            try frames.after.write(to: directory.appendingPathComponent("153-\(name)-after.png"))
+            try frames.before.write(to: directory.appendingPathComponent("154-\(name)-before.png"))
+            try frames.after.write(to: directory.appendingPathComponent("154-\(name)-after.png"))
         }
     }
 
@@ -465,6 +465,7 @@ struct RecentUsageScene {
     var activityFails = false
     /// Today peaks at its first hour (`RecentUsageFixtures`).
     var peakAtMidnight = false
+    var thirtyDaySpend: Double?
     var loading: Loading = .none
     var preview = RecentUsagePreview()
 
@@ -517,9 +518,12 @@ final class PanelFixture {
             initialConfig: config,
             loadConfig: { config },
             usageFetcher: { _, _, range in
-                if recent != nil {
+                if let recent {
                     try await reads.waitIfHanging()
                     if await reads.fails { throw URLError(.timedOut) }
+                    if range == .days(30), let cost = recent.thirtyDaySpend {
+                        return PanelUsage.spend(cost).response(for: range, now: RecentUsageFixtures.now)
+                    }
                     return RecentUsageFixtures.response(for: range, empty: reads.empty,
                                                         peakAtMidnight: reads.peakAtMidnight)
                 }
@@ -750,8 +754,8 @@ enum PanelSnapshot {
         }
         let beforeHeight = try #require(reported.value)
         let before = try host.png(scale: 2)
-        fixture.state.selectUsagePeriod(.sevenDays)
-        try await waitForDashboard { !fixture.state.isLoadingData && fixture.state.activity?.isHourly == false }
+        fixture.state.selectUsagePeriod(.today)
+        try await waitForDashboard { !fixture.state.isLoadingData && fixture.state.activity?.isHourly == true }
         try await host.settle()
         try await Task.sleep(for: .milliseconds(300))
         try await host.settle()

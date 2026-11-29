@@ -29,12 +29,14 @@ struct RecentUsageCardTests {
 
         init(_ state: AppState, reduceMotion: Bool = false,
              onShow: (@MainActor (RecentUsageShown) -> Void)? = nil,
-             onActivityNumbers: (@MainActor (RecentUsageActivityShown) -> Void)? = nil) {
+             onActivityNumbers: (@MainActor (RecentUsageActivityShown) -> Void)? = nil,
+             onCostTransition: (@MainActor (ContentTransition, Animation?) -> Void)? = nil) {
             var preview = RecentUsagePreview()
             preview.reduceMotion = reduceMotion
             let box = Box()
             preview.onShow = { box.value = $0; onShow?($0) }
             preview.onActivityNumbers = onActivityNumbers
+            preview.onCostTransition = onCostTransition
             self.box = box
             host = NSHostingView(rootView: AnyView(
                 ModernRecentUsageBody()
@@ -145,6 +147,29 @@ struct RecentUsageCardTests {
         reads.weekRead = nil
         try await waitForDashboard { state.buckets.first?.estimatedCost == 125 }
         #expect(try await card.update() == RecentUsageShown(kind: .figures, cost: 125, rollsCost: !reduceMotion))
+    }
+
+    @Test func switchingFromThirtyDaysToTodayAnimatesTheAmountText() async throws {
+        let domain = TestPreferences.makeDomain("RecentUsageCard")
+        defer { TestPreferences.remove(domain) }
+        let reads = Reads()
+        reads.cost = 125
+        let state = makeState(reads, domain: domain)
+        state.timeRange = .thirtyDays
+        await state.fetchUsageData()
+
+        var animatedTransitions: [ContentTransition] = []
+        let card = Card(state, onCostTransition: { transition, animation in
+            if animation == .easeInOut(duration: 0.28) { animatedTransitions.append(transition) }
+        })
+        #expect(try await card.update()?.cost == 125)
+        #expect(animatedTransitions.isEmpty)
+
+        reads.cost = 41.20
+        state.selectUsagePeriod(.today)
+        try await waitForDashboard { state.buckets.first?.estimatedCost == 41.20 }
+        #expect(try await card.update()?.cost == 41.20)
+        #expect(animatedTransitions.contains(.numericText(value: 41.20)))
     }
 
     @Test func anEffectiveFilterRollsChangedDigitsButAnAccountChangeDoesNot() async throws {
