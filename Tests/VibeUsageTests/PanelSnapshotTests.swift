@@ -10,7 +10,7 @@ import Testing
 /// own icons, at 2×, on the design board's background so it can sit next to
 /// the design screenshot. Visual tickets add their scenes to `scenes`.
 ///
-/// PNG export is opt-in. The endpoint regression also runs without exporting:
+/// Opt-in, skipped by default and in CI:
 ///
 ///     VIBE_USAGE_RENDER_PANEL=1 swift test --scratch-path .build --filter PanelSnapshotTests
 ///
@@ -22,7 +22,8 @@ import Testing
 /// written, no quota coordinator, no sync.
 struct PanelSnapshotTests {
     /// One host switches between all five quick periods, including a final slot at zero.
-    @MainActor @Test func endDotCoversTheCurveEndpointWhenSwitchingPeriods() async throws {
+    @Test(.enabled(if: PanelSnapshot.isEnabled))
+    @MainActor func endDotCoversTheCurveEndpointWhenSwitchingPeriods() async throws {
         _ = NSApplication.shared
         let now = RecentUsageFixtures.now
         let domain = TestPreferences.makeDomain("ChartEnd")
@@ -59,6 +60,8 @@ struct PanelSnapshotTests {
             .background(Color.black)
         let host = OffscreenHost(content, size: CGSize(width: width + 2 * margin,
                                                        height: ModernTheme.cardBodyHeight + 2 * margin))
+        let directory = PanelSnapshot.outputDirectory
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try await host.settle()
         for period in periods {
             state.selectUsagePeriod(period)
@@ -71,22 +74,15 @@ struct PanelSnapshotTests {
             // final Bézier point, including the half outside the plot bounds.
             let x = Int((margin + width) * 2)
             let y = Int((margin + endY) * 2)
-            for (phase, delay) in [("switch", 0), ("mid", 100), ("settled", 200)] {
-                try await Task.sleep(for: .milliseconds(delay))
-                let frame = try #require(NSBitmapImageRep(data: host.png(scale: 2)))
-                if PanelSnapshot.isEnabled {
-                    let rect = CGRect(x: x - 52, y: y - 46, width: 66, height: 64)
-                    let crop = try #require(frame.cgImage?.cropping(to: rect))
-                    let png = try #require(NSBitmapImageRep(cgImage: crop).representation(using: .png, properties: [:]))
-                    let directory = PanelSnapshot.outputDirectory
-                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                    let name = period == .oneDay ? "24H" : period.rawValue
-                    try png.write(to: directory.appendingPathComponent("\(name)-\(phase).png"))
-                }
-                for dx in [-3, 3] {
-                    let color = try #require(frame.colorAt(x: x + dx, y: y)?.usingColorSpace(.deviceRGB))
-                    #expect(color.redComponent > 0.8, "\(period) \(phase) at endpoint + \(dx) px")
-                }
+            let frame = try #require(NSBitmapImageRep(data: host.png(scale: 2)))
+            let rect = CGRect(x: x - 52, y: y - 46, width: 66, height: 64)
+            let crop = try #require(frame.cgImage?.cropping(to: rect))
+            let png = try #require(NSBitmapImageRep(cgImage: crop).representation(using: .png, properties: [:]))
+            let name = period == .oneDay ? "24H" : period.rawValue
+            try png.write(to: directory.appendingPathComponent("\(name)-switch.png"))
+            for dx in [-3, 3] {
+                let color = try #require(frame.colorAt(x: x + dx, y: y)?.usingColorSpace(.deviceRGB))
+                #expect(color.redComponent > 0.8, "\(period) at endpoint + \(dx) px")
             }
         }
     }

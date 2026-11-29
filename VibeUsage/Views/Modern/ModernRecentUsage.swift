@@ -544,10 +544,15 @@ enum RecentUsagePlotLayout {
     /// The hover marker's radius (8 pt circle), the largest mark drawn on the
     /// curve's points.
     static let markerRadius: CGFloat = 4
+    static let endDotRadius: CGFloat = 3
     /// The dashed line's middle, where the peak sits: one marker radius under
     /// the label, so neither the curve, its end dot nor the hover marker
     /// reaches the label. Half a point puts the 1 pt line on whole points.
     static let peakY = labelBottom + markerRadius + 0.5
+
+    static func endDot(at last: CGPoint) -> CGRect {
+        CGRect(origin: last, size: .zero).insetBy(dx: -endDotRadius, dy: -endDotRadius)
+    }
 
     /// A value's height in a curve area `height` tall: the peak on the dashed
     /// line, zero half the stroke over the bottom edge.
@@ -726,7 +731,6 @@ private struct RecentUsagePlot: View {
 private struct RecentUsageCurve: View {
     let chart: RecentUsageChart
     let plotSize: CGSize
-    private let dotRadius: CGFloat = 3
 
     var body: some View {
         Canvas { context, _ in
@@ -753,11 +757,12 @@ private struct RecentUsageCurve: View {
             ))
             context.stroke(line, with: .color(RecentUsageStyle.ink.opacity(0.92)),
                            style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-            let dot = CGRect(origin: last, size: .zero).insetBy(dx: -dotRadius, dy: -dotRadius)
+            let dot = RecentUsagePlotLayout.endDot(at: last)
             context.fill(Path(ellipseIn: dot), with: .color(RecentUsageStyle.ink))
         }
         // Give the ink room outside the data bounds, even when the last slot is zero.
-        .frame(width: plotSize.width + dotRadius, height: plotSize.height + dotRadius)
+        .frame(width: plotSize.width + RecentUsagePlotLayout.endDotRadius,
+               height: plotSize.height + RecentUsagePlotLayout.endDotRadius)
     }
 
     /// Fritsch–Carlson monotone cubic (the design's `pchip`) as Bézier segments.
