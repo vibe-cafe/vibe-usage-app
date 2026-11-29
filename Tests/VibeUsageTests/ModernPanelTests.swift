@@ -539,6 +539,47 @@ struct ModernPanelHeightReportTests {
     }
 }
 
+struct UsageFilterMenuFocusTests {
+    @Test @MainActor
+    func mouseOpenPreservesTheFirstResponderAndKeyboardOpenMovesFocusIntoTheMenu() async throws {
+        _ = NSApplication.shared
+        let fixture = PanelFixture(PanelScene(id: "filter", title: "筛选"))
+        defer { fixture.tearDown() }
+        let menu = fixture.state.modernPanel.filterMenu
+        let host = NSHostingView(rootView: ModernPanelView()
+            .environment(fixture.state)
+            .environmentObject(fixture.updater))
+        let panel = PopoverPanel(
+            contentRect: NSRect(x: -20_000, y: -20_000, width: 520, height: 548),
+            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false
+        )
+        host.sizingOptions = []
+        panel.contentView = host
+        func settle() async throws {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(30))
+            host.layoutSubtreeIfNeeded()
+        }
+
+        try await settle()
+        try #require(panel.makeFirstResponder(nil))
+        menu.open(eventType: .leftMouseUp)
+        try await settle()
+        let preservedOnOpen = panel.firstResponder === panel
+        #expect(preservedOnOpen)
+
+        menu.close()
+        try await settle()
+        let preservedOnClose = panel.firstResponder === panel
+        #expect(preservedOnClose)
+
+        menu.open(eventType: .keyDown)
+        try await settle()
+        let keyboardFocusEnteredHost = (panel.firstResponder as? NSView)?.isDescendant(of: host) == true
+        #expect(keyboardFocusEnteredHost)
+    }
+}
+
 /// The window side of "the panel follows its content": an off-screen panel
 /// (never ordered in), resized while its content layer has the open
 /// animation's top-right anchor.
