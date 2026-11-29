@@ -26,6 +26,7 @@ final class UsageFilterMenuState {
     }
 
     private(set) var isOpen = false
+    private(set) var takesKeyboardFocus = false
     var submenu: Submenu?
     /// The filter button's frame in `space`.
     var anchor: CGRect = .zero
@@ -35,9 +36,12 @@ final class UsageFilterMenuState {
     /// Off-screen renders: open once, as the preview asks.
     @ObservationIgnored var appliedPreview = false
 
-    func open(_ submenu: Submenu? = nil) {
+    func open(_ submenu: Submenu? = nil, eventType: NSEvent.EventType? = NSApp?.currentEvent?.type) {
         isOpen = true
         self.submenu = submenu
+        // Capture the button's event now; SwiftUI presents the overlay later.
+        // Keyboard and accessibility activations keep their focus handoff.
+        takesKeyboardFocus = eventType != .leftMouseDown && eventType != .leftMouseUp
         customDraft = nil
     }
 
@@ -271,8 +275,8 @@ enum UsageFilterMenuLayout {
     }
 }
 
-/// 时间 / 终端 / 工具 / 模型, a rule, 「清除筛选」. It takes the keyboard
-/// focus when it opens, so Escape closes it.
+/// 时间 / 终端 / 工具 / 模型, a rule, 「清除筛选」. The panel's Escape
+/// monitor closes the menu even when a click opens it without taking focus.
 private struct UsageFilterMainMenu: View {
     @Environment(AppState.self) private var appState
     @Environment(UsageFilterMenuState.self) private var menu
@@ -301,13 +305,10 @@ private struct UsageFilterMainMenu: View {
         .padding(UsageFilterMenuLayout.padding)
         .frame(width: UsageFilterMenuLayout.width, alignment: .topLeading)
         .background(RecentUsageBlockBackground(cornerRadius: 10))
-        .focusable()
-        .focusEffectDisabled()
+        .focusable(menu.takesKeyboardFocus)
         .focused($focused)
-        .onAppear { focused = true }
-        .onKeyPress(.escape) {
-            menu.close()
-            return .handled
+        .onAppear {
+            if menu.takesKeyboardFocus { focused = true }
         }
     }
 
