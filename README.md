@@ -46,11 +46,7 @@ macOS 应用，自动追踪 AI 编程工具的 Token 用量和费用。App 常�
 
 App 运行时，Sparkle 默认每 8 小时检查一次。打开设置和切换通道都不会触发检查。每次新检查按所选通道只取一份公开清单，稳定版取 [appcast.xml](https://github.com/vibe-cafe/vibe-usage-app/releases/latest/download/appcast.xml)，预览版取 [preview-appcast.xml](https://github.com/vibe-cafe/vibe-usage-app/releases/latest/download/preview-appcast.xml)。两档使用同一个 Sparkle 下载器，跟随 GitHub 的附件跳转。GitHub 和文件分发方可以看到出网 IP、请求的文件名以及客户端标识中的 App 和 Sparkle 版本；预览清单的文件名会表明此次选择了预览版。请求不携带 Vibe 或 AI 厂商账号、用量和密钥。
 
-如需关闭后台更新检查，先退出 App，在终端运行以下命令，再打开 App。关闭后仍可手动检查；把命令末尾的 `false` 改为 `true` 可重新开启。
-
-```bash
-defaults write ai.vibecafe.vibe-usage SUEnableAutomaticChecks -bool false
-```
+在「设置 → 关于 → 更新」可以关闭「自动检查更新」。关闭后仍可点「检查更新…」，切换更新通道也会保留开关的选择。
 
 ## 系统要求
 

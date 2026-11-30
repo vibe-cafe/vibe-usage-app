@@ -12,6 +12,7 @@ enum UpdateChannel: String {
 @MainActor
 final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SPUStandardUserDriverDelegate {
     private var updaterController: SPUStandardUpdaterController?
+    private var updater: SPUUpdater?
     private var sessionObservation: AnyCancellable?
     private let defaults: UserDefaults
     @Published private(set) var updateChannel: UpdateChannel
@@ -27,35 +28,48 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
     }
 
     @Published var canCheckForUpdates = false
+    @Published private(set) var automaticallyChecksForUpdates = false
 
     /// The appcast item for a pending update, or nil if none has been discovered
     /// (or the user skipped / installed it). Drives the in-popover update banner.
     @Published var availableUpdate: SUAppcastItem?
 
-    var isAvailable: Bool { updaterController != nil }
+    var isAvailable: Bool { updater != nil }
 
     override convenience init() {
+        self.init(defaults: .standard)
         let enabled = Bundle.main.bundlePath.hasSuffix(".app") && Bundle.main.infoDictionary?["SUFeedURL"] != nil
-        self.init(defaults: .standard, updatesEnabled: enabled)
+        guard enabled else { return }
+        let controller = SPUStandardUpdaterController(
+            startingUpdater: true,
+            updaterDelegate: self,
+            userDriverDelegate: self
+        )
+        updaterController = controller
+        observeUpdater(controller.updater)
     }
 
-    init(defaults: UserDefaults, updatesEnabled: Bool, startingUpdater: Bool = true) {
+    init(defaults: UserDefaults, updater: SPUUpdater? = nil) {
         self.defaults = defaults
         let selected = defaults.string(forKey: "updateChannel").flatMap(UpdateChannel.init(rawValue:)) ?? .stable
         updateChannel = selected
         effectiveChannel = selected
         super.init()
-        guard updatesEnabled else { return }
-        let controller = SPUStandardUpdaterController(
-            startingUpdater: startingUpdater,
-            updaterDelegate: self,
-            userDriverDelegate: self
-        )
-        self.updaterController = controller
-        sessionObservation = controller.updater.publisher(for: \.sessionInProgress)
+        if let updater { observeUpdater(updater) }
+    }
+
+    private func observeUpdater(_ updater: SPUUpdater) {
+        self.updater = updater
+        sessionObservation = updater.publisher(for: \.sessionInProgress)
             .sink { [weak self] in self?.sessionDidChange($0) }
-        controller.updater.publisher(for: \.canCheckForUpdates)
+        updater.publisher(for: \.canCheckForUpdates)
             .assign(to: &$canCheckForUpdates)
+        updater.publisher(for: \.automaticallyChecksForUpdates)
+            .assign(to: &$automaticallyChecksForUpdates)
+    }
+
+    func setAutomaticallyChecksForUpdates(_ enabled: Bool) {
+        updater?.automaticallyChecksForUpdates = enabled
     }
 
     func selectUpdateChannel(_ channel: UpdateChannel) {
@@ -86,15 +100,26 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
         effectiveChannel == .preview ? ["preview"] : []
     }
 
+    func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
+        // Sparkle can request an immediate background check when the channel changed.
+        if updateCheck == .updatesInBackground, !updater.automaticallyChecksForUpdates {
+            throw NSError(
+                domain: "VibeUsage.UpdateCheck",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "自动检查更新已关闭"]
+            )
+        }
+    }
+
     func checkForUpdates() {
-        guard let updaterController else { return }
+        guard let updater else { return }
         // Sparkle's "Checking for updates…" progress window appears immediately —
         // BEFORE any user-driver delegate callback fires — so lower the popup
         // now rather than waiting for standardUserDriverWillHandleShowingUpdate.
         // The matching restore comes from standardUserDriverWillFinishUpdateSession
         // (every Sparkle session ends by dismissing the update installation).
         ActivationCoordinator.shared.updateModalVisibilityDidChange(true)
-        updaterController.checkForUpdates(nil)
+        updater.checkForUpdates()
     }
 
     // Sparkle's update UI (the "update available" window, progress windows,
