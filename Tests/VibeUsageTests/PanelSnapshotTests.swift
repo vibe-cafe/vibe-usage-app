@@ -21,6 +21,72 @@ import Testing
 /// Nothing real is read: isolated preferences, a fixture config that is never
 /// written, no quota coordinator, no sync.
 struct PanelSnapshotTests {
+    /// One host switches between all five quick periods, including a final slot at zero.
+    @Test(.enabled(if: PanelSnapshot.isEnabled))
+    @MainActor func endDotCoversTheCurveEndpointWhenSwitchingPeriods() async throws {
+        _ = NSApplication.shared
+        let now = RecentUsageFixtures.now
+        let domain = TestPreferences.makeDomain("ChartEnd")
+        defer { TestPreferences.remove(domain) }
+        let config = VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test")
+        let state = AppState(
+            initialConfig: config, loadConfig: { config },
+            usageFetcher: { _, _, range in
+                let response = RecentUsageFixtures.response(for: range, empty: false)
+                guard range == .days(30) else { return response }
+                // Reproduce the report: a steep final descent to an idle day.
+                let today = Calendar.current.startOfDay(for: now)
+                return UsageResponse(buckets: response.buckets.filter { ($0.date ?? now) < today },
+                                     sessions: nil, hasAnyData: true, names: response.names)
+            },
+            activityFetcher: { _, _, range, _, hourly in
+                RecentUsageFixtures.activity(for: range, hourly: hourly, empty: false)
+            },
+            quotaDefaults: UserDefaults(suiteName: domain)!,
+            interfaceStyle: InterfaceStylePreference(domain: domain, rollout: .externalTest)
+        )
+        let periods: [TimeRange] = [.today, .oneDay, .sevenDays, .thirtyDays, .ninetyDays]
+        for period in periods {
+            state.timeRange = period
+            await state.fetchUsageData()
+        }
+        let width: CGFloat = 464
+        let margin: CGFloat = 8
+        let content = ModernRecentUsageBody()
+            .environment(state)
+            .environment(\.recentUsagePreview, RecentUsagePreview(now: now))
+            .frame(width: width)
+            .padding(margin)
+            .background(Color.black)
+        let host = OffscreenHost(content, size: CGSize(width: width + 2 * margin,
+                                                       height: ModernTheme.cardBodyHeight + 2 * margin))
+        let directory = PanelSnapshot.outputDirectory
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try await host.settle()
+        for period in periods {
+            state.selectUsagePeriod(period)
+            try await host.settle()
+            let snapshot = try #require(state.usageDisplaySnapshot(filters: .init(), now: now))
+            let last = try #require(snapshot.series.last)
+            let endY = RecentUsagePlotLayout.y(last.amount.cost, peak: snapshot.peakCost,
+                                               height: RecentUsagePlotLayout.curveHeight)
+            // 2× pixels in the host. Both halves of the 6 pt dot surround the
+            // final Bézier point, including the half outside the plot bounds.
+            let x = Int((margin + width) * 2)
+            let y = Int((margin + endY) * 2)
+            let frame = try #require(NSBitmapImageRep(data: host.png(scale: 2)))
+            let rect = CGRect(x: x - 52, y: y - 46, width: 66, height: 64)
+            let crop = try #require(frame.cgImage?.cropping(to: rect))
+            let png = try #require(NSBitmapImageRep(cgImage: crop).representation(using: .png, properties: [:]))
+            let name = period == .oneDay ? "24H" : period.rawValue
+            try png.write(to: directory.appendingPathComponent("\(name)-switch.png"))
+            for dx in [-3, 3] {
+                let color = try #require(frame.colorAt(x: x + dx, y: y)?.usingColorSpace(.deviceRGB))
+                #expect(color.redComponent > 0.8, "\(period) at endpoint + \(dx) px")
+            }
+        }
+    }
+
     @Test(.enabled(if: PanelSnapshot.isEnabled))
     @MainActor func renderScenes() async throws {
         let bundle = try #require(PanelTestResources.bundle)

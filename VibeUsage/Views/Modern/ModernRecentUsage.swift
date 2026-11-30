@@ -711,10 +711,15 @@ enum RecentUsagePlotLayout {
     /// The hover marker's radius (8 pt circle), the largest mark drawn on the
     /// curve's points.
     static let markerRadius: CGFloat = 4
+    static let endDotRadius: CGFloat = 3
     /// The dashed line's middle, where the peak sits: one marker radius under
     /// the label, so neither the curve, its end dot nor the hover marker
     /// reaches the label. Half a point puts the 1 pt line on whole points.
     static let peakY = labelBottom + markerRadius + 0.5
+
+    static func endDot(at last: CGPoint) -> CGRect {
+        CGRect(origin: last, size: .zero).insetBy(dx: -endDotRadius, dy: -endDotRadius)
+    }
 
     /// A value's height in a curve area `height` tall: the peak on the dashed
     /// line, zero half the stroke over the bottom edge.
@@ -764,7 +769,7 @@ private struct RecentUsagePlot: View {
                 let width = proxy.size.width
                 ZStack(alignment: .topLeading) {
                     // 134r: only the old curve stays, faded, under 「加载中」.
-                    RecentUsageCurve(chart: chart)
+                    RecentUsageCurve(chart: chart, plotSize: CGSize(width: width, height: height))
                         .opacity(isFaded ? 0.3 : 1)
                     if !isFaded, chart.hasKnownPoints {
                         peakLine(width: width)
@@ -892,9 +897,11 @@ private struct RecentUsagePlot: View {
 /// line), a gradient under it, a 1.5 pt stroke, the baseline and the end dot.
 private struct RecentUsageCurve: View {
     let chart: RecentUsageChart
+    let plotSize: CGSize
 
     var body: some View {
-        Canvas { context, size in
+        Canvas { context, _ in
+            let size = plotSize
             let points = chart.curve.map {
                 CGPoint(x: $0.x * size.width,
                         y: RecentUsagePlotLayout.y($0.value, peak: chart.peak, height: size.height))
@@ -917,9 +924,12 @@ private struct RecentUsageCurve: View {
             ))
             context.stroke(line, with: .color(RecentUsageStyle.ink.opacity(0.92)),
                            style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-            let dot = CGRect(x: size.width - 3.5 - 3, y: last.y - 3, width: 6, height: 6)
+            let dot = RecentUsagePlotLayout.endDot(at: last)
             context.fill(Path(ellipseIn: dot), with: .color(RecentUsageStyle.ink))
         }
+        // Give the ink room outside the data bounds, even when the last slot is zero.
+        .frame(width: plotSize.width + RecentUsagePlotLayout.endDotRadius,
+               height: plotSize.height + RecentUsagePlotLayout.endDotRadius)
     }
 
     /// Fritsch–Carlson monotone cubic (the design's `pchip`) as Bézier segments.
