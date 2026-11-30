@@ -219,41 +219,137 @@ does not require another signing-key rotation.
 
 ## Production release
 
-Once all credential checks pass, follow the release sequence documented in
-`AGENTS.md`:
+Publish the first channel-capable build as a **stable** release. All normal
+builds, including manually installed previews, use the same bundle identifier,
+key and stable feed by default. External test builds have no feed. Fetch all
+release tags before building. Keep tags for withdrawn previews: their build
+numbers remain in use on installed Macs. Use a new build higher than every
+stable and prerelease tag, including v0.9.0 (48), even on another branch.
 
 ```bash
+git fetch origin --tags
 ./scripts/check-version.sh
-# scripts/bundled-node.env on the newest 24.x patch (see "Bundled Node")
 ./scripts/build-app.sh --universal --notarize
-curl -fL -o dist/appcast.xml https://github.com/vibe-cafe/vibe-usage-app/releases/latest/download/appcast.xml
-./scripts/generate-appcast.sh
 ```
 
-The `curl` step seeds the currently published feed so older items, in
-particular the 0.7.4 stepping-stone item, carry over into the new appcast.
-`generate-appcast.sh` stops if that item is missing.
+Keep the bundled Node and signing checks above. Run one release at a time.
+Save the current latest stable tag and its public attachments in a temporary
+directory. Use the same shell for the steps below. Stop on any failed download
+or comparison. For the initial rollout from v0.8.1 only, omit both commands
+that copy or download the as-yet unpublished preview feed. Start with a clean
+dist directory for that rollout, and delete `dist/preview-appcast.xml` before
+any rerun of it. The feed attached to the old 0.9.0 tag has
+an unmarked prerelease item and is unsuitable as a seed.
 
-Publish `dist/VibeUsage.dmg`, `dist/VibeUsage.zip`, and `dist/appcast.xml`, then
-verify that all three assets are present on the GitHub release.
+```bash
+repo=vibe-cafe/vibe-usage-app
+releases="https://github.com/$repo/releases"
+latest="$releases/latest/download"
+base=$(gh api "repos/$repo/releases/latest" --jq .tag_name)
+before=$(mktemp -d)
+readback=$(mktemp -d)
+curl -fL "$latest/appcast.xml" -o "$before/appcast.xml"
+curl -fL "$latest/preview-appcast.xml" -o "$before/preview-appcast.xml"
+cp "$before/appcast.xml" dist/appcast.xml
+cp "$before/preview-appcast.xml" dist/preview-appcast.xml
+tag="v$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' VibeUsage/Info.plist)"
+```
 
-**Appcast enclosure URLs must be pinned to `releases/download/<tag>/`, never
-`releases/latest/download/`.** `SUFeedURL` in `Info.plist` fetching the feed
-document itself via the `latest` alias is fine — that document is re-fetched
-fresh every time. But each `<enclosure url>` inside it points at a specific,
-already-signed ZIP; `generate_appcast` reuses and rewrites the existing
-`appcast.xml` in place, so an older item's enclosure URL never gets refreshed.
-If it was ever left pointing at `releases/latest/download/VibeUsage.zip`, the
-next release ships, GitHub repoints `latest` at the new asset, and the old
-item's EdDSA signature (computed over the old ZIP's bytes) no longer matches
-what `latest` now serves — Sparkle then refuses the update with "The update is
-improperly signed and could not be validated." A user hit exactly this on
-2026-09-18 at 17:37, minutes after 0.6.2 shipped. `generate-appcast.sh` now
-passes `--download-url-prefix .../releases/download/v<version>/` and
-post-processes `appcast.xml` to rewrite any remaining legacy `latest` item
-URLs, so this should no longer recur — but if you ever hand-edit
-`appcast.xml` or upload assets with `gh release upload` under a **tag that
-isn't `v<version>`**, the per-tag URL 404s. Every existing release tag follows
-`v<CFBundleShortVersionString>` (`v0.6.2`, `v0.6.1`, `v0.5.10`, ...); keep it
-that way, or set `APPCAST_TAG` when invoking `generate-appcast.sh` if a
-release is ever cut under a different tag.
+The generator stages only this ZIP and the selected seed. It checks the new
+item's channel, version, signature, byte length, minimum update build 25 and
+fixed ZIP URL, the retained historical entries and the original build 40
+signature and URL. Sparkle compares integer builds. Both modes use
+`releases/download/<tag>/VibeUsage.zip`; set `APPCAST_TAG` for a nonstandard tag.
+
+### Stable release
+
+Run `./scripts/generate-appcast.sh --stable` (the default). It extends the
+stable seed and copies the verified bytes to `preview-appcast.xml`. In a
+draft release attach all four files. Set `notes` to the reviewed release notes file.
+
+```bash
+gh release create "$tag" --draft --target "$(git rev-parse HEAD)" --title "$tag" --notes-file "$notes" \
+  dist/VibeUsage.dmg dist/VibeUsage.zip dist/appcast.xml dist/preview-appcast.xml
+gh release view "$tag" --json assets --jq '.assets[].name'
+```
+
+With maintainer release approval, publish that draft as latest
+(`gh release edit "$tag" --draft=false --latest`). Verify
+`gh api "repos/$repo/releases/latest" --jq .tag_name` returns this tag.
+Fetch both public names and compare each to its locally validated file.
+Fetch the per-tag ZIP and compare it to the signed archive:
+
+```bash
+curl -fL "$latest/appcast.xml" -o "$readback/appcast.xml"
+curl -fL "$latest/preview-appcast.xml" -o "$readback/preview-appcast.xml"
+cmp dist/appcast.xml "$readback/appcast.xml"
+cmp dist/preview-appcast.xml "$readback/preview-appcast.xml"
+curl -fL "$releases/download/$tag/VibeUsage.zip" -o "$readback/VibeUsage.zip"
+cmp dist/VibeUsage.zip "$readback/VibeUsage.zip"
+```
+
+Both channels must offer the new stable build and retain build 40 before the
+next preview ships.
+
+### Public preview
+
+Run `./scripts/generate-appcast.sh --preview`. Its seed is the current online
+preview feed. Only the new entry receives `sparkle:channel` = `preview`.
+The last stable release and the bridge stay available. Publish the DMG, ZIP
+and preview feed snapshot on the new tag with maintainer approval:
+
+```bash
+gh release create "$tag" --prerelease --latest=false --target "$(git rev-parse HEAD)" --title "$tag" --notes-file "$notes" \
+  dist/VibeUsage.dmg dist/VibeUsage.zip dist/preview-appcast.xml
+```
+
+Read back the tag's three assets and compare them to the local files. Before
+replacing the preview attachment, verify the latest tag still equals `$base`
+and both public feeds still match the saved seeds. If either changed, fetch
+the new baseline and regenerate. With those checks passed:
+
+```bash
+gh release upload "$base" dist/preview-appcast.xml --clobber
+```
+
+A failed clobber can leave the attachment missing. Immediately re-upload
+`"$before/preview-appcast.xml"` to the **same** stable tag with `--clobber`
+and verify its bytes. On success, repeat the public readback above: preview
+must match the new local candidate, stable must match `$before/appcast.xml`
+byte for byte, and latest must still be `$base`. Retain the last verified
+preview attachment for rollback on that stable baseline.
+
+### Withdrawal and acceptance
+
+To withdraw one preview, put the previous verified preview feed from the same
+stable baseline back under `preview-appcast.xml`. To pause all previews, upload
+a copy of the current stable feed with the preview filename. Repeat the public
+readback and mark the prerelease withdrawn on its own page. Installed builds
+stay in place. Ship a higher signed repair build for users who installed it.
+To retire the feature, serve stable bytes at both URLs, then release a higher
+stable build without the option. Keep attaching stable bytes under both names
+so existing preview clients can reach the repair.
+
+Both channels use Sparkle's existing downloader. Checks target a public
+GitHub attachment and carry no AI vendor account, so no egress-country lookup
+is needed. Channel selection leaves automatic checks, automatic downloads and
+system-profile preferences alone. If the proxy matrix below finds a route
+that bypasses the user's settings, record the failing route and bring any
+network change back for approval before rollout.
+
+Before rollout, rehearse on an isolated Mac with test keys and local feeds:
+
+| Starting state | Expected result |
+|---|---|
+| Build ≤24, build 47, or the old manual preview 48 | ≤24 goes through 40 first. Builds 40, 47 and 48 reach stable 49. |
+| Stable 49, then preview selected | Stable ignores preview 50. Preview offers 50. Both offer stable 51. Equal and lower builds are ignored. |
+| Installed 50, switch back | Keep 50 and wait for 51. An outstanding preview banner clears when the active session ends. |
+| Preview downloaded and deferred, then switch back | No **new** previews. Sparkle 2.9.0 may offer the already deferred download again. Let the existing session finish before applying the selection. |
+| Automatic checks off, open Settings or change channel | No background request. A fresh manual check requests only the selected feed. Both panel buttons use the same updater. |
+| System proxy, PAC, proxy environment only, TUN, unavailable proxy | Check the feed and redirected download routes. No fallback bypassing the user's route, no vendor account headers. |
+
+Run `python3 scripts/test-appcast-channels.py` for the offline release gates.
+After a Swift build, pass `--sparkle-bin .build/artifacts/sparkle/Sparkle/bin`
+to include the signed fixture release sequence, as CI does.
+Verify the real packaged app's scheduled and manual checks, install, switch-back
+and proxy matrix separately before release.

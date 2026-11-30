@@ -1,13 +1,30 @@
 import SwiftUI
+import Combine
 import Sparkle
+
+enum UpdateChannel: String {
+    case stable, preview
+}
 
 /// Bridges Sparkle's SPUUpdater to SwiftUI.
 /// Only activates when running inside a real .app bundle —
 /// `swift run` has no Info.plist so Sparkle would fail.
 @MainActor
-final class UpdaterViewModel: ObservableObject {
+final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SPUStandardUserDriverDelegate {
     private var updaterController: SPUStandardUpdaterController?
-    private let delegateProxy = UpdaterDelegateProxy()
+    private var sessionObservation: AnyCancellable?
+    private let defaults: UserDefaults
+    @Published private(set) var updateChannel: UpdateChannel
+    // Sparkle reads the URL and channel in separate callbacks. Keep them on
+    // the same choice for the entire session, even if Settings changes.
+    private var effectiveChannel: UpdateChannel
+    private var sessionInProgress = false
+    private var switchedBack = false
+
+    var channelCaption: String? {
+        if updateChannel == .preview { return "同时接收公测版和正式版。" }
+        return switchedBack ? "保留当前版本，等更新的正式版。" : nil
+    }
 
     @Published var canCheckForUpdates = false
 
@@ -17,47 +34,56 @@ final class UpdaterViewModel: ObservableObject {
 
     var isAvailable: Bool { updaterController != nil }
 
-    init() {
-        // Only initialize Sparkle inside a proper .app bundle.
-        // swift run / debug builds without a bundle lack Info.plist,
-        // which causes Sparkle to block or crash.
-        guard Bundle.main.bundlePath.hasSuffix(".app"),
-              Bundle.main.infoDictionary?["SUFeedURL"] != nil else {
-            return
-        }
+    override convenience init() {
+        let enabled = Bundle.main.bundlePath.hasSuffix(".app") && Bundle.main.infoDictionary?["SUFeedURL"] != nil
+        self.init(defaults: .standard, updatesEnabled: enabled)
+    }
 
+    init(defaults: UserDefaults, updatesEnabled: Bool, startingUpdater: Bool = true) {
+        self.defaults = defaults
+        let selected = defaults.string(forKey: "updateChannel").flatMap(UpdateChannel.init(rawValue:)) ?? .stable
+        updateChannel = selected
+        effectiveChannel = selected
+        super.init()
+        guard updatesEnabled else { return }
         let controller = SPUStandardUpdaterController(
-            startingUpdater: true,
-            updaterDelegate: delegateProxy,
-            userDriverDelegate: delegateProxy
+            startingUpdater: startingUpdater,
+            updaterDelegate: self,
+            userDriverDelegate: self
         )
         self.updaterController = controller
-
-        delegateProxy.onFoundValidUpdate = { [weak self] item in
-            Task { @MainActor in self?.availableUpdate = item }
-        }
-        delegateProxy.onDidNotFindUpdate = { [weak self] in
-            Task { @MainActor in self?.availableUpdate = nil }
-        }
-        delegateProxy.onUserChoice = { [weak self] choice in
-            Task { @MainActor in
-                guard let self else { return }
-                // .install → about to relaunch; .skip → user opted out for this
-                // version. Either way we clear the banner. .dismiss keeps it so
-                // the user can act later from the popover.
-                switch choice {
-                case .install, .skip:
-                    self.availableUpdate = nil
-                case .dismiss:
-                    break
-                @unknown default:
-                    self.availableUpdate = nil
-                }
-            }
-        }
-
+        sessionObservation = controller.updater.publisher(for: \.sessionInProgress)
+            .sink { [weak self] in self?.sessionDidChange($0) }
         controller.updater.publisher(for: \.canCheckForUpdates)
             .assign(to: &$canCheckForUpdates)
+    }
+
+    func selectUpdateChannel(_ channel: UpdateChannel) {
+        guard isAvailable, updateChannel != channel else { return }
+        switchedBack = channel == .stable
+        updateChannel = channel
+        defaults.set(channel.rawValue, forKey: "updateChannel")
+        applyChannelWhenIdle()
+    }
+
+    func sessionDidChange(_ active: Bool) {
+        sessionInProgress = active
+        applyChannelWhenIdle()
+    }
+
+    private func applyChannelWhenIdle() {
+        guard !sessionInProgress, effectiveChannel != updateChannel else { return }
+        effectiveChannel = updateChannel
+        if effectiveChannel == .stable, availableUpdate?.channel != nil { availableUpdate = nil }
+    }
+
+    func feedURLString(for updater: SPUUpdater) -> String? {
+        effectiveChannel == .preview
+            ? "https://github.com/vibe-cafe/vibe-usage-app/releases/latest/download/preview-appcast.xml" : nil
+    }
+
+    func allowedChannels(for updater: SPUUpdater) -> Set<String> {
+        effectiveChannel == .preview ? ["preview"] : []
     }
 
     func checkForUpdates() {
@@ -70,15 +96,6 @@ final class UpdaterViewModel: ObservableObject {
         ActivationCoordinator.shared.updateModalVisibilityDidChange(true)
         updaterController.checkForUpdates(nil)
     }
-}
-
-/// Non-isolated NSObject proxy so `SPUStandardUpdaterController` can call back
-/// from Sparkle's internal queues. Forwards to closures that hop to the main
-/// actor before touching UpdaterViewModel state.
-private final class UpdaterDelegateProxy: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverDelegate {
-    var onFoundValidUpdate: ((SUAppcastItem) -> Void)?
-    var onDidNotFindUpdate: (() -> Void)?
-    var onUserChoice: ((SPUUserUpdateChoice) -> Void)?
 
     // Sparkle's update UI (the "update available" window, progress windows,
     // and alerts) lives at normal window level, which the popup's `.popUpMenu`
@@ -92,7 +109,7 @@ private final class UpdaterDelegateProxy: NSObject, SPUUpdaterDelegate, SPUStand
     // they only wrap NSAlert runModal (errors, "no update"), never the main
     // update window. `nonisolated` because the protocol isn't
     // @MainActor-annotated; we hop to the main actor before touching
-    // coordinator state (same pattern as the other callbacks).
+    // coordinator state.
     nonisolated func standardUserDriverWillHandleShowingUpdate(
         _ handleShowingUpdate: Bool,
         forUpdate update: SUAppcastItem,
@@ -106,11 +123,11 @@ private final class UpdaterDelegateProxy: NSObject, SPUUpdaterDelegate, SPUStand
     }
 
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
-        onFoundValidUpdate?(item)
+        availableUpdate = item
     }
 
     func updaterDidNotFindUpdate(_ updater: SPUUpdater) {
-        onDidNotFindUpdate?()
+        availableUpdate = nil
     }
 
     func updater(
@@ -119,6 +136,6 @@ private final class UpdaterDelegateProxy: NSObject, SPUUpdaterDelegate, SPUStand
         forUpdate updateItem: SUAppcastItem,
         state: SPUUserUpdateState
     ) {
-        onUserChoice?(choice)
+        if choice != .dismiss { availableUpdate = nil }
     }
 }

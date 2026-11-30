@@ -21,6 +21,19 @@ struct SettingsAboutPage: View {
                         .buttonStyle(.settings)
                         .disabled(!updaterViewModel.canCheckForUpdates)
                 }
+                if updaterViewModel.isAvailable {
+                    SettingsSeparator()
+                    SettingsRow(tall: updaterViewModel.channelCaption != nil) {
+                        SettingsRowLabel(title: "更新通道", caption: updaterViewModel.channelCaption)
+                        Spacer(minLength: 8)
+                        SettingsSegmented(
+                            options: [(UpdateChannel.stable, "稳定版"), (.preview, "预览版")],
+                            selection: Binding(get: { updaterViewModel.updateChannel },
+                                               set: { updaterViewModel.selectUpdateChannel($0) })
+                        )
+                        .accessibilityLabel("更新通道")
+                    }
+                }
             }
 
             SettingsSection(title: "诊断") {

@@ -22,7 +22,7 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
       # Keep the default shallow checkout without tags: check-version.sh's
-      # build-number comparison with the last v* tag is a release guardrail.
+      # build-number comparison with all v* tags is a release guardrail.
       # Between releases main can equal that tag's build number, so fetching
       # tags would fail PRs without a version bump. With no tags, the script
       # skips that comparison and checks version consistency and integer builds.
@@ -59,6 +59,9 @@ jobs:
 
       - name: Build debug
         run: swift build
+
+      - name: Test Sparkle release channels (offline)
+        run: python3 scripts/test-appcast-channels.py --sparkle-bin .build/artifacts/sparkle/Sparkle/bin
 
       - name: Build release
         run: swift build -c release
