@@ -40,6 +40,18 @@ macOS 应用，自动追踪 AI 编程工具的 Token 用量和费用。App 常�
 - **跟着你的代理**：App 自己的请求（Codex、OpenCode Go）按 macOS 系统代理（含 PAC）走；交给同步工具（CLI）和 Claude Code 的代理也按系统代理来，App 环境里已有代理变量时以它为准。系统代理只有 SOCKS 时，Claude Code（只支持 HTTP 代理）经 App 临时开的本机中转走代理：只听 `127.0.0.1` 的随机端口，只在这次查额度期间存在，要随机凭据，只放行 Anthropic / Claude 自家域名的 443 端口，不解开 TLS；上游 SOCKS5 要用户名密码时读不了 Claude 额度，不会改走直连。开机自启后，已链接 Vibe Usage 账号或已开启订阅配额时，App 会查看系统代理（含 PAC）。如果检测到代理，App 每 2 秒试连一次代理端口（只建立连接，不发数据、不带账号）。代理可连接或等满约 2 分钟后，面板才向配置的服务器读取用量和活跃时长，同步和实时配额读取也共用这次等待。没设代理（或代理规则让这些地址都直连）就不等。
 - **出口检测**：要读 Codex、Claude、Grok、Antigravity 的额度、又没检测到代理时（系统代理没开、PAC 或 `NO_PROXY` 让它直连，或者代理在 TUN、路由器上本机看不到；Claude Code 自己 `settings.json` 里配的代理也算检测到），App 先用同一条线路、不带任何账号、Cookie 和令牌，访问一次该厂商地址的 `/cdn-cgi/trace`（Codex 用 `chatgpt.com`，Claude 用 Anthropic 的地址），只读其中的国家代码。出口在中国大陆、香港、澳门，或者确认不了，就暂停读取，卡片写明原因，下次读取时重新检测；出口在支持地区就照常读。同一地址 10 分钟内最多检测一次，暂停中每分钟最多一次，换了网络就重新检测。Grok 和 Antigravity 由同步工具（CLI）用同样的办法检测（Grok 用 `cli-chat-proxy.grok.com`；Google 的地址没有这个页面，Antigravity 用 `chatgpt.com` 代替，它要走代理而 Google 直连时改用 `api.anthropic.com`）。Cloudflare（这些厂商的 CDN）会看到你的出网 IP，但看不到账号。Cursor、Kimi、ZCode、OpenCode Go 不做这个检测。在设置 → 订阅配额 → 隐私保护 →「没检测到代理时」里三选一：「自动判断（推荐）」就是上面的做法；「暂停读取」是没检测到代理时一律暂停，不发检测请求；「照常读取」是不检测，直接读取。
 
+## 软件更新与隐私
+
+「设置 → 关于 → 更新」默认选「稳定版」，只接收正式版。选「预览版」后也能收到公测；切回稳定版会保留已安装的版本，等构建号更高的正式版。选择只保存在这台 Mac 上。想立即查询，可以点「检查更新…」。
+
+App 运行时，Sparkle 默认每 8 小时检查一次。打开设置和切换通道都不会触发检查。每次新检查按所选通道只取一份公开清单，稳定版取 [appcast.xml](https://github.com/vibe-cafe/vibe-usage-app/releases/latest/download/appcast.xml)，预览版取 [preview-appcast.xml](https://github.com/vibe-cafe/vibe-usage-app/releases/latest/download/preview-appcast.xml)。两档使用同一个 Sparkle 下载器，跟随 GitHub 的附件跳转。GitHub 和文件分发方可以看到出网 IP、请求的文件名以及客户端标识中的 App 和 Sparkle 版本；预览清单的文件名会表明此次选择了预览版。请求不携带 Vibe 或 AI 厂商账号、用量和密钥。
+
+如需关闭后台更新检查，先退出 App，在终端运行以下命令，再打开 App。关闭后仍可手动检查；把命令末尾的 `false` 改为 `true` 可重新开启。
+
+```bash
+defaults write ai.vibecafe.vibe-usage SUEnableAutomaticChecks -bool false
+```
+
 ## 系统要求
 
 - macOS 14 (Sonoma) 或更高版本

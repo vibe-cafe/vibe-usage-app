@@ -48,7 +48,7 @@ vibe-usage-app/                    # SwiftUI macOS menu bar app (SPM, Swift 6, m
 │   │   ├── CLIProcessRunner.swift # Background process wait, temporary output files, explicit deadlines
 │   │   ├── RuntimeDetector.swift  # Chooses the runtime: bundled Node (probed once per launch) → system Node ≥ 20 → Bun
 │   │   ├── CLILauncher.swift      # Reads cli-bootstrap.mjs output (failure / cached-CLI notice) and its cache
-│   │   ├── UpdaterViewModel.swift # Sparkle SPUUpdater bridge + SPUUpdaterDelegate proxy (publishes availableUpdate)
+│   │   ├── UpdaterViewModel.swift # Sparkle delegate, update channel preference and availableUpdate
 │   │   ├── RateLimitCoordinator.swift # Orchestrates quota refreshes (cache-then-live for both providers)
 │   │   ├── CodexUsageAPI.swift    # Live Codex usage endpoint client (auth.json token, zero-quota GET)
 │   │   ├── CodexRateLimitReader.swift # Offline Codex fallback: session-JSONL scan
@@ -80,12 +80,13 @@ vibe-usage-app/                    # SwiftUI macOS menu bar app (SPM, Swift 6, m
 │   ├── node.entitlements          # The bundled Node's two JIT entitlements
 │   ├── check-cli-bootstrap.sh     # Launcher copy must equal vibe-usage-windows (--github <ref> / --sibling)
 │   ├── check-version.sh           # Guards AppConfig/Info.plist version sync + monotonic CFBundleVersion
-│   └── generate-appcast.sh        # Generate Sparkle appcast.xml
+│   └── generate-appcast.sh        # Generate and validate the stable or preview Sparkle feeds
 └── dist/                          # Build output (gitignored)
     ├── Vibe Usage.app             # Contents/Helpers/node = bundled Node
     ├── VibeUsage.dmg
     ├── VibeUsage.zip
-    └── appcast.xml
+    ├── appcast.xml
+    └── preview-appcast.xml
 ```
 
 ## Quick Commands
@@ -109,7 +110,7 @@ node --test scripts/check-cli.test.mjs   # Offline CLI contract-gate tests
 ./scripts/generate-appcast.sh            # Generate appcast.xml from dist/VibeUsage.zip
 ```
 
-CI (`.github/workflows/ci.yml`) runs `check-version.sh`, `check-cli.test.mjs`, `check-cli-bootstrap.sh --github <ref>` (normally `main` of vibe-usage-windows; a PR that waits on a Windows launcher change may point it at that branch and must set it back before merging), fetches the pinned universal Node, ad-hoc signs it with hardened runtime + `scripts/node.entitlements` and runs the launcher's `--version` with it, then debug/release `swift build` and `swift test` on `macos-26` with Xcode 26.6 for every PR and push to `main`; opt-in acceptance tests remain skipped, with no Developer ID signing or release. Its shallow checkout has no tags, so `check-version.sh` only checks AppConfig/Info.plist version consistency and an integer build number; comparison against the previous `v*` tag is left to the release machine.
+CI (`.github/workflows/ci.yml`) runs `check-version.sh`, the offline `test-appcast-channels.py` release gates, `check-cli.test.mjs`, `check-cli-bootstrap.sh --github <ref>` (normally `main` of vibe-usage-windows; a PR that waits on a Windows launcher change may point it at that branch and must set it back before merging), fetches the pinned universal Node, ad-hoc signs it with hardened runtime + `scripts/node.entitlements` and runs the launcher's `--version` with it, then debug/release `swift build` and `swift test` on `macos-26` with Xcode 26.6 for every PR and push to `main`; opt-in acceptance tests remain skipped, with no Developer ID signing or release. Its shallow checkout has no tags, so `check-version.sh` only checks AppConfig/Info.plist version consistency and an integer build number; comparison against all stable and preview `v*` tags is left to the release machine.
 
 ## Network Privacy Principle (highest rule, decided 2026-11-24)
 
@@ -448,9 +449,10 @@ The new panel follows its content without going back to either bridge. `ModernPa
 
 ### Auto-Updates (Sparkle)
 - `SPUStandardUpdaterController` initialized in `UpdaterViewModel`
-- `UpdaterDelegateProxy` (NSObject conforming to `SPUUpdaterDelegate`) publishes `availableUpdate: SUAppcastItem?` on `didFindValidUpdate`, clears on `didNotFindUpdate` / `userDidMake(.install|.skip)`, keeps banner on `.dismiss`
+- The model is Sparkle's delegate. It publishes `availableUpdate` on discovery, clears it on no update, skip or install, and keeps it on dismiss.
 - Popover footer renders a "发现更新" button when `availableUpdate != nil` (the new panel shows it as a chip after the title); click re-invokes `checkForUpdates()` → Sparkle's standard install dialog
-- Feed URL: `https://github.com/vibe-cafe/vibe-usage-app/releases/latest/download/appcast.xml`
+- Settings → 关于 → 更新 stores `updateChannel` in the app's preferences. With no preference, the delegate returns nil for the feed (the original Info.plist URL) and an empty set of additional channels. Preview returns the same GitHub `releases/latest/download/` URL with `preview-appcast.xml` and allows `preview` alongside unmarked stable builds. External test bundles have no updater or channel row.
+- A selection saves immediately. During a Sparkle session both delegate answers stay on its original channel. Once idle, switching back clears a preview banner and keeps a stable offer. Switching issues no request and calls no timer reset. The 8-hour check interval, downloader and update preferences apply to both feeds. See Known Constraints for deferred downloads.
 - Ed25519 public key in `Info.plist` (`SUPublicEDKey`)
 - Ed25519 private key in developer Keychain (used by `generate_appcast`)
 
@@ -535,7 +537,7 @@ The same `canSelect` gate controls `VIBE_USAGE_INTERFACE_STYLE`. Each eligible C
 `./scripts/check-version.sh` (run automatically at the top of `build-app.sh`) enforces that:
 - `AppConfig.version == CFBundleShortVersionString`
 - `CFBundleVersion` is a plain integer
-- `CFBundleVersion` strictly increased vs. the previous `v*` git tag
+- `CFBundleVersion` exceeds every local `v*` tag, including prerelease tags on other branches and withdrawn builds. Fetch all tags before a release.
 
 The last rule fails only a release: the script run standalone, or a
 `build-app.sh --notarize` build without `--external-test`. Every other
@@ -579,38 +581,13 @@ Produces in `dist/`:
 - `VibeUsage.dmg` — distribution disk image (user download)
 - `VibeUsage.zip` — update archive (Sparkle downloads this)
 
-### 4. Generate Appcast
+### 4. Generate and publish the feeds
 
-```bash
-curl -fL -o dist/appcast.xml https://github.com/vibe-cafe/vibe-usage-app/releases/latest/download/appcast.xml
-./scripts/generate-appcast.sh
-```
+Follow [the release guide](docs/RELEASING.md#production-release) to save both live feeds before generation. Publish the channel-capable stable release first. For this initial release only, the stable v0.8.1 seed is sufficient. The v0.9.0 prerelease feed contains unmarked build 48 and cannot seed either channel.
 
-Reads `dist/VibeUsage.zip`, signs with Ed25519 key from Keychain, writes `dist/appcast.xml`. The `curl` seeds the published feed so older items carry over; the script stops if the 0.7.4 (build 40) item that 0.5.3-and-earlier installs need is missing (see "Signing Identity History").
-
-### 5. Create GitHub Release
-
-```bash
-gh release create vX.Y.Z \
-  dist/VibeUsage.dmg \
-  dist/VibeUsage.zip \
-  dist/appcast.xml \
-  --title "vX.Y.Z" --notes "changelog"
-```
-
-All three assets required:
-- `VibeUsage.dmg` — users download this from the release page
-- `VibeUsage.zip` — Sparkle auto-update downloads this (appcast `enclosure url` points to it)
-- `appcast.xml` — Sparkle fetches this feed to check for updates
-
-**After upload, always verify all 3 assets are present:**
-```bash
-gh release view vX.Y.Z
-```
-Network failures can silently drop assets. If an asset is missing, re-upload with:
-```bash
-gh release upload vX.Y.Z dist/<missing-file> --clobber
-```
+- Stable: `./scripts/generate-appcast.sh --stable` extends the stable seed and writes the same verified bytes to both feeds. Stage the DMG, ZIP and **both** XML files in a draft before publishing it as latest.
+- Preview: `./scripts/generate-appcast.sh --preview` extends the preview seed with one tagged item. Publish its DMG, ZIP and preview snapshot as a prerelease with `--latest=false`. Verify all three assets. Recheck the stable tag and both seeds before replacing only its preview attachment.
+- Compare public reads through both latest URLs to the expected bytes and verify the tagged ZIP. On a failed clobber restore the saved attachment immediately. To withdraw, restore the previous preview from the same baseline, or serve stable bytes under the preview name. Keep all tags and build numbers. Installed previews need a higher build for repairs.
 
 ### Common Release Mistakes
 
@@ -651,6 +628,8 @@ Multiple authorized Macs can retain release capability at the same time; provisi
 - A deliberate future key rotation requires explicit authorization and an update-path validation against the currently released app; it is not routine release-machine setup.
 
 ## Known Constraints
+
+- After switching back, fresh checks never recommend new public previews. Sparkle 2.9.0 can resume a preview that the user already downloaded and deferred, so that same update may appear again. The public updater API has no operation to discard that download after the session; the app leaves it to Sparkle.
 
 - A `UserDefaults(suiteName: "Name.<UUID>")` domain leaves an empty plist in `~/Library/Preferences` even after `removePersistentDomain` (issue #126; preferences write it after the test ends). New tests take a domain from `TestPreferences.makeDomain` (an absolute path in a temporary folder of its own, which preferences honor) and remove it with `TestPreferences.remove`; `InterfaceStyleTests` and the panel renderer's `PanelFixture` already do.
 

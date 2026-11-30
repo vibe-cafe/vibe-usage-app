@@ -60,6 +60,9 @@ jobs:
       - name: Build debug
         run: swift build
 
+      - name: Test Sparkle release channels (offline)
+        run: python3 scripts/test-appcast-channels.py --sparkle-bin .build/artifacts/sparkle/Sparkle/bin
+
       - name: Build release
         run: swift build -c release
 
