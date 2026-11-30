@@ -100,6 +100,17 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
         effectiveChannel == .preview ? ["preview"] : []
     }
 
+    func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
+        // Sparkle can request an immediate background check when the channel changed.
+        if updateCheck == .updatesInBackground, !updater.automaticallyChecksForUpdates {
+            throw NSError(
+                domain: "VibeUsage.UpdateCheck",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "自动检查更新已关闭"]
+            )
+        }
+    }
+
     func checkForUpdates() {
         guard let updater else { return }
         // Sparkle's "Checking for updates…" progress window appears immediately —

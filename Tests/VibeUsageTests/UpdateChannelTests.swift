@@ -41,6 +41,38 @@ struct UpdateChannelTests {
         #expect(!host.makeUpdater().automaticallyChecksForUpdates)
     }
 
+    @Test func turningOffAutomaticChecksAfterChangingChannelsRejectsOnlyBackgroundChecks() throws {
+        defer { TestPreferences.remove(domain) }
+        let host = try UpdateTestHost(domain: domain)
+        let driver = host.makeUpdater()
+        let model = UpdaterViewModel(defaults: host.defaults, updater: driver)
+
+        model.selectUpdateChannel(.preview)
+        model.setAutomaticallyChecksForUpdates(false)
+        #expect(!allowsUpdateCheck(.updatesInBackground, updater: driver, delegate: model))
+        #expect(allowsUpdateCheck(.updates, updater: driver, delegate: model))
+
+        model.setAutomaticallyChecksForUpdates(true)
+        #expect(allowsUpdateCheck(.updatesInBackground, updater: driver, delegate: model))
+        #expect(allowsUpdateCheck(.updates, updater: driver, delegate: model))
+    }
+
+    private func allowsUpdateCheck(
+        _ check: SPUUpdateCheck, updater: SPUUpdater, delegate: UpdaterViewModel
+    ) -> Bool {
+        // Xcode 27.2 crashes compiling a Swift call to this optional throwing method.
+        // Use the Objective-C selector as Sparkle does, including permission when absent.
+        let selector = #selector(SPUUpdaterDelegate.updater(_:mayPerform:))
+        guard delegate.responds(to: selector) else { return true }
+
+        typealias Callback = @convention(c) (
+            AnyObject, Selector, SPUUpdater, Int, AutoreleasingUnsafeMutablePointer<NSError?>
+        ) -> ObjCBool
+        let callback = unsafeBitCast(delegate.method(for: selector), to: Callback.self)
+        var error: NSError?
+        return callback(delegate, selector, updater, check.rawValue, &error).boolValue
+    }
+
     @Test func selectionSurvivesRelaunchAndConfiguresSparkle() throws {
         defer { TestPreferences.remove(domain) }
         let host = try UpdateTestHost(domain: domain)
