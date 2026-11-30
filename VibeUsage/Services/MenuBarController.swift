@@ -163,8 +163,8 @@ struct MenuBarLabel: View {
 /// The status item's picture: `MenuBarLabel` drawn into a template image and
 /// set as the button's own `image` (issue #140). The system tints a template
 /// image itself — white or black for the menu bar's appearance, dimmed with
-/// the other items while the menu bar is inactive (another item's menu or
-/// Control Center open), highlighted while pressed. The SwiftUI view that
+/// the other items while the menu bar is inactive (the menu bar on a display
+/// that is not the active one, as measured in #140), highlighted while pressed. The SwiftUI view that
 /// used to be laid over the button was outside that drawing and stayed at
 /// full brightness.
 ///
