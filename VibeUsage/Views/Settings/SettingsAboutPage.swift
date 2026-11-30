@@ -29,7 +29,7 @@ struct SettingsAboutPage: View {
                         SettingsSegmented(
                             options: [(UpdateChannel.stable, "稳定版"), (.preview, "预览版")],
                             selection: Binding(get: { updaterViewModel.updateChannel },
-                                               set: updaterViewModel.selectUpdateChannel)
+                                               set: { updaterViewModel.selectUpdateChannel($0) })
                         )
                         .accessibilityLabel("更新通道")
                     }
