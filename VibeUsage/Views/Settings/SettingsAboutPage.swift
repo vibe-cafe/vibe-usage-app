@@ -33,6 +33,16 @@ struct SettingsAboutPage: View {
                         )
                         .accessibilityLabel("更新通道")
                     }
+                    SettingsSeparator()
+                    SettingsRow {
+                        SettingsRowLabel(title: "自动检查更新")
+                        Spacer(minLength: 8)
+                        Toggle("自动检查更新", isOn: Binding(
+                            get: { updaterViewModel.automaticallyChecksForUpdates },
+                            set: { updaterViewModel.setAutomaticallyChecksForUpdates($0) }
+                        ))
+                        .toggleStyle(.settingsSwitch)
+                    }
                 }
             }
 

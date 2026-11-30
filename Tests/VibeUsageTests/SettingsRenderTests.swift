@@ -31,7 +31,7 @@ struct SettingsRenderTests {
 
         for style in [InterfaceStyle.classic, .modern] {
             for state in SettingsRenderState.all {
-                let fixture = SettingsRenderFixture(style: style, state: state)
+                let fixture = try SettingsRenderFixture(style: style, state: state)
                 defer { fixture.cleanUp() }
                 await fixture.prepare()
                 let name = "\(style.rawValue)-\(state.name)"
@@ -66,7 +66,7 @@ struct SettingsRenderTests {
         #expect(AppFonts.register(from: .appResources) == AppFonts.fileNames)
 
         for style in [InterfaceStyle.classic, .modern] {
-            let fixture = SettingsRenderFixture(style: style, state: .init(name: "about", page: .about))
+            let fixture = try SettingsRenderFixture(style: style, state: .init(name: "about", page: .about))
             defer { fixture.cleanUp() }
             fixture.updater.canCheckForUpdates = true
             for channel in [UpdateChannel.preview, .stable] {
@@ -77,6 +77,34 @@ struct SettingsRenderTests {
                                     to: directory.appendingPathComponent(file), appearance: appearance)
                 }
             }
+        }
+    }
+
+    @Test(.enabled(if: outputDirectory != nil))
+    func renderAutomaticUpdateChecks() throws {
+        let directory = URL(fileURLWithPath: Self.outputDirectory!, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        _ = NSApplication.shared
+        NSApp.applicationIconImage = Self.appIcon
+        #expect(AppFonts.register(from: .appResources) == AppFonts.fileNames)
+
+        let state = SettingsRenderState(name: "about", page: .about)
+        for style in [InterfaceStyle.classic, .modern] {
+            let fixture = try SettingsRenderFixture(style: style, state: state)
+            defer { fixture.cleanUp() }
+            fixture.updater.canCheckForUpdates = true
+            let size = CGSize(width: 700, height: state.height)
+            let on = directory.appendingPathComponent("\(style.rawValue)-about-auto-check-on.png")
+            let off = directory.appendingPathComponent("\(style.rawValue)-about-auto-check-off.png")
+            try Self.render(fixture.window, size: size, to: on)
+            fixture.updater.setAutomaticallyChecksForUpdates(false)
+            try Self.render(fixture.window, size: size, to: off)
+            #expect(try Data(contentsOf: on) != Data(contentsOf: off))
+
+            let external = try SettingsRenderFixture(style: style, state: state, updatesEnabled: false)
+            defer { external.cleanUp() }
+            try Self.render(external.window, size: size,
+                            to: directory.appendingPathComponent("\(style.rawValue)-about-no-updater.png"))
         }
     }
 
@@ -277,10 +305,11 @@ final class SettingsRenderFixture {
     let navigation: SettingsNavigation
     let updater: UpdaterViewModel
 
-    init(style: InterfaceStyle, state: SettingsRenderState) {
+    init(style: InterfaceStyle, state: SettingsRenderState, updatesEnabled: Bool = true) throws {
         self.state = state
-        let defaults = UserDefaults(suiteName: suite)!
-        updater = UpdaterViewModel(defaults: defaults, updatesEnabled: true, startingUpdater: false)
+        let updateHost = try UpdateTestHost(domain: suite)
+        let defaults = updateHost.defaults
+        updater = UpdaterViewModel(defaults: defaults, updater: updatesEnabled ? updateHost.makeUpdater() : nil)
         defaults.set(true, forKey: QuotaSelectionPreferences.initializedKey)
         defaults.set(state.selected.map(\.rawValue), forKey: QuotaSelectionPreferences.selectedIDsKey)
         defaults.set(Self.order.map(\.rawValue), forKey: QuotaSelectionPreferences.orderKey)

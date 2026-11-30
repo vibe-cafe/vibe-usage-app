@@ -6,23 +6,56 @@ import Testing
 struct UpdateChannelTests {
     private let domain = TestPreferences.makeDomain("UpdateChannel")
 
-    private func model(enabled: Bool = true) -> UpdaterViewModel {
-        UpdaterViewModel(defaults: UserDefaults(suiteName: domain)!, updatesEnabled: enabled, startingUpdater: false)
+    @Test func automaticChecksDefaultOnAndHonorTheSavedChoice() throws {
+        defer { TestPreferences.remove(domain) }
+        let host = try UpdateTestHost(domain: domain)
+        let driver = host.makeUpdater()
+        let model = UpdaterViewModel(defaults: host.defaults, updater: driver)
+
+        #expect(model.automaticallyChecksForUpdates)
+        #expect(host.defaults.object(forKey: "SUEnableAutomaticChecks") == nil)
+        model.setAutomaticallyChecksForUpdates(false)
+        #expect(!model.automaticallyChecksForUpdates)
+        #expect(!driver.automaticallyChecksForUpdates)
+        #expect(host.defaults.object(forKey: "SUEnableAutomaticChecks") as? Bool == false)
+
+        let relaunched = UpdaterViewModel(defaults: host.defaults, updater: host.makeUpdater())
+        #expect(!relaunched.automaticallyChecksForUpdates)
+        relaunched.setAutomaticallyChecksForUpdates(true)
+        #expect(host.makeUpdater().automaticallyChecksForUpdates)
     }
 
-    @Test func selectionSurvivesRelaunchAndConfiguresSparkle() {
+    @Test func changingChannelsKeepsAutomaticChecksOff() throws {
         defer { TestPreferences.remove(domain) }
-        let defaults = UserDefaults(suiteName: domain)!
+        let host = try UpdateTestHost(domain: domain)
+        let driver = host.makeUpdater()
+        let model = UpdaterViewModel(defaults: host.defaults, updater: driver)
+        model.setAutomaticallyChecksForUpdates(false)
+
+        model.selectUpdateChannel(.preview)
+        #expect(model.updateChannel == .preview)
+        #expect(!driver.automaticallyChecksForUpdates)
+        model.selectUpdateChannel(.stable)
+        #expect(model.updateChannel == .stable)
+        #expect(!model.automaticallyChecksForUpdates)
+        #expect(!host.makeUpdater().automaticallyChecksForUpdates)
+    }
+
+    @Test func selectionSurvivesRelaunchAndConfiguresSparkle() throws {
+        defer { TestPreferences.remove(domain) }
+        let host = try UpdateTestHost(domain: domain)
+        let defaults = host.defaults
         defaults.set(false, forKey: "SUEnableAutomaticChecks")
-        let updater = model()
-        let driver = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil).updater
+        let driver = host.makeUpdater()
+        let updater = UpdaterViewModel(defaults: defaults, updater: driver)
         #expect(updater.updateChannel == .stable)
         #expect(updater.channelCaption == nil)
+        #expect(!updater.automaticallyChecksForUpdates)
         #expect(updater.feedURLString(for: driver) == nil)
         #expect(updater.allowedChannels(for: driver).isEmpty)
 
         updater.selectUpdateChannel(.preview)
-        let next = model()
+        let next = UpdaterViewModel(defaults: defaults, updater: host.makeUpdater())
         let delegate: any SPUUpdaterDelegate = next
         #expect(next.updateChannel == .preview)
         #expect(next.channelCaption == "同时接收公测版和正式版。")
@@ -30,7 +63,7 @@ struct UpdateChannelTests {
         #expect(delegate.allowedChannels?(for: driver) == ["preview"])
         next.selectUpdateChannel(.stable)
         #expect(next.channelCaption == "保留当前版本，等更新的正式版。")
-        #expect(model().updateChannel == .stable)
+        #expect(UpdaterViewModel(defaults: defaults).updateChannel == .stable)
         #expect(next.feedURLString(for: driver) == nil)
         #expect(next.allowedChannels(for: driver).isEmpty)
         #expect(defaults.object(forKey: "SUEnableAutomaticChecks") as? Bool == false)
@@ -38,8 +71,9 @@ struct UpdateChannelTests {
 
     @Test func switchDuringSessionKeepsItsFeedUntilItEnds() throws {
         defer { TestPreferences.remove(domain) }
-        let updater = model()
-        let driver = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil).updater
+        let host = try UpdateTestHost(domain: domain)
+        let driver = host.makeUpdater()
+        let updater = UpdaterViewModel(defaults: host.defaults, updater: driver)
         updater.selectUpdateChannel(.preview)
         updater.sessionDidChange(true)
         let preview = try #require(SUAppcastItem(dictionary: [
@@ -49,7 +83,7 @@ struct UpdateChannelTests {
         updater.updater(driver, didFindValidUpdate: preview)
         updater.selectUpdateChannel(.stable)
         #expect(updater.availableUpdate === preview)
-        #expect(model().updateChannel == .stable)
+        #expect(UpdaterViewModel(defaults: host.defaults).updateChannel == .stable)
         #expect(updater.allowedChannels(for: driver) == ["preview"])
         #expect(updater.feedURLString(for: driver) != nil)
         updater.sessionDidChange(false)
@@ -64,17 +98,57 @@ struct UpdateChannelTests {
         #expect(updater.availableUpdate == nil)
     }
 
-    @Test func switchingBackKeepsAStableOfferAndDisabledBuildCannotOptIn() {
+    @Test func switchingBackKeepsAStableOfferAndDisabledBuildCannotOptIn() throws {
         defer { TestPreferences.remove(domain) }
-        let updater = model()
+        let host = try UpdateTestHost(domain: domain)
+        let updater = UpdaterViewModel(defaults: host.defaults, updater: host.makeUpdater())
         updater.selectUpdateChannel(.preview)
         let stable = SUAppcastItem.empty()
         updater.availableUpdate = stable
         updater.selectUpdateChannel(.stable)
         #expect(updater.availableUpdate === stable)
-        let external = model(enabled: false)
+        let external = UpdaterViewModel(defaults: host.defaults)
         #expect(!external.isAvailable)
         external.selectUpdateChannel(.preview)
-        #expect(model().updateChannel == .stable)
+        external.setAutomaticallyChecksForUpdates(false)
+        #expect(UpdaterViewModel(defaults: host.defaults).updateChannel == .stable)
+        #expect(host.defaults.object(forKey: "SUEnableAutomaticChecks") == nil)
+    }
+}
+
+/// An unstarted Sparkle updater with a synthetic bundle and temporary preferences.
+@MainActor
+struct UpdateTestHost {
+    let defaults: UserDefaults
+    private let bundle: Bundle
+
+    init(domain: String) throws {
+        defaults = try #require(UserDefaults(suiteName: domain))
+        let sourcePlist = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("VibeUsage/Info.plist")
+        let source = try PropertyListSerialization.propertyList(from: Data(contentsOf: sourcePlist), format: nil)
+        let sourceInfo = try #require(source as? [String: Any])
+        let automaticChecks = try #require(sourceInfo["SUEnableAutomaticChecks"] as? Bool)
+
+        let url = URL(fileURLWithPath: domain).deletingLastPathComponent()
+            .appendingPathComponent("UpdateFixture.app", isDirectory: true)
+        let contents = url.appendingPathComponent("Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        let info: [String: Any] = [
+            "CFBundleIdentifier": "ai.vibecafe.update-fixture",
+            "CFBundlePackageType": "APPL",
+            "CFBundleVersion": "1",
+            "SUDefaultsDomain": domain,
+            "SUEnableAutomaticChecks": automaticChecks,
+        ]
+        let plist = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+        try plist.write(to: contents.appendingPathComponent("Info.plist"))
+        bundle = try #require(Bundle(url: url))
+    }
+
+    func makeUpdater() -> SPUUpdater {
+        SPUUpdater(hostBundle: bundle, applicationBundle: bundle,
+                   userDriver: SPUStandardUserDriver(hostBundle: bundle, delegate: nil), delegate: nil)
     }
 }
