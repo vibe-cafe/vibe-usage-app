@@ -22,7 +22,7 @@ import Testing
 /// written, no quota coordinator, no sync.
 struct PanelSnapshotTests {
     /// The panel keeps its SwiftUI host after orderOut, including any busy
-    /// indicators. Compare two frames from that same host after closing.
+    /// indicators. Compare frames from the same host before and after hiding it.
     @Test(.enabled(if: PanelSnapshot.isEnabled))
     @MainActor func hiddenLoadingIndicatorsKeepTheSameFrame() async throws {
         let fixture = PanelFixture(PanelScene(id: "hidden-sync", title: "同步中", syncStatus: .syncing))
@@ -35,11 +35,21 @@ struct PanelSnapshotTests {
         }.environment(state)
         let host = OffscreenHost(indicators, size: CGSize(width: 180, height: 40))
         try await host.settle()
+        let visible = try host.png(scale: 2)
+        try await host.settle()
+        #expect(try host.png(scale: 2) != visible, "Loading indicators animate while visible")
+
         state.rateLimitPanelVisibilityChanged(visible: false)
         try await host.settle()
         let hidden = try host.png(scale: 2)
         try await host.settle()
         #expect(try host.png(scale: 2) == hidden)
+
+        state.rateLimitPanelVisibilityChanged(visible: true)
+        try await host.settle()
+        let reopened = try host.png(scale: 2)
+        try await host.settle()
+        #expect(try host.png(scale: 2) != reopened, "Loading indicators resume after reopening")
     }
 
     /// One host switches between all five quick periods, including a final slot at zero.
