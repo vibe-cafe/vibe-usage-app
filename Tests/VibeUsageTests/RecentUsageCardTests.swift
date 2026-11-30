@@ -10,6 +10,10 @@ import Testing
 struct RecentUsageCardTests {
     private final class Reads {
         var cost = 5.0
+        var tokens = 10
+        var activeSeconds = 0
+        var holdsActivity = false
+        var activityRead: CheckedContinuation<Void, Never>?
         var fails = false
         var account = "fixture"
         var holdsWeek = false
@@ -30,13 +34,13 @@ struct RecentUsageCardTests {
         init(_ state: AppState, reduceMotion: Bool = false,
              onShow: (@MainActor (RecentUsageShown) -> Void)? = nil,
              onActivityNumbers: (@MainActor (RecentUsageActivityShown) -> Void)? = nil,
-             onCostTransition: (@MainActor (ContentTransition, Animation?) -> Void)? = nil) {
+             onNumberTransition: (@MainActor (RecentUsageRow, ContentTransition, Animation?) -> Void)? = nil) {
             var preview = RecentUsagePreview()
             preview.reduceMotion = reduceMotion
             let box = Box()
             preview.onShow = { box.value = $0; onShow?($0) }
             preview.onActivityNumbers = onActivityNumbers
-            preview.onCostTransition = onCostTransition
+            preview.onNumberTransition = onNumberTransition
             self.box = box
             host = NSHostingView(rootView: AnyView(
                 ModernRecentUsageBody()
@@ -76,13 +80,18 @@ struct RecentUsageCardTests {
                 if reads.fails { throw URLError(.notConnectedToInternet) }
                 return UsageResponse(
                     buckets: [UsageBucket(source: "codex", model: "m", project: "p", hostname: "mac", bucketStart: day,
-                                          inputTokens: 10, outputTokens: 0, cacheCreation5mTokens: nil,
+                                          inputTokens: reads.tokens, outputTokens: 0, cacheCreation5mTokens: nil,
                                           cacheCreation1hTokens: nil, cachedInputTokens: 0, reasoningOutputTokens: 0,
-                                          totalTokens: 10, estimatedCost: reads.cost)],
+                                          totalTokens: reads.tokens, estimatedCost: reads.cost)],
                     sessions: nil, hasAnyData: true, names: nil
                 )
             },
-            activityFetcher: { _, _, _, _, _ in throw URLError(.notConnectedToInternet) },
+            activityFetcher: { _, _, _, _, _ in
+                guard reads.activeSeconds > 0 else { throw URLError(.notConnectedToInternet) }
+                if reads.holdsActivity { await withCheckedContinuation { reads.activityRead = $0 } }
+                return UsageActivity(activeSeconds: reads.activeSeconds, workSeconds: 2 * reads.activeSeconds,
+                                     parallel: 2, series: [], firstBucketStart: day)
+            },
             quotaDefaults: UserDefaults(suiteName: domain)!,
             interfaceStyle: InterfaceStylePreference(domain: domain, rollout: .externalTest)
         )
@@ -107,22 +116,33 @@ struct RecentUsageCardTests {
         #expect(try await card.update() == RecentUsageShown(kind: .unavailable, cost: nil))
     }
 
-    @Test func firstDisplayAndScheduledSyncUpdateCostWithoutRolling() async throws {
+    @Test func firstDisplayAndScheduledSyncUpdateTheNumbersWithoutRolling() async throws {
         let domain = TestPreferences.makeDomain("RecentUsageCard")
         defer { TestPreferences.remove(domain) }
         let reads = Reads()
+        reads.activeSeconds = 120
         let state = makeState(reads, domain: domain)
         state.runSync = { (.success("fixture"), nil) }
         state.timeRange = .sevenDays
         await state.fetchUsageData()
-        let card = Card(state)
+        try await waitForDashboard { state.activity != nil }
+        var animated: Set<RecentUsageRow> = []
+        var times: RecentUsageActivityShown?
+        let card = Card(state, onActivityNumbers: { times = $0 }, onNumberTransition: { row, _, animation in
+            if animation != nil { animated.insert(row) }
+        })
         #expect(try await card.update() == RecentUsageShown(kind: .figures, cost: 5))
+        #expect(times == RecentUsageActivityShown(active: "2m", work: "4m"))
 
+        reads.activeSeconds = 180
+        reads.tokens = 90
         reads.cost = 9
         let sync = Task { await state.triggerSync(.scheduled) }
         defer { sync.cancel() }
-        try await waitForDashboard { state.buckets.first?.estimatedCost == 9 }
+        try await waitForDashboard { state.buckets.first?.totalTokens == 90 && state.activity?.summary?.activeSeconds == 180 }
         #expect(try await card.update() == RecentUsageShown(kind: .figures, cost: 9))
+        #expect(times == RecentUsageActivityShown(active: "3m", work: "6m"))
+        #expect(animated.isEmpty)
     }
 
     @Test(arguments: [false, true])
@@ -159,8 +179,8 @@ struct RecentUsageCardTests {
         await state.fetchUsageData()
 
         var animatedTransitions: [ContentTransition] = []
-        let card = Card(state, onCostTransition: { transition, animation in
-            if animation == .easeInOut(duration: 0.28) { animatedTransitions.append(transition) }
+        let card = Card(state, onNumberTransition: { row, transition, animation in
+            if row == .metric(.cost), animation == .easeInOut(duration: 0.28) { animatedTransitions.append(transition) }
         })
         #expect(try await card.update()?.cost == 125)
         #expect(animatedTransitions.isEmpty)
@@ -170,6 +190,103 @@ struct RecentUsageCardTests {
         try await waitForDashboard { state.buckets.first?.estimatedCost == 41.20 }
         #expect(try await card.update()?.cost == 41.20)
         #expect(animatedTransitions.contains(.numericText(value: 41.20)))
+    }
+
+    @Test(arguments: [false, true])
+    func visibleTokenRollsOnSelectionButLateDurationsReplaceTheirPlaceholders(reduceMotion: Bool) async throws {
+        let domain = TestPreferences.makeDomain("RecentUsageCard")
+        defer { TestPreferences.remove(domain) }
+        let reads = Reads()
+        reads.activeSeconds = (19 * 60 + 5) * 60
+        let state = makeState(reads, domain: domain)
+        state.timeRange = .thirtyDays
+        await state.fetchUsageData()
+        try await waitForDashboard { state.activity != nil }
+
+        var animated: [RecentUsageRow: ContentTransition] = [:]
+        var times: RecentUsageActivityShown?
+        let card = Card(state, reduceMotion: reduceMotion, onActivityNumbers: { times = $0 }) { row, transition, animation in
+            if animation != nil { animated[row] = transition }
+        }
+        _ = try await card.update()
+        #expect(animated.isEmpty)
+        #expect(times == RecentUsageActivityShown(active: "19h 05m", work: "38h 10m"))
+
+        // The cost stays the same. Usage answers before activity; the two
+        // time rows pass through loading blocks before their new numbers arrive.
+        reads.tokens = 80
+        reads.activeSeconds = 3_750
+        reads.holdsActivity = true
+        state.selectUsagePeriod(.today)
+        try await waitForDashboard { state.buckets.first?.totalTokens == 80 && reads.activityRead != nil }
+        _ = try await card.update()
+        let token: RecentUsageRow = .metric(.token)
+        let expected: [RecentUsageRow: ContentTransition] = reduceMotion ? [:] : [token: .numericText(value: 80)]
+        #expect(times == RecentUsageActivityShown(active: nil, work: nil))
+        #expect(animated == expected)
+        reads.holdsActivity = false
+        reads.activityRead?.resume()
+        try await waitForDashboard { state.activity != nil }
+        _ = try await card.update()
+        #expect(times == RecentUsageActivityShown(active: "1h 02m", work: "2h 05m"))
+        #expect(animated == expected)
+
+        animated.removeAll()
+        // A model filter only changes Token. An automatic refresh may change
+        // both times but must not consume a roll left over from that filter.
+        state.filters.models = ["absent"]
+        _ = try await card.update()
+        #expect(animated[token] == (reduceMotion ? nil : .numericText(value: 0)))
+        #expect(animated[.metric(.activeTime)] == nil && animated[.workTime] == nil)
+        animated.removeAll()
+        reads.activeSeconds = 1_200
+        await state.fetchUsageData()
+        try await waitForDashboard { state.activity?.summary?.activeSeconds == 1_200 }
+        _ = try await card.update()
+        #expect(animated.isEmpty)
+    }
+
+    @Test func cachedSubscriptionSelectionRollsTheRowsButReopenAndRelinkUpdateDirectly() async throws {
+        let domain = TestPreferences.makeDomain("RecentUsageCard")
+        defer { TestPreferences.remove(domain) }
+        let reads = Reads()
+        reads.activeSeconds = 600
+        let state = makeState(reads, domain: domain)
+        state.timeRange = .today
+        await state.fetchUsageData()
+        try await waitForDashboard { state.activity != nil }
+
+        // Warm both selections so the time rows stay visible across the switch.
+        reads.activeSeconds = 1_200
+        state.modernPanel.selectedSubscription = .claudeCode
+        try await waitForDashboard { state.activity?.summary?.activeSeconds == 1_200 }
+        state.modernPanel.selectedSubscription = nil
+        #expect(state.activity?.summary?.activeSeconds == 600)
+
+        var animated: Set<RecentUsageRow> = []
+        let card = Card(state, onNumberTransition: { row, _, animation in
+            if animation != nil && row != .metric(.cost) { animated.insert(row) }
+        })
+        _ = try await card.update()
+        state.modernPanel.selectedSubscription = .claudeCode
+        #expect(state.activity?.summary?.activeSeconds == 1_200)
+        _ = try await card.update()
+        #expect(animated == [.metric(.token), .metric(.activeTime), .workTime])
+
+        animated.removeAll()
+        reads.activeSeconds = 600
+        await state.panelWillOpen().value
+        _ = try await card.update()
+        #expect(animated.isEmpty)
+
+        reads.account = "another-fixture"
+        reads.tokens = 90
+        reads.activeSeconds = 3_600
+        state.filters.sources = ["codex"]
+        await state.fetchUsageData()
+        try await waitForDashboard { state.activity?.summary?.activeSeconds == 3_600 }
+        _ = try await card.update()
+        #expect(animated.isEmpty)
     }
 
     @Test func anEffectiveFilterRollsChangedDigitsButAnAccountChangeDoesNot() async throws {
