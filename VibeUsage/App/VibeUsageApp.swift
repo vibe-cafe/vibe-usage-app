@@ -46,7 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         DispatchQueue.main.async { [weak self] in
-            self?.menuBarController?.presentPanelForAppActivation()
+            self?.menuBarController?.presentPanel(for: .activation)
         }
     }
 
@@ -58,7 +58,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // *another* application took focus — the actual "user switched away" signal.
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        menuBarController?.presentPanelForAppActivation()
+        menuBarController?.presentPanel(for: .reopen)
         return true
     }
 

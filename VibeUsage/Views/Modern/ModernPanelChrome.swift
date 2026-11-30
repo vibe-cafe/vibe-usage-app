@@ -306,13 +306,14 @@ struct ModernSyncButton: View {
 /// The angle comes from the clock, not from a repeating implicit animation,
 /// which would also animate the spinner's position when it appears.
 struct ModernSpinner: View {
+    @Environment(AppState.self) private var appState
     var size: CGFloat
     @State private var start = Date()
 
     var body: some View {
         let lineWidth = size * 2.4 / 24
         let inset = size * 3.5 / 24
-        TimelineView(.animation) { context in
+        TimelineView(appState.panelSpinnerSchedule) { context in
             let turns = context.date.timeIntervalSince(start) / 0.9
             ZStack {
                 Circle().stroke(ModernTheme.text.opacity(0.18), lineWidth: lineWidth)
