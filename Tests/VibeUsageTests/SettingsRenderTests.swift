@@ -57,14 +57,38 @@ struct SettingsRenderTests {
         return NSImage(contentsOf: icon)
     }
 
-    static func render<V: View>(_ view: V, size: CGSize, to url: URL) throws {
+    @Test(.enabled(if: outputDirectory != nil))
+    func renderUpdateChannels() throws {
+        let directory = URL(fileURLWithPath: Self.outputDirectory!, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        _ = NSApplication.shared
+        NSApp.applicationIconImage = Self.appIcon
+        #expect(AppFonts.register(from: .appResources) == AppFonts.fileNames)
+
+        for style in [InterfaceStyle.classic, .modern] {
+            let fixture = SettingsRenderFixture(style: style, state: .init(name: "about", page: .about))
+            defer { fixture.cleanUp() }
+            fixture.updater.canCheckForUpdates = true
+            for channel in [UpdateChannel.preview, .stable] {
+                fixture.updater.selectUpdateChannel(channel)
+                for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+                    let file = "\(style.rawValue)-\(channel.rawValue)-\(name).png"
+                    try Self.render(fixture.window, size: CGSize(width: 700, height: 460),
+                                    to: directory.appendingPathComponent(file), appearance: appearance)
+                }
+            }
+        }
+    }
+
+    static func render<V: View>(_ view: V, size: CGSize, to url: URL,
+                                appearance: NSAppearance.Name = .darkAqua) throws {
         let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
         host.frame = CGRect(origin: .zero, size: size)
         let window = NSWindow(
             contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false
         )
         window.isReleasedWhenClosed = false
-        window.appearance = NSAppearance(named: .darkAqua)
+        window.appearance = NSAppearance(named: appearance)
         window.contentView = host
         for _ in 0..<4 {
             host.layoutSubtreeIfNeeded()
@@ -180,8 +204,8 @@ struct SettingsRenderState: Sendable {
             model.extraRootsError = "CLI 操作超时"
         },
         // 关于 (138e, 143)
-        .init(name: "about", page: .about, height: 600),
-        .init(name: "about-copying", page: .about, height: 600) { model, _ in
+        .init(name: "about", page: .about, height: 620),
+        .init(name: "about-copying", page: .about, height: 620) { model, _ in
             model.isGeneratingDiagnostics = true
         },
         .init(name: "about-copied", page: .about, height: 760) { model, _ in
@@ -241,7 +265,7 @@ final class SettingsRenderFixture {
         .claudeCode, .codex, .cursor, .grok, .antigravity, .kimiCode, .zCode, .opencodeGo,
     ]
 
-    private let suite = "SettingsRender.\(UUID().uuidString)"
+    private let suite = TestPreferences.makeDomain("SettingsRender")
     private let state: SettingsRenderState
     private let cursorCLI = CursorLoginTests.FakeCLI()
     /// `showTokensInMenuBar` writes `UserDefaults.standard` (the test
@@ -251,11 +275,12 @@ final class SettingsRenderFixture {
     let appState: AppState
     let model: SettingsModel
     let navigation: SettingsNavigation
-    let updater = UpdaterViewModel()
+    let updater: UpdaterViewModel
 
     init(style: InterfaceStyle, state: SettingsRenderState) {
         self.state = state
         let defaults = UserDefaults(suiteName: suite)!
+        updater = UpdaterViewModel(defaults: defaults, updatesEnabled: true, startingUpdater: false)
         defaults.set(true, forKey: QuotaSelectionPreferences.initializedKey)
         defaults.set(state.selected.map(\.rawValue), forKey: QuotaSelectionPreferences.selectedIDsKey)
         defaults.set(Self.order.map(\.rawValue), forKey: QuotaSelectionPreferences.orderKey)
@@ -342,7 +367,7 @@ final class SettingsRenderFixture {
                 UserDefaults.standard.removeObject(forKey: "showTokensInMenuBar")
             }
         }
-        UserDefaults().removePersistentDomain(forName: suite)
+        TestPreferences.remove(suite)
     }
 
     private static let warnings: [ProviderRateLimit] = [

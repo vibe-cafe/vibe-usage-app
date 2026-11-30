@@ -513,6 +513,22 @@ struct RecentUsageDisplayTests {
 
     // MARK: Curve
 
+    @Test(arguments: [0.0, 12.0])
+    func endDotIsCenteredOnTheFinalCurveSample(lastCost: Double) throws {
+        let now = date("2026-11-27T07:42:00Z")
+        let buckets = [bucket("2026-11-25T16:00:00Z", cost: 75),
+                       bucket("2026-11-26T16:00:00Z", cost: lastCost)]
+        let snapshot = UsageDisplaySnapshot(buckets: buckets, dataRange: .days(30), now: now, calendar: calendar)
+        let chart = RecentUsageChart(snapshot: snapshot, metric: .cost, activity: [], units: UsagePanelState(),
+                                     rolling: false, now: now, calendar: calendar)
+        let last = try #require(chart.curve.last)
+        #expect(last.value == lastCost)
+        let y = RecentUsagePlotLayout.y(last.value, peak: chart.peak, height: RecentUsagePlotLayout.curveHeight)
+        let endpoint = CGPoint(x: last.x * 304, y: y)
+        let dot = RecentUsagePlotLayout.endDot(at: endpoint)
+        #expect(CGPoint(x: dot.midX, y: dot.midY) == endpoint)
+    }
+
     @Test func todayRunsFromTheFirstUsageHourToNowWithRoundTicks() throws {
         let now = date("2026-11-27T07:42:00Z")  // 15:42 in Singapore
         let costs = [3.2, 6.6, 6.1, 0.4, 7.6, 9.4, 7.9]

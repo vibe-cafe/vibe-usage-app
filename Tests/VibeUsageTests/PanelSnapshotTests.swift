@@ -21,6 +21,72 @@ import Testing
 /// Nothing real is read: isolated preferences, a fixture config that is never
 /// written, no quota coordinator, no sync.
 struct PanelSnapshotTests {
+    /// One host switches between all five quick periods, including a final slot at zero.
+    @Test(.enabled(if: PanelSnapshot.isEnabled))
+    @MainActor func endDotCoversTheCurveEndpointWhenSwitchingPeriods() async throws {
+        _ = NSApplication.shared
+        let now = RecentUsageFixtures.now
+        let domain = TestPreferences.makeDomain("ChartEnd")
+        defer { TestPreferences.remove(domain) }
+        let config = VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test")
+        let state = AppState(
+            initialConfig: config, loadConfig: { config },
+            usageFetcher: { _, _, range in
+                let response = RecentUsageFixtures.response(for: range, empty: false)
+                guard range == .days(30) else { return response }
+                // Reproduce the report: a steep final descent to an idle day.
+                let today = Calendar.current.startOfDay(for: now)
+                return UsageResponse(buckets: response.buckets.filter { ($0.date ?? now) < today },
+                                     sessions: nil, hasAnyData: true, names: response.names)
+            },
+            activityFetcher: { _, _, range, _, hourly in
+                RecentUsageFixtures.activity(for: range, hourly: hourly, empty: false)
+            },
+            quotaDefaults: UserDefaults(suiteName: domain)!,
+            interfaceStyle: InterfaceStylePreference(domain: domain, rollout: .externalTest)
+        )
+        let periods: [TimeRange] = [.today, .oneDay, .sevenDays, .thirtyDays, .ninetyDays]
+        for period in periods {
+            state.timeRange = period
+            await state.fetchUsageData()
+        }
+        let width: CGFloat = 464
+        let margin: CGFloat = 8
+        let content = ModernRecentUsageBody()
+            .environment(state)
+            .environment(\.recentUsagePreview, RecentUsagePreview(now: now))
+            .frame(width: width)
+            .padding(margin)
+            .background(Color.black)
+        let host = OffscreenHost(content, size: CGSize(width: width + 2 * margin,
+                                                       height: ModernTheme.cardBodyHeight + 2 * margin))
+        let directory = PanelSnapshot.outputDirectory
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try await host.settle()
+        for period in periods {
+            state.selectUsagePeriod(period)
+            try await host.settle()
+            let snapshot = try #require(state.usageDisplaySnapshot(filters: .init(), now: now))
+            let last = try #require(snapshot.series.last)
+            let endY = RecentUsagePlotLayout.y(last.amount.cost, peak: snapshot.peakCost,
+                                               height: RecentUsagePlotLayout.curveHeight)
+            // 2× pixels in the host. Both halves of the 6 pt dot surround the
+            // final Bézier point, including the half outside the plot bounds.
+            let x = Int((margin + width) * 2)
+            let y = Int((margin + endY) * 2)
+            let frame = try #require(NSBitmapImageRep(data: host.png(scale: 2)))
+            let rect = CGRect(x: x - 52, y: y - 46, width: 66, height: 64)
+            let crop = try #require(frame.cgImage?.cropping(to: rect))
+            let png = try #require(NSBitmapImageRep(cgImage: crop).representation(using: .png, properties: [:]))
+            let name = period == .oneDay ? "24H" : period.rawValue
+            try png.write(to: directory.appendingPathComponent("\(name)-switch.png"))
+            for dx in [-3, 3] {
+                let color = try #require(frame.colorAt(x: x + dx, y: y)?.usingColorSpace(.deviceRGB))
+                #expect(color.redComponent > 0.8, "\(period) at endpoint + \(dx) px")
+            }
+        }
+    }
+
     @Test(.enabled(if: PanelSnapshot.isEnabled))
     @MainActor func renderScenes() async throws {
         let bundle = try #require(PanelTestResources.bundle)
@@ -39,6 +105,23 @@ struct PanelSnapshotTests {
             let url = directory.appendingPathComponent("\(scene.id).png")
             try png.write(to: url)
             print("[panel-snapshot] \(scene.id) \(scene.title) → \(url.path)")
+        }
+    }
+
+    @Test(.enabled(if: PanelSnapshot.isEnabled))
+    @MainActor func renderCostPeriodSwitch() async throws {
+        let bundle = try #require(PanelTestResources.bundle)
+        AppFonts.register(from: bundle)
+        let directory = PanelSnapshot.outputDirectory
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            let fixture = PanelFixture(PanelScene(id: "154", title: "费用：30D → 今天",
+                                                  recent: .init(range: .thirtyDays, thirtyDaySpend: 125)))
+            defer { fixture.tearDown() }
+            try await fixture.prepare()
+            let frames = try await PanelSnapshot.renderCostPeriodSwitch(fixture: fixture, appearance: appearance)
+            try frames.before.write(to: directory.appendingPathComponent("154-\(name)-before.png"))
+            try frames.after.write(to: directory.appendingPathComponent("154-\(name)-after.png"))
         }
     }
 
@@ -111,20 +194,27 @@ struct PanelSnapshotTests {
             let usage: PanelUsage
             var open: UsageRanking.Dimension?
             var faded = false
+            var metrics: [UsageRanking.Dimension: MetricMode] = [:]
             /// The height of a scrolling area around the grid (a short screen).
             var viewport: CGFloat?
         }
+        let allCost: [UsageRanking.Dimension: MetricMode] = [.model: .cost, .terminal: .cost, .tool: .cost]
         let crops = [
             Crop(id: "135d", usage: .today, open: .model),
             Crop(id: "135d-viewport", usage: .today, open: .model, viewport: 252),
             Crop(id: "135d-up", usage: .many, open: .tool),
             Crop(id: "135d-scroll", usage: .many, open: .model),
             Crop(id: "135-faded", usage: .today, faded: true),
+            // Large spends in the rings' centers and the rows.
+            Crop(id: "135-cost-5", usage: .spend(71_711.27), metrics: allCost),
+            Crop(id: "135-cost-6", usage: .spend(123_456.78), metrics: allCost),
+            Crop(id: "135-cost-7", usage: .spend(1_234_567.89), metrics: allCost),
+            Crop(id: "135-cost-empty", usage: PanelUsage.none, metrics: allCost),
         ]
         let wanted = ProcessInfo.processInfo.environment["VIBE_USAGE_RENDER_SCENES"]
             .map { Set($0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }) }
         for crop in crops where wanted?.contains(crop.id) ?? true {
-            let fixture = PanelFixture(PanelScene(id: crop.id, title: crop.id, usage: crop.usage))
+            let fixture = PanelFixture(PanelScene(id: crop.id, title: crop.id, usage: crop.usage, metrics: crop.metrics))
             defer { fixture.tearDown() }
             try await fixture.prepare()
             // A new period whose response has not come back yet.
@@ -206,6 +296,10 @@ struct PanelScene {
     var quotas: PanelQuotas = .design
     /// 订阅配额 hover and fold states the renderer cannot reach with a pointer.
     var quotaPreview = ModernQuotaPreview()
+    /// The interface-style rollout of the scene's own preference domain.
+    /// `.released` makes it an upgrade (the fixture writes the old app's
+    /// quota keys first): classic, with the classic banner pending (#113).
+    var styleRollout: InterfaceStylePreference.Rollout = .externalTest
 
     enum SignIn: String {
         /// 「登录并链接数据」.
@@ -247,6 +341,8 @@ struct PanelScene {
                    metrics: [.model: .cost]),
         PanelScene(id: "135c-all", title: "三个分布都按费用", expanded: true, usage: .today,
                    metrics: [.model: .cost, .terminal: .cost, .tool: .cost]),
+        PanelScene(id: "135-cost-large", title: "花了 $71,711.27：环中心和近期消耗都写 $71711", expanded: true,
+                   usage: .spend(71_711.27), metrics: [.model: .cost, .terminal: .cost, .tool: .cost]),
         PanelScene(id: "135e", title: "名字太长：中间省略", expanded: true, usage: .longNames),
         PanelScene(id: "135-selected", title: "点进 Claude：四张卡只算 Claude Code", selected: .claudeCode,
                    expanded: true, usage: .today),
@@ -290,6 +386,8 @@ struct PanelScene {
             scene("134q", "第一次打开，还没读出来", .init(loading: .initial)),
             scene("134r", "换了周期，旧的变淡", .init(loading: .switching(.sevenDays))),
             scene("134s", "这段时间没有用量", .init(empty: true)),
+            scene("134s-subscription", "点进 Cursor：这 7 天没有用量", .init(range: .sevenDays, empty: true),
+                  selected: .cursor),
             scene("134-active-hover", "活跃当大数字，悬停看 AI 工时", .init(hero: .activeTime, preview: .init(hoveredSlot: 1))),
             scene("134-active-row", "悬停小数字「活跃」", .init(preview: .init(activityHovered: true))),
             scene("134-active-hero-hover", "活跃当大数字，悬停大数字", .init(hero: .activeTime, preview: .init(heroHovered: true))),
@@ -348,6 +446,8 @@ struct PanelScene {
         PanelScene(id: "132d", title: "概览：8 个订阅", subscriptions: eight),
         PanelScene(id: "132e", title: "概览：用完了、要登录、读不到、不走订阅",
                    subscriptions: [.codex, .claudeCode, .cursor, .kimiCode], quotas: .special),
+        PanelScene(id: "132c-agy", title: "概览：5 个订阅，Antigravity 名字最长、两个 100%（外测截图 11-28）",
+                   subscriptions: [.claudeCode, .codex, .antigravity, .cursor, .grok], quotas: .agyCrowded),
         PanelScene(id: "132f", title: "还没有订阅", subscriptions: []),
         PanelScene(id: "132g", title: "只有一个订阅：没有概览那一排", subscriptions: [.claudeCode]),
         PanelScene(id: "132h", title: "Fable 快用完：概览里多一个红色的 Fable", quotas: .fableAlert),
@@ -431,6 +531,7 @@ struct RecentUsageScene {
     var activityFails = false
     /// Today peaks at its first hour (`RecentUsageFixtures`).
     var peakAtMidnight = false
+    var thirtyDaySpend: Double?
     var loading: Loading = .none
     var preview = RecentUsagePreview()
 
@@ -464,7 +565,8 @@ final class PanelFixture {
 
     init(_ scene: PanelScene, now: Date = Date()) {
         self.scene = scene
-        suite = "PanelSnapshot.\(UUID().uuidString)"
+        // A domain in a temporary folder, not ~/Library/Preferences (#126).
+        suite = TestPreferences.makeDomain("PanelSnapshot")
         defaults = UserDefaults(suiteName: suite)!
         defaults.set(true, forKey: QuotaSelectionPreferences.initializedKey)
         defaults.set(scene.subscriptions.map(\.rawValue), forKey: QuotaSelectionPreferences.selectedIDsKey)
@@ -482,9 +584,12 @@ final class PanelFixture {
             initialConfig: config,
             loadConfig: { config },
             usageFetcher: { _, _, range in
-                if recent != nil {
+                if let recent {
                     try await reads.waitIfHanging()
                     if await reads.fails { throw URLError(.timedOut) }
+                    if range == .days(30), let cost = recent.thirtyDaySpend {
+                        return PanelUsage.spend(cost).response(for: range, now: RecentUsageFixtures.now)
+                    }
                     return RecentUsageFixtures.response(for: range, empty: reads.empty,
                                                         peakAtMidnight: reads.peakAtMidnight)
                 }
@@ -503,9 +608,10 @@ final class PanelFixture {
             quotaProductDiscoverer: {
                 QuotaProductRegistry.catalog.map { QuotaProduct(provider: $0.0, availability: $0.1, isDetected: true) }
             },
-            // Its own preference domain with the external-test rollout: a
-            // fresh domain starts on the new panel, in Debug and Release.
-            interfaceStyle: InterfaceStylePreference(domain: suite, rollout: .externalTest),
+            // Its own preference domain with the external-test rollout (a
+            // fresh domain starts on the new panel, in Debug and Release)
+            // unless the scene names another (`styleRollout`).
+            interfaceStyle: InterfaceStylePreference(domain: suite, rollout: scene.styleRollout),
             deviceLinkService: .fixture(scene.signIn)
         )
         state.initializeQuotaProducts()
@@ -607,7 +713,7 @@ final class PanelFixture {
         pending.forEach { $0.cancel() }
         reads.release()
         state.deviceLink.cancel()
-        defaults.removePersistentDomain(forName: suite)
+        TestPreferences.remove(suite)
     }
 }
 
@@ -696,6 +802,37 @@ enum PanelSnapshot {
     /// that height with the window's 16 pt corners and shadow.
     static func render(fixture: PanelFixture, maxHeight: CGFloat, scrolledToEnd: Bool = false,
                        scale: CGFloat = 2) async throws -> Data {
+        let host = try await panelHost(fixture: fixture, maxHeight: maxHeight)
+        if scrolledToEnd {
+            host.scrollToEnd()
+            try await host.settle()
+        }
+        return try host.png(scale: scale)
+    }
+
+    static func renderCostPeriodSwitch(fixture: PanelFixture, appearance: NSAppearance.Name) async throws
+        -> (before: Data, after: Data) {
+        // The host follows the requested appearance. The panel itself pins
+        // its dark palette in both appearances, as it does on screen.
+        let reported = HeightBox()
+        let host = try await panelHost(fixture: fixture, maxHeight: .infinity, appearance: appearance) {
+            reported.value = $0
+        }
+        let beforeHeight = try #require(reported.value)
+        let before = try host.png(scale: 2)
+        fixture.state.selectUsagePeriod(.today)
+        try await waitForDashboard { !fixture.state.isLoadingData && fixture.state.activity?.isHourly == true }
+        try await host.settle()
+        try await Task.sleep(for: .milliseconds(300))
+        try await host.settle()
+        #expect(reported.value == beforeHeight)
+        return (before, try host.png(scale: 2))
+    }
+
+    private static func panelHost(
+        fixture: PanelFixture, maxHeight: CGFloat, appearance: NSAppearance.Name = .darkAqua,
+        onPreferredHeightChange: @escaping (CGFloat) -> Void = { _ in }
+    ) async throws -> OffscreenHost<some View> {
         var preview = fixture.scene.recent?.preview ?? RecentUsagePreview()
         preview.now = RecentUsageFixtures.now
         let reported = HeightBox()
@@ -704,14 +841,15 @@ enum PanelSnapshot {
             .environment(\.recentUsagePreview, preview)
             .environmentObject(fixture.updater)
             .environment(\.modernQuotaPreview, fixture.scene.quotaPreview)
-        let probe = OffscreenHost(measuring, size: CGSize(width: ModernTheme.panelWidth, height: 2_000))
+        let probe = OffscreenHost(measuring, size: CGSize(width: ModernTheme.panelWidth, height: 2_000),
+                                  appearance: appearance)
         for _ in 0..<40 where reported.value == nil {
             try await probe.settle()
         }
         try await probe.settle()
         let height = try #require(reported.value)
 
-        let framed = ModernPanelView(maxHeight: maxHeight)
+        let framed = ModernPanelView(maxHeight: maxHeight, onPreferredHeightChange: onPreferredHeightChange)
             .environment(fixture.state)
             .environment(\.recentUsagePreview, preview)
             .environmentObject(fixture.updater)
@@ -726,7 +864,7 @@ enum PanelSnapshot {
             .padding(margin)
             .background(board)
         let size = CGSize(width: ModernTheme.panelWidth + 2 * margin, height: height + 2 * margin)
-        let host = OffscreenHost(framed, size: size)
+        let host = OffscreenHost(framed, size: size, appearance: appearance)
         try await host.settle()
         try await host.settle()
         if let action = fixture.afterFirstLayout {
@@ -734,11 +872,7 @@ enum PanelSnapshot {
             try await host.settle()
             try await host.settle()
         }
-        if scrolledToEnd {
-            host.scrollToEnd()
-            try await host.settle()
-        }
-        return try host.png(scale: scale)
+        return host
     }
 
     /// The details cards alone (135c–135e crops): the grid at the panel's
@@ -794,7 +928,7 @@ private final class OffscreenHost<Content: View> {
     private let window: NSWindow
     private let host: NSHostingView<Content>
 
-    init(_ content: Content, size: CGSize) {
+    init(_ content: Content, size: CGSize, appearance: NSAppearance.Name = .darkAqua) {
         _ = NSApplication.shared
         host = NSHostingView(rootView: content)
         host.sizingOptions = []
@@ -802,7 +936,7 @@ private final class OffscreenHost<Content: View> {
             contentRect: NSRect(origin: CGPoint(x: -20_000, y: -20_000), size: size),
             styleMask: [.borderless], backing: .buffered, defer: false
         )
-        window.appearance = NSAppearance(named: .darkAqua)
+        window.appearance = NSAppearance(named: appearance)
         window.isReleasedWhenClosed = false
         window.contentView = host
         host.frame = NSRect(origin: .zero, size: size)

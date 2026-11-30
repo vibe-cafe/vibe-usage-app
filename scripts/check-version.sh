@@ -5,7 +5,7 @@ set -euo pipefail
 # lives, and that the build number is a monotonically increasing integer.
 #
 # Run standalone, or via build-app.sh (which calls this first).
-#   ./scripts/check-version.sh                 # release: build number must beat the last v* tag
+#   ./scripts/check-version.sh                 # release: build must beat every v* tag
 #   ./scripts/check-version.sh --non-release   # other builds: that rule only warns
 #
 # Between releases main still carries the last tag's build number, so local,
@@ -59,21 +59,21 @@ if ! [[ "$PLIST_BUILD" =~ ^[0-9]+$ ]]; then
     fail "CFBundleVersion ($PLIST_BUILD) must be a plain integer — Sparkle compares it numerically"
 fi
 
-# If we're in a git checkout, make sure the build number advanced past the last
-# tagged release. Prevents the "released without bumping CFBundleVersion" foot-gun.
+# A preview may be on a different branch, or withdrawn from the feed.
+# Its tag still reserves the build number. Release machines fetch all tags.
 if git -C "$PROJECT_DIR" rev-parse --git-dir >/dev/null 2>&1; then
-    LAST_TAG=$(git -C "$PROJECT_DIR" describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
-    if [[ -n "$LAST_TAG" ]]; then
-        # PlistBuddy cannot read a plist from stdin, so this uses plutil. A tag
-        # whose build number cannot be read is a problem, not a skipped check.
-        if ! LAST_BUILD=$(git -C "$PROJECT_DIR" show "$LAST_TAG:VibeUsage/Info.plist" \
-            | plutil -extract CFBundleVersion raw -o - -); then
-            build_number_problem "could not read CFBundleVersion from $LAST_TAG:VibeUsage/Info.plist"
-        elif ! [[ "$LAST_BUILD" =~ ^[0-9]+$ ]]; then
-            build_number_problem "CFBundleVersion in $LAST_TAG ($LAST_BUILD) is not a plain integer"
-        elif (( PLIST_BUILD <= LAST_BUILD )); then
-            build_number_problem "CFBundleVersion ($PLIST_BUILD) must be greater than last tag $LAST_TAG ($LAST_BUILD) — Sparkle won't detect the update otherwise"
+    highest_build=-1
+    while IFS= read -r tag; do
+        if ! build=$(git -C "$PROJECT_DIR" show "$tag:VibeUsage/Info.plist" | plutil -extract CFBundleVersion raw -o - -) ||
+            ! [[ "$build" =~ ^[0-9]+$ ]]; then
+            build_number_problem "could not read integer CFBundleVersion from $tag"
+        elif (( 10#$build > highest_build )); then
+            highest_tag=$tag
+            highest_build=$((10#$build))
         fi
+    done < <(git -C "$PROJECT_DIR" tag --list 'v*')
+    if (( 10#$PLIST_BUILD <= highest_build )); then
+        build_number_problem "CFBundleVersion ($PLIST_BUILD) must exceed $highest_tag ($highest_build) across stable and preview"
     fi
 fi
 
