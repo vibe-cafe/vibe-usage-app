@@ -237,7 +237,8 @@ Save the current latest stable tag and its public attachments in a temporary
 directory. Use the same shell for the steps below. Stop on any failed download
 or comparison. For the initial rollout from v0.8.1 only, omit both commands
 that copy or download the as-yet unpublished preview feed. Start with a clean
-dist directory for that rollout. The feed attached to the old 0.9.0 tag has
+dist directory for that rollout, and delete `dist/preview-appcast.xml` before
+any rerun of it. The feed attached to the old 0.9.0 tag has
 an unmarked prerelease item and is unsuitable as a seed.
 
 ```bash
@@ -267,12 +268,13 @@ stable seed and copies the verified bytes to `preview-appcast.xml`. In a
 draft release attach all four files. Set `notes` to the reviewed release notes file.
 
 ```bash
-gh release create "$tag" --draft --title "$tag" --notes-file "$notes" \
+gh release create "$tag" --draft --target "$(git rev-parse HEAD)" --title "$tag" --notes-file "$notes" \
   dist/VibeUsage.dmg dist/VibeUsage.zip dist/appcast.xml dist/preview-appcast.xml
 gh release view "$tag" --json assets --jq '.assets[].name'
 ```
 
-With maintainer release approval, publish that draft as latest. Verify
+With maintainer release approval, publish that draft as latest
+(`gh release edit "$tag" --draft=false --latest`). Verify
 `gh api "repos/$repo/releases/latest" --jq .tag_name` returns this tag.
 Fetch both public names and compare each to its locally validated file.
 Fetch the per-tag ZIP and compare it to the signed archive:
@@ -297,7 +299,7 @@ The last stable release and the bridge stay available. Publish the DMG, ZIP
 and preview feed snapshot on the new tag with maintainer approval:
 
 ```bash
-gh release create "$tag" --prerelease --latest=false --title "$tag" --notes-file "$notes" \
+gh release create "$tag" --prerelease --latest=false --target "$(git rev-parse HEAD)" --title "$tag" --notes-file "$notes" \
   dist/VibeUsage.dmg dist/VibeUsage.zip dist/preview-appcast.xml
 ```
 

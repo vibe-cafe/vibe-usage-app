@@ -107,7 +107,8 @@ node --test scripts/check-cli.test.mjs   # Offline CLI contract-gate tests
 ./scripts/build-app.sh                   # Build + codesign .app for host arch (runs check-version.sh first)
 ./scripts/build-app.sh --universal       # Build universal (arm64 + x86_64) .app
 ./scripts/build-app.sh --universal --notarize  # Release pipeline: universal + sign + notarize + DMG
-./scripts/generate-appcast.sh            # Generate appcast.xml from dist/VibeUsage.zip
+./scripts/generate-appcast.sh --stable   # Stable release: appcast.xml + identical preview-appcast.xml
+./scripts/generate-appcast.sh --preview  # Public preview: preview-appcast.xml only
 ```
 
 CI (`.github/workflows/ci.yml`) runs `check-version.sh`, the offline `test-appcast-channels.py` release gates, `check-cli.test.mjs`, `check-cli-bootstrap.sh --github <ref>` (normally `main` of vibe-usage-windows; a PR that waits on a Windows launcher change may point it at that branch and must set it back before merging), fetches the pinned universal Node, ad-hoc signs it with hardened runtime + `scripts/node.entitlements` and runs the launcher's `--version` with it, then debug/release `swift build` and `swift test` on `macos-26` with Xcode 26.6 for every PR and push to `main`; opt-in acceptance tests remain skipped, with no Developer ID signing or release. Its shallow checkout has no tags, so `check-version.sh` only checks AppConfig/Info.plist version consistency and an integer build number; comparison against all stable and preview `v*` tags is left to the release machine.
@@ -596,6 +597,7 @@ Follow [the release guide](docs/RELEASING.md#production-release) to save both li
 | Forgot to increment `CFBundleVersion` in Info.plist | "X.Y.Z is currently the newest version" |
 | Forgot `generate-appcast.sh` | Sparkle feed still lists old version |
 | Forgot to upload `appcast.xml` to release | "An error occurred in retrieving update information" |
+| Forgot to upload `preview-appcast.xml` to the latest stable release | Preview-channel users get "An error occurred in retrieving update information" on every check |
 | Forgot to upload or dropped `VibeUsage.zip` | "An error occurred while downloading the update" |
 | Forgot to upload `VibeUsage.dmg` | New users can't download from release page |
 | Tag already exists from previous attempt | `gh release create` fails — use next patch version |
@@ -629,7 +631,7 @@ Multiple authorized Macs can retain release capability at the same time; provisi
 
 ## Known Constraints
 
-- After switching back, fresh checks never recommend new public previews. Sparkle 2.9.0 can resume a preview that the user already downloaded and deferred, so that same update may appear again. The public updater API has no operation to discard that download after the session; the app leaves it to Sparkle.
+- After switching back, fresh checks never recommend new public previews. Sparkle 2.9.0 can resume a preview that the user already downloaded and deferred, so that same update may appear again; with automatic download and install on, an already downloaded preview may still install when the app quits. The public updater API has no operation to discard that download after the session; the app leaves it to Sparkle.
 
 - A `UserDefaults(suiteName: "Name.<UUID>")` domain leaves an empty plist in `~/Library/Preferences` even after `removePersistentDomain` (issue #126; preferences write it after the test ends). New tests take a domain from `TestPreferences.makeDomain` (an absolute path in a temporary folder of its own, which preferences honor) and remove it with `TestPreferences.remove`; `InterfaceStyleTests` and the panel renderer's `PanelFixture` already do.
 
