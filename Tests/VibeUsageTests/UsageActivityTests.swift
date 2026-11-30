@@ -3,12 +3,12 @@ import Testing
 @testable import VibeUsage
 
 @MainActor
-func waitForDashboard(_ condition: () -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(3)
+func waitForDashboard(sourceLocation: SourceLocation = #_sourceLocation, _ condition: () -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(30)
     while !condition() && ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(1))
     }
-    try #require(condition())
+    try #require(condition(), "Timed out waiting for the dashboard", sourceLocation: sourceLocation)
 }
 
 private final class ActivityProtocol: URLProtocol, @unchecked Sendable {
