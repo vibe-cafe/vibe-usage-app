@@ -215,7 +215,7 @@ struct PopoverView: View {
     /// The upgraded user's banner (#113, `InterfaceStylePreference.showsClassicReminder`).
     @ViewBuilder
     private var classicStyleReminder: some View {
-        if appState.interfaceStyle.showsClassicReminder {
+        if AppConfig.showsNewStyleReminder, appState.interfaceStyle.showsClassicReminder {
             ClassicStyleReminderBanner {
                 appState.acceptClassicStyleReminder()
             } notNow: {
