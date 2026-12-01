@@ -62,6 +62,28 @@ struct ModernPanelTests {
         #expect(state.focusedSubscription(enabled: [.codex, .grok]) == nil)
     }
 
+    @Test @MainActor
+    func quotaSectionVisibilityPersistsWithoutDisablingSubscriptions() {
+        let domain = TestPreferences.makeDomain("QuotaSectionVisibility")
+        defer { TestPreferences.remove(domain) }
+        let defaults = UserDefaults(suiteName: domain)!
+        let style = InterfaceStylePreference(domain: domain, rollout: .externalTest)
+        let state = AppState(loadConfig: { nil }, quotaDefaults: defaults, interfaceStyle: style)
+        let providers = state.selectedQuotaProviders
+
+        #expect(state.showQuotaSection)
+        state.modernPanel.selectedSubscription = .claudeCode
+        state.showQuotaSection = false
+
+        #expect(state.selectedQuotaProviders == providers)
+        #expect(state.modernPanel.selectedSubscription == nil)
+
+        let restarted = AppState(loadConfig: { nil }, quotaDefaults: defaults, interfaceStyle: style)
+        #expect(!restarted.showQuotaSection)
+        restarted.showQuotaSection = true
+        #expect(AppState(loadConfig: { nil }, quotaDefaults: defaults, interfaceStyle: style).showQuotaSection)
+    }
+
     // MARK: Height
 
     @Test func panelFollowsContentUntilTheScreenLimit() {

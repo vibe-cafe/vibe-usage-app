@@ -238,14 +238,12 @@ struct PopoverView: View {
 
     @ViewBuilder
     private var rateLimitSection: some View {
-        // Always keep the section visible: an intentionally empty selection
-        // must still expose the selector so the user can add a product again.
-        // No zIndex is needed for the quota tooltip — it renders in the
-        // popover-root overlay, above every section here.
-        RateLimitCardView()
-        Divider()
-            .background(Color(white: 0.16))
-            .padding(.vertical, 2)
+        if appState.showQuotaSection {
+            RateLimitCardView()
+            Divider()
+                .background(Color(white: 0.16))
+                .padding(.vertical, 2)
+        }
     }
 
     // MARK: - Header
