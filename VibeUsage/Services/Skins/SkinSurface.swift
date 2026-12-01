@@ -153,10 +153,18 @@ final class SkinSurface: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     /// Only the view's own main frame, on the entry page, in the document
-    /// that committed last, while the view is still verified, may act.
+    /// that committed last, while the view is still verified, may act. The
+    /// fragment does not matter: changing it stays in the same document.
     static func acceptsAction(sameView: Bool, mainFrame: Bool, url: URL?, entry: URL?,
                               navigating: Bool, verified: Bool) -> Bool {
-        sameView && mainFrame && verified && !navigating && entry != nil && url?.absoluteString == entry?.absoluteString
+        sameView && mainFrame && verified && !navigating && entry != nil
+            && withoutFragment(url) == withoutFragment(entry)
+    }
+
+    private static func withoutFragment(_ url: URL?) -> String? {
+        guard let url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        parts.fragment = nil
+        return parts.string
     }
 
     fileprivate func receive(_ message: WKScriptMessage) -> SkinActionReceipt {

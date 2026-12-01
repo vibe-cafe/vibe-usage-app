@@ -226,6 +226,15 @@ final class SkinWebKitTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(panel.size, CGSize(width: 360, height: 300))
 
+        // Changing only the fragment stays in the same document; another path or query does not.
+        expect(try await call("resizeHeight", "(history.replaceState(null, '', '#settings'), {height: 310})"), nil)
+        try await Self.wait { panel.size == CGSize(width: 360, height: 310) }
+        expect(try await call("resizeHeight", "(history.pushState(null, '', '#ranks'), {height: 300})"), nil)
+        expect(try await call("resizeHeight", "(history.pushState(null, '', '?tab=1'), {height: 320})"), "unavailable")
+        expect(try await call("resizeHeight", "(history.pushState(null, '', 'other.html'), {height: 320})"), "unavailable")
+        _ = try await run("history.replaceState(null, '', location.pathname.replace('other.html', 'index.html')); return 0;")
+        try await Self.wait { panel.size == CGSize(width: 360, height: 300) }
+
         // The page reloads itself right after a press: its new document starts with none.
         input.send(.pressed)
         _ = try await run("window.before = true; setTimeout(() => location.reload(), 0); return 0;")

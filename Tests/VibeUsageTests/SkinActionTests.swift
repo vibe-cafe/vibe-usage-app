@@ -71,6 +71,10 @@ struct SkinActionTests {
                                       navigating: navigating, verified: verified)
         }
         #expect(accepts())
+        // `history.replaceState(null, '', '#tab')`: the same document.
+        #expect(accepts(url: URL(string: "vuskin://bundle/A/index.html#tab")))
+        #expect(accepts(url: URL(string: "vuskin://bundle/A/index.html#")))
+        #expect(!accepts(url: URL(string: "vuskin://bundle/A/index.html?tab=1")))
         #expect(!accepts(sameView: false))
         #expect(!accepts(mainFrame: false))
         #expect(!accepts(url: URL(string: "vuskin://bundle/A/other.html")))

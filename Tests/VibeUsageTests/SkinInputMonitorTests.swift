@@ -243,6 +243,51 @@ final class SkinInputMonitorTests: XCTestCase {
         XCTAssertEqual(rig.reports.map(\.input), [.pressed, .held, .pressed, .held])
     }
 
+    /// Inputs that are not the skin's, right after one that was: a choice in
+    /// a pop-up menu of another window within a second of a press in the
+    /// view, and keys while the view does not have focus.
+    func testMenusAndKeysElsewhereDoNotCount() async throws {
+        final class FirstMousePopUp: NSPopUpButton { override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true } }
+        let rig = MenuInputRig(byHand: false)
+        defer { rig.close() }
+        rig.window.orderFrontRegardless()
+        try await rig.load()
+        rig.watch()
+        let other = NSWindow(contentRect: NSRect(x: 760, y: 240, width: 220, height: 120), styleMask: [.titled],
+                             backing: .buffered, defer: false)
+        let popUp = FirstMousePopUp(frame: NSRect(x: 20, y: 40, width: 160, height: 26), pullsDown: false)
+        popUp.addItems(withTitles: ["Alpha", "Beta"])
+        other.contentView!.addSubview(popUp)
+        other.orderFrontRegardless()
+        defer { other.orderOut(nil) }
+
+        // A press on an empty part of the page, then within the second the other window's menu, chosen.
+        rig.click(NSPoint(x: 360, y: 300), in: rig.window)
+        XCTAssertEqual(rig.reports.map(\.input), [.pressed, .held])
+        // AppKit's own pop-up menu runs no timers while it tracks: queue its keys first.
+        rig.menuKey(125, String(UnicodeScalar(NSDownArrowFunctionKey)!))
+        rig.menuKey(36, "\r")
+        rig.click(popUp.convert(NSPoint(x: popUp.bounds.midX, y: popUp.bounds.midY), to: nil), in: other)
+        try await MenuInputRig.wait { rig.sessions.first?.ended != nil }
+        try await settle()
+        XCTAssertEqual(popUp.indexOfSelectedItem, 1, "the other window's menu was chosen")
+        XCTAssertLessThan(try XCTUnwrap(rig.sessions.first?.began) - rig.reports[0].at, .seconds(1))
+        XCTAssertEqual(rig.reports.map(\.input), [.pressed, .held])
+
+        // Keys while the panel's focus is elsewhere, and in the other window.
+        rig.clearReports()
+        rig.window.makeFirstResponder(nil)
+        rig.key(7, "x", in: rig.window)
+        other.makeFirstResponder(popUp)
+        rig.key(7, "x", in: other)
+        try await settle()
+        XCTAssertTrue(rig.reports.isEmpty)
+        // The same key with focus in the view does count.
+        rig.window.makeFirstResponder(rig.web)
+        rig.key(7, "x", in: rig.window)
+        XCTAssertEqual(rig.reports.map(\.input), [.pressed])
+    }
+
     /// The same with a person's own mouse, on an unlocked screen:
     /// `VIBE_USAGE_TEST_SKIN_WEBKIT=1 VIBE_USAGE_TEST_SKIN_MENU_BY_HAND=1 swift test --disable-sandbox --filter SkinInputMonitorTests/testNativeMenuChoiceByHand`
     /// and follow the steps in the window within 90 s.

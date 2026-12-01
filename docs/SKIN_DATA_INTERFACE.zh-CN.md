@@ -53,6 +53,8 @@ if (vibeUsage.data) render(vibeUsage.data);
 
 App 只认面板里当前这个页面的主框架发来的调用，参数在 App 这边再校验一遍。页面重新加载、面板关闭、切换皮肤或退回默认面板之后，之前的操作和还没生效的调高一律作废。
 
+不要用 `history.pushState` / `replaceState` 改路径或查询参数，改了以后动作一律返回 `unavailable`。只改 `#` 后面的部分不受影响，请用 `history.replaceState(null, '', '#…')`；直接给 `location.hash` 赋值会被拦下，地址不变。
+
 | 动作 | `args` | 效果 |
 |---|---|---|
 | `resizeHeight` | `{ height: 数字 }`，单位 pt | 调整面板高度：不低于 200，不超过屏幕可用高度。连着调用只按最后一次；面板关着时调用，下次打开时生效。调过的高度保留到这个页面被替换 |
