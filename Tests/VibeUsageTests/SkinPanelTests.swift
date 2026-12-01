@@ -270,6 +270,50 @@ struct SkinPanelTests {
         try await waitForDashboard { f.host.surfaces.count == 2 }
     }
 
+    /// A destroyed view leaves the window at once, without waiting for the
+    /// panel to redraw (a closed panel may not): switching, clearing, an
+    /// account change.
+    @Test func aDestroyedViewLeavesItsWindowAtOnce() async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        let container = NSView()
+        func shown(_ id: String) async throws -> StubSkinSurface {
+            let surface = try await f.showReady(id)
+            container.addSubview(surface.view)
+            f.panel.panelDidClose()
+            return surface
+        }
+        let switched = try await shown(SkinPanelFixture.narrow)
+        f.panel.select(SkinPanelFixture.wide)
+        #expect(switched.view.superview == nil)
+
+        let cleared = try await shown(SkinPanelFixture.wide)
+        f.panel.select(nil)
+        #expect(cleared.view.superview == nil)
+
+        let relinked = try await shown(SkinPanelFixture.narrow)
+        f.state.applyConfig(VibeUsageConfig(apiKey: "another", apiUrl: "https://example.test"))
+        try await waitForDashboard { relinked.view.superview == nil }
+        #expect(f.panel.surface == nil)
+    }
+
+    /// One timeout does not mark the skin for good: the next successful load clears it.
+    @Test func aLaterSuccessfulLoadClearsAnEarlierTimeout() async throws {
+        let f = SkinPanelFixture(loadTimeout: .milliseconds(100))
+        defer { f.clean() }
+        await f.panel.refreshList()
+        f.panel.select(SkinPanelFixture.narrow)
+        f.panel.panelWillOpen()
+        try await waitForDashboard { f.panel.problems[SkinPanelFixture.narrow] == "加载超时" }
+
+        f.panel.panelDidClose()
+        f.panel.panelWillOpen()
+        try await waitForDashboard { f.host.surfaces.count == 2 && f.host.surfaces[1].shown != nil }
+        f.host.surfaces[1].onPageEvent?(.ready)
+        #expect(f.panel.phase == .ready)
+        #expect(f.panel.problems[SkinPanelFixture.narrow] == nil)
+    }
+
     @Test func aContentProcessExitFallsBackWhileShownAndRebuildsSilentlyWhenHidden() async throws {
         let f = SkinPanelFixture()
         defer { f.clean() }

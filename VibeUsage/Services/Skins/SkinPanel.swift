@@ -290,6 +290,8 @@ final class SkinPanel {
         case .ready:
             loadTimer?.cancel()
             loadTimer = nil
+            // Loaded this time: an earlier timeout is no longer the skin's state.
+            if let id = appState.selectedSkinID { problems[id] = nil }
             phase = .ready
             if isVisible { pushNow() }
         case .failed:
@@ -326,6 +328,9 @@ final class SkinPanel {
         tick?.cancel()
         tick = nil
         surface?.onPageEvent = nil
+        // Off screen at once: a hidden panel may not redraw, and its page
+        // must not keep running without the surface that can revoke it.
+        surface?.view.removeFromSuperview()
         surface = nil
         lastPush = nil
         phase = .base
