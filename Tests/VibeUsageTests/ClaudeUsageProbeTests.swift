@@ -363,7 +363,7 @@ struct ClaudeUsageProbeTests {
 
     /// The latest completed probe keeps a per-candidate record: fixed reason,
     /// step timings and exit status. Synthetic executables only.
-    @Test
+    @Test(.timeLimit(.minutes(1)))
     func probeRecordsEachCandidateAttempt() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("claude-attempts-\(UUID().uuidString)")
@@ -377,14 +377,14 @@ struct ClaudeUsageProbeTests {
         }
         let initReply = #"{"type":"control_response","response":{"request_id":"vibe-init","subtype":"success","response":{}}}"#
         let usageReply = #"{"type":"control_response","response":{"request_id":"vibe-usage","subtype":"success","response":{"rate_limits":{"five_hour":{"utilization":12,"resets_at":"2099-01-01T00:00:00Z"}},"subscription_type":"pro"}}}"#
-        let hangs = try script("hangs", "read -r line\necho '\(initReply)'\nwhile IFS= read -r line; do :; done")
+        let hangs = try script("hangs", "while IFS= read -r line; do :; done")
         let silent = try script("silent", "read -r line\necho '\(initReply)'\nread -r line\nexit 0")
-        let answers = try script("answers", "read -r line\necho '\(initReply)'\nread -r line\necho '\(usageReply)'")
+        let answers = try script("answers", "read -r line\necho '\(initReply)'\nread -r line\nprintf '%s' '\(usageReply)'")
 
         func settledLog(_ store: ClaudeUsageProbe.AttemptLogStore) async throws -> ClaudeUsageProbe.AttemptLog {
             // Exit statuses arrive from the termination handlers.
             var log = try #require(store.snapshot())
-            for _ in 0..<50 where log.attempts.contains(where: { $0.exit == nil }) {
+            while log.attempts.contains(where: { $0.exit == nil }) {
                 try await Task.sleep(for: .milliseconds(20))
                 log = try #require(store.snapshot())
             }
@@ -394,20 +394,22 @@ struct ClaudeUsageProbeTests {
         // A candidate that stops answering is ended by the app's deadline.
         let timedOutStore = ClaudeUsageProbe.AttemptLogStore()
         await #expect(throws: ClaudeUsageProbe.ProbeError.self) {
-            _ = try await ClaudeUsageProbe.fetch(candidates: [hangs], timeout: 0.5, attemptLog: timedOutStore)
+            _ = try await ClaudeUsageProbe.fetch(
+                candidates: [hangs], timeout: 0.5, attemptLog: timedOutStore, environment: [:])
         }
         let timedOut = try await settledLog(timedOutStore).attempts
         #expect(timedOut.count == 1)
         #expect(timedOut.first?.outcome == .failed(.claudeTimedOut))
-        #expect(timedOut.first?.initializeSeconds != nil)
+        #expect(timedOut.first?.initializeSeconds == nil)
         #expect(timedOut.first?.usageSeconds == nil)
         #expect(timedOut.first?.exit == .signal(SIGTERM))
 
         // One candidate exits without answering, the next one answers.
         let store = ClaudeUsageProbe.AttemptLogStore()
         let snapshot = try await ClaudeUsageProbe.fetch(
-            candidates: [silent, answers], timeout: 5, attemptLog: store)
+            candidates: [silent, answers], timeout: 5, attemptLog: store, environment: [:])
         #expect(snapshot.status == .ok)
+        #expect(snapshot.fiveHour?.utilization == 12)
         let log = try await settledLog(store)
         #expect(log.attempts.map(\.template) == ["模板-silent", "模板-answers"])
         #expect(log.untriedCount == 0)
@@ -416,7 +418,10 @@ struct ClaudeUsageProbeTests {
         #expect(log.attempts[1].outcome == .ok)
         #expect(log.attempts[1].initializeSeconds != nil)
         #expect(log.attempts[1].usageSeconds != nil)
-        #expect(log.attempts[1].exit == .code(0))
+        // After a valid reply the script can exit on its own or receive SIGTERM
+        // from probe cleanup before the shell exits.
+        let answerExit = log.attempts[1].exit
+        #expect(answerExit == .code(0) || answerExit == .signal(SIGTERM))
 
         // Nothing was written to the app's shared record by these probes.
         #expect(ClaudeUsageProbe.lastAttemptLog()?.attempts.contains { $0.template.hasPrefix("模板-") } != true)
@@ -451,45 +456,84 @@ struct ClaudeUsageProbeTests {
         #expect(!ClaudeUsageProbe.isVersion("2.1.219", newerThan: "2.1.219"))
     }
 
-    /// Foundation's pipe read is blocking, so cancelling only the surrounding
-    /// Swift task used to leave the Claude process alive until its watchdog
-    /// fired. A panel close must tear it down immediately.
-    @Test
-    func cancellationTerminatesBlockingProbePromptly() async throws {
-        let binary = FileManager.default.temporaryDirectory
+    /// Cancellation stops the active probe even while a descendant still holds
+    /// its stdout open.
+    @Test(.timeLimit(.minutes(1)))
+    func cancellationTerminatesBlockingProbeWithStdoutStillOpen() async throws {
+        let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("claude-blocking-\(UUID().uuidString)")
-        let script = """
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let binary = directory.appendingPathComponent("claude")
+        let probePIDFile = directory.appendingPathComponent("probe-pid")
+        let holderPIDFile = directory.appendingPathComponent("stdout-holder-pid")
+        let terminationFile = directory.appendingPathComponent("terminated")
+        let holdPipe = directory.appendingPathComponent("hold-stdout")
+        try #require(mkfifo(holdPipe.path, 0o600) == 0)
+        let gate = open(holdPipe.path, O_RDWR | O_CLOEXEC)
+        try #require(gate >= 0)
+        let releaseHolder = FileHandle(fileDescriptor: gate, closeOnDealloc: true)
+        defer { try? releaseHolder.close() }
+
+        let script = #"""
         #!/bin/sh
-        # Keep a descendant alive with stdout inherited. Cancellation must not
-        # wait for that process to close the pipe.
-        sleep 3 &
-        while IFS= read -r line; do
-          :
-        done
-        """
+        trap 'printf "terminated\n" > "$TERMINATION_FILE"; exit 0' TERM
+        /bin/sh -c '
+          trap "" TERM
+          printf "%s\n" "$$" > "$1"
+          IFS= read -r line
+        ' stdout-holder "$HOLDER_PID_FILE" < "$HOLD_PIPE" &
+        # Bound the fixture lifetime if probe termination regresses.
+        IFS= read -r -t 30 line || exit 1
+        printf "%s\n" "$$" > "$PROBE_PID_FILE"
+        while IFS= read -r -t 30 line; do :; done
+        """#
         try Data(script.utf8).write(to: binary)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
-        defer { try? FileManager.default.removeItem(at: binary) }
 
-        let candidate = ClaudeUsageProbe.Binary(url: binary, kind: .override, label: "测试阻塞进程")
-        let started = Date()
+        func waitForPID(at file: URL) async throws -> pid_t {
+            while true {
+                if let text = try? String(contentsOf: file, encoding: .utf8),
+                   let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 0 {
+                    return pid
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+
+        let candidate = ClaudeUsageProbe.Binary(url: binary, kind: .override, label: "blocking fixture")
         let task = Task {
-            try await ClaudeUsageProbe.fetch(candidates: [candidate], timeout: 30)
+            try await ClaudeUsageProbe.fetch(
+                candidates: [candidate], timeout: 30, attemptLog: .init(),
+                environment: [
+                    "PROBE_PID_FILE": probePIDFile.path,
+                    "HOLDER_PID_FILE": holderPIDFile.path,
+                    "TERMINATION_FILE": terminationFile.path,
+                    "HOLD_PIPE": holdPipe.path,
+                ])
         }
-        try await Task.sleep(for: .milliseconds(100))
+        defer { task.cancel() }
+
+        let holderPID = try await waitForPID(at: holderPIDFile)
+        let probePID = try await waitForPID(at: probePIDFile)
         task.cancel()
-
-        var returnedCancellation = false
-        do {
-            _ = try await task.value
-        } catch is CancellationError {
-            returnedCancellation = true
-        } catch {
-            returnedCancellation = false
+        // Only release the inherited stdout on cleanup or the test's own timeout.
+        await #expect(throws: CancellationError.self) {
+            try await withTaskCancellationHandler {
+                _ = try await task.value
+            } onCancel: {
+                try? releaseHolder.close()
+            }
         }
-
-        #expect(returnedCancellation)
-        #expect(Date().timeIntervalSince(started) < 2)
+        #expect(kill(holderPID, 0) == 0)
+        while kill(probePID, 0) == 0 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(FileManager.default.fileExists(atPath: terminationFile.path))
+        try releaseHolder.close()
+        while kill(holderPID, 0) == 0 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
     }
 
     /// The real `fetch` path, end to end with synthetic executables: each way
