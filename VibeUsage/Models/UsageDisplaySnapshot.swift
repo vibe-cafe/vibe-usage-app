@@ -39,6 +39,11 @@ struct UsageDisplaySnapshot {
     private(set) var peakCost = 0.0
     private(set) var tokenComposition = UsageRanking.empty
     private var rankings: [UsageRanking.Dimension: (tokens: UsageRanking, cost: UsageRanking)] = [:]
+    /// What each value counted, keyed as filters compare it (an empty name
+    /// stays empty): tools by source id, models by display name, terminals
+    /// and projects. For skins (#189); the panel's rankings above group by
+    /// name, with 「未知」 for an empty one.
+    private(set) var amountsByValue: [UsageRanking.Dimension: [String: UsageAmount]] = [:]
 
     init(buckets: [UsageBucket], dataRange: UsageQueryRange,
          filters: UsagePanelFilters = .init(), modelName: (String) -> String = { $0 },
@@ -58,8 +63,10 @@ struct UsageDisplaySnapshot {
             groups[.model, default: [:]][model.isEmpty ? "未知" : model, default: .init()].add(bucket)
             groups[.tool, default: [:]][tool.isEmpty ? "未知" : tool, default: .init()].add(bucket)
             groups[.terminal, default: [:]][terminal.isEmpty ? "未知" : terminal, default: .init()].add(bucket)
-            groups[.source, default: [:]][bucket.source.isEmpty ? "未知" : bucket.source, default: .init()].add(bucket)
-            groups[.project, default: [:]][bucket.project.isEmpty ? "未知" : bucket.project, default: .init()].add(bucket)
+            amountsByValue[.source, default: [:]][bucket.source, default: .init()].add(bucket)
+            amountsByValue[.model, default: [:]][model, default: .init()].add(bucket)
+            amountsByValue[.terminal, default: [:]][terminal, default: .init()].add(bucket)
+            amountsByValue[.project, default: [:]][bucket.project, default: .init()].add(bucket)
         }
 
         grid.trim(toFirstUsage: amounts.keys.min(), dataRange: dataRange)

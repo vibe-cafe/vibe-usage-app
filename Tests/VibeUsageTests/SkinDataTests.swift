@@ -162,6 +162,42 @@ struct SkinDataTests {
         #expect(filtered.rankings.tool.map(\.id) == ["codex"] && filtered.rankings.project.map(\.id) == ["alpha"])
     }
 
+    @Test func maskedModelNamesShareOneRowAndEmptyNamesKeepTheirFilterValue() async throws {
+        let f = SkinFixture()
+        defer { f.clean() }
+        f.usage = { _ in
+            UsageResponse(buckets: [
+                SkinFixture.bucket(SkinFixture.today(9), source: "codex", model: "/Users/someone/models/a.gguf",
+                                   project: "alpha", host: "studio", tokens: 1_000, cost: 1),
+                SkinFixture.bucket(SkinFixture.today(10), source: "codex", model: "someone@example.com",
+                                   project: "alpha", host: "studio", tokens: 3_000, cost: 2),
+                SkinFixture.bucket(SkinFixture.today(11), source: "claude-code", model: "opus",
+                                   project: "beta", host: "laptop", tokens: 2_000, cost: 3),
+                SkinFixture.bucket(SkinFixture.today(12), source: "", model: "", project: "", host: "",
+                                   tokens: 500, cost: 0.5),
+            ], hasAnyData: true, names: SkinFixture.names)
+        }
+        let state = f.makeState()
+        await state.fetchUsageData()
+        let usage = f.data(state).usage
+
+        // Two different names masked to `***`: one row with both amounts, as in the options.
+        let masked = try #require(usage.rankings.model.first)
+        #expect(usage.rankings.model.map(\.id) == ["***", "Opus 5.5", ""])
+        #expect(masked.name == "***" && masked.costUsd == 3 && masked.tokens == 4_000)
+        #expect(abs(masked.costShare - 3 / 6.5) < 1e-9 && abs(masked.tokenShare - 4_000.0 / 6_500) < 1e-9)
+        #expect(Set(usage.options.models.map(\.id)) == ["***", "Opus 5.5", ""])
+
+        // An empty name keeps its filter value as the id and reads 「未知」.
+        for (rows, options) in [(usage.rankings.tool, usage.options.tools), (usage.rankings.model, usage.options.models),
+                                (usage.rankings.terminal, usage.options.terminals)] {
+            #expect(Set(rows.map(\.id)) == Set(options.map(\.id)))
+            #expect(rows.first { $0.id.isEmpty }?.name == "未知" && options.first { $0.id.isEmpty }?.name == "未知")
+        }
+        #expect(usage.rankings.project.first { $0.id.isEmpty }?.name == "未知")
+        #expect(!usage.rankings.tool.contains { $0.id == "未知" })
+    }
+
     // MARK: Quota
 
     @Test func quotaListsEveryEnabledSubscriptionInSettingsOrder() async throws {

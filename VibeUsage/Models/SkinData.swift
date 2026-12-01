@@ -239,7 +239,10 @@ struct SkinData: Encodable, Equatable {
 
     /// A model name falls back to the id a tool reported, which can be a
     /// local path, an address or a key; the diagnostics redactor masks them.
-    /// Server names and ordinary ids pass unchanged.
+    /// Server names and ordinary ids pass unchanged. Names masked alike share
+    /// one option and one ranking row (`***` stands for all fully masked
+    /// names), so a model filter given `***` must select every display name
+    /// that masks to it.
     static func scrubbed(_ modelName: String) -> String {
         DiagnosticRedactor.redact(modelName)
     }
@@ -248,6 +251,12 @@ struct SkinData: Encodable, Equatable {
 extension AppState {
     /// The skin snapshot at `usageNow()`. A projection of state already in
     /// memory: it starts no read, reloads no config and changes nothing.
+    ///
+    /// The new panel's usage rules hold only while they are on
+    /// (`usesModernUsageRules`: a selected skin or the new base style). On
+    /// the classic base without a selected skin (a preview window, say), the
+    /// read error, the activity filters and a single day's granularity follow
+    /// the classic reads, so such a caller must turn the new rules on first.
     func skinData(appearance: SkinData.Appearance, updateVersion: String?) -> SkinData {
         let now = usageNow()
         let filters = modernPanel.usageFilters(self.filters, enabled: quotaCardProviders)
@@ -308,10 +317,10 @@ extension AppState {
             series: shown?.series.map(SkinData.SeriesPoint.init) ?? [],
             rankings: shown.map { snapshot in
                 SkinData.Rankings(
-                    tool: SkinData.rows(snapshot, .source) { toolName($0) },
-                    model: SkinData.rows(snapshot, .model, id: SkinData.scrubbed) { SkinData.scrubbed($0) },
-                    terminal: SkinData.rows(snapshot, .terminal) { $0 },
-                    project: SkinData.rows(snapshot, .project) { $0 })
+                    tool: SkinData.rows(snapshot.amountsByValue[.source]) { toolName($0) },
+                    model: SkinData.rows(snapshot.amountsByValue[.model], id: SkinData.scrubbed) { $0 },
+                    terminal: SkinData.rows(snapshot.amountsByValue[.terminal]) { $0 },
+                    project: SkinData.rows(snapshot.amountsByValue[.project]) { $0 })
             } ?? SkinData.Rankings(tool: [], model: [], terminal: [], project: [])
         )
     }
@@ -362,13 +371,22 @@ private extension SkinData {
         }
     }
 
-    /// One row per group with both metrics: dearest first, then most Token.
-    static func rows(_ snapshot: UsageDisplaySnapshot, _ dimension: UsageRanking.Dimension,
-                     id: (String) -> String = { $0 }, name: (String) -> String) -> [RankingRow] {
-        let cost = Dictionary(uniqueKeysWithValues: snapshot.ranking(dimension, by: .cost).rows.map { ($0.name, $0) })
-        return snapshot.ranking(dimension, by: .tokens).rows.map { row in
-            RankingRow(id: id(row.name), name: name(row.name), costUsd: cost[row.name]?.value ?? 0,
-                       tokens: Int(row.value), costShare: cost[row.name]?.share ?? 0, tokenShare: row.share)
+    /// One row per filter value with both metrics and their shares, dearest
+    /// first, then most Token. Values that give the same `id` (masked model
+    /// names) add up into one row; an empty value is named 「未知」.
+    static func rows(_ amounts: [String: UsageAmount]?, id: (String) -> String = { $0 },
+                     name: (String) -> String) -> [RankingRow] {
+        var merged: [String: (cost: Double, tokens: Int)] = [:]
+        for (value, amount) in amounts ?? [:] {
+            merged[id(value), default: (0, 0)].cost += amount.cost
+            merged[id(value), default: (0, 0)].tokens += amount.totalTokens
+        }
+        let cost = merged.values.reduce(0) { $0 + $1.cost }
+        let tokens = merged.values.reduce(0) { $0 + $1.tokens }
+        return merged.map { id, sum in
+            RankingRow(id: id, name: id.isEmpty ? "未知" : name(id), costUsd: sum.cost, tokens: sum.tokens,
+                       costShare: cost == 0 ? 0 : sum.cost / cost,
+                       tokenShare: tokens == 0 ? 0 : Double(sum.tokens) / Double(tokens))
         }.sorted {
             if $0.costUsd != $1.costUsd { return $0.costUsd > $1.costUsd }
             if $0.tokens != $1.tokens { return $0.tokens > $1.tokens }

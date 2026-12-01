@@ -1,7 +1,7 @@
 struct UsageRanking {
     static let empty = UsageRanking(values: [:])
-    /// `tool` groups by product name; `source` keeps each upload source id
-    /// apart and `project` groups by project folder (both for skins, #189).
+    /// `tool` groups by product name. `source` (each upload source id) and
+    /// `project` key only `UsageDisplaySnapshot.amountsByValue` (skins, #189).
     enum Dimension { case model, terminal, tool, source, project }
     enum RankColor { case blue, teal, magenta, gray }
 
@@ -12,7 +12,7 @@ struct UsageRanking {
         let color: RankColor
     }
 
-    let rows: [Row]
+    private let rows: [Row]
     var top: ArraySlice<Row> { rows.prefix(3) }
     var remainder: ArraySlice<Row> { rows.dropFirst(3) }
     let total: Double
