@@ -51,7 +51,6 @@ struct UsageBucket: Codable, Identifiable, Equatable {
 
 struct UsageResponse: Codable {
     let buckets: [UsageBucket]
-    let sessions: [UsageSession]?
     let hasAnyData: Bool
     /// Optional so a server that predates the field still decodes: the lookups
     /// fall back to the raw id, which is what the app showed before.

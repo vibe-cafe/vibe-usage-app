@@ -48,20 +48,8 @@ struct FormattersTests {
             totalTokens: 1,
             estimatedCost: nil
         )
-        let session = UsageSession(
-            source: "codex",
-            project: "vibe-usage",
-            hostname: "mac",
-            firstMessageAt: "2026-08-21T16:30:00.000Z",
-            lastMessageAt: "2026-08-21T16:35:00.000Z",
-            durationSeconds: 300,
-            activeSeconds: 300,
-            messageCount: 2,
-            userMessageCount: 1
-        )
 
         #expect(bucket.dayKey(in: shanghai) == "2026-08-22")
-        #expect(session.dayKey(in: shanghai) == "2026-08-22")
         #expect(bucket.dayKey(in: utc) == "2026-08-21")
     }
 

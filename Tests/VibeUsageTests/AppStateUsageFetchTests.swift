@@ -38,7 +38,7 @@ struct AppStateUsageFetchTests {
         let state = AppState(
             initialConfig: VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test"),
             loadConfig: { nil },
-            usageFetcher: { _, _, _ in UsageResponse(buckets: [], sessions: nil, hasAnyData: true, names: nil) },
+            usageFetcher: { _, _, _ in UsageResponse(buckets: [], hasAnyData: true, names: nil) },
             activityFetcher: { _, _, _, _, _ in await withCheckedContinuation { pending = $0 } }
         )
         let refresh = Task {
@@ -67,7 +67,7 @@ struct AppStateUsageFetchTests {
             loadConfig: { nil },
             usageFetcher: { _, _, _ in
                 usageReads += 1
-                return UsageResponse(buckets: [sample], sessions: nil, hasAnyData: true, names: nil)
+                return UsageResponse(buckets: [sample], hasAnyData: true, names: nil)
             },
             activityFetcher: { _, _, _, filters, _ in
                 requests.append(filters)
@@ -110,7 +110,7 @@ struct AppStateUsageFetchTests {
             usageFetcher: { server, key, _ in
                 servers.append(server.baseURL)
                 keys.append(key)
-                return UsageResponse(buckets: [], sessions: nil, hasAnyData: false, names: nil)
+                return UsageResponse(buckets: [], hasAnyData: false, names: nil)
             },
             activityFetcher: { _, _, _, _, _ in throw URLError(.notConnectedToInternet) }
         )
@@ -162,7 +162,7 @@ struct AppStateUsageFetchTests {
 
         await stub.resolveRequest(
             at: 0,
-            with: UsageResponse(buckets: [], sessions: nil, hasAnyData: false, names: nil)
+            with: UsageResponse(buckets: [], hasAnyData: false, names: nil)
         )
         await launchRequest.value
     }
@@ -193,7 +193,7 @@ struct AppStateUsageFetchTests {
         let newestBucket = bucket(source: "newest")
         await stub.resolveRequest(
             at: 1,
-            with: UsageResponse(buckets: [newestBucket], sessions: nil, hasAnyData: true, names: nil)
+            with: UsageResponse(buckets: [newestBucket], hasAnyData: true, names: nil)
         )
         await newerRequest.value
 
@@ -203,7 +203,7 @@ struct AppStateUsageFetchTests {
         let staleBucket = bucket(source: "stale")
         await stub.resolveRequest(
             at: 0,
-            with: UsageResponse(buckets: [staleBucket], sessions: nil, hasAnyData: true, names: nil)
+            with: UsageResponse(buckets: [staleBucket], hasAnyData: true, names: nil)
         )
         await olderRequest.value
 
@@ -236,7 +236,7 @@ struct AppStateUsageFetchTests {
 
         await stub.resolveRequest(
             at: 0,
-            with: UsageResponse(buckets: [bucket(source: "stale")], sessions: nil, hasAnyData: true, names: nil)
+            with: UsageResponse(buckets: [bucket(source: "stale")], hasAnyData: true, names: nil)
         )
         await olderRequest.value
 
@@ -246,7 +246,7 @@ struct AppStateUsageFetchTests {
         let newestBucket = bucket(source: "newest")
         await stub.resolveRequest(
             at: 1,
-            with: UsageResponse(buckets: [newestBucket], sessions: nil, hasAnyData: true, names: nil)
+            with: UsageResponse(buckets: [newestBucket], hasAnyData: true, names: nil)
         )
         await newerRequest.value
 
