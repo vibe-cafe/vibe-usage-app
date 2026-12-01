@@ -681,12 +681,12 @@ enum ClaudeUsageProbe {
 
         var sentUsageRequest = false
         var accountScope: ClaudeQuotaAccountScope?
-        for try await line in stdout.bytes.lines {
+        func handleLine(_ line: Data) throws -> UsageReply? {
             try Task.checkCancellation()
-            guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+            guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                   object["type"] as? String == "control_response",
                   let response = object["response"] as? [String: Any]
-            else { continue }
+            else { return nil }
 
             switch response["request_id"] as? String {
             case "vibe-init" where !sentUsageRequest:
@@ -716,11 +716,38 @@ enum ClaudeUsageProbe {
                 }
                 return (data, accountScope)
             default:
-                continue
+                break
+            }
+            return nil
+        }
+
+        // FileHandle.bytes can block in a pipe read until the last writer closes.
+        // Deliver readable chunks through a stream whose next() is cancellable.
+        let chunks = AsyncStream<Data> { continuation in
+            stdout.readabilityHandler = { handle in
+                let chunk = handle.availableData
+                if chunk.isEmpty {
+                    handle.readabilityHandler = nil
+                    continuation.finish()
+                } else {
+                    continuation.yield(chunk)
+                }
+            }
+        }
+        defer { stdout.readabilityHandler = nil }
+
+        var pending = Data()
+        for await chunk in chunks {
+            pending.append(chunk)
+            while let newline = pending.firstIndex(of: 0x0A) {
+                if let reply = try handleLine(pending[..<newline]) { return reply }
+                pending.removeSubrange(...newline)
             }
         }
 
         try Task.checkCancellation()
+        // A final JSON reply can end at EOF without a newline.
+        if !pending.isEmpty, let reply = try handleLine(pending) { return reply }
         throw ProbeError.noResponse
     }
 
