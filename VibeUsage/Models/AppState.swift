@@ -75,6 +75,11 @@ struct FilterState: Equatable {
 final class AppState {
     // Resolve before initialize() writes menu-bar and quota preferences.
     let interfaceStyle: InterfaceStylePreference
+    private(set) var selectedSkinID: String?
+
+    var usesModernUsageRules: Bool {
+        interfaceStyle.current == .modern || selectedSkinID != nil
+    }
 
     /// Navigation of the new panel (概览 or one subscription, hero, expanded).
     let modernPanel: ModernPanelState
@@ -116,7 +121,7 @@ final class AppState {
     private var activityRange: UsageQueryRange?
     private var lastActivityFilterItems: [URLQueryItem]?
     var isLoadingActivity: Bool {
-        if interfaceStyle.current == .modern && activity != nil { return false }
+        if usesModernUsageRules && activity != nil { return false }
         return activityTask != nil || modernActivityTask != nil || (activityRange != nil && lastActivityFilterItems == nil)
     }
     private struct ActivityQuery: Hashable {
@@ -173,9 +178,8 @@ final class AppState {
         activityRange != nil && activityFilters.activityQueryItems != lastActivityFilterItems
     }
 
-    /// Hide the previous selection immediately when the read is scheduled in a task.
-    private func discardActivityIfFiltersChanged() {
-        guard activityFiltersChanged else { return }
+    /// Hide a report whose parameters no longer match the selection.
+    private func discardActivity() {
         activityTask?.cancel()
         activityTask = nil
         modernActivityTask = nil
@@ -190,7 +194,7 @@ final class AppState {
         if activityRange == nil {
             // Disk configuration switched accounts; refresh both halves of the dashboard.
             Task { await fetchUsageData() }
-        } else if interfaceStyle.current == .modern {
+        } else if usesModernUsageRules {
             expireHourlyResults()
             _ = readModernActivity(currentQueryRange, key: key, reuseFor: 60, display: true)
         } else {
@@ -306,10 +310,27 @@ final class AppState {
         timeRange = modern ? .today : .oneDay
     }
 
-    /// The current style's default period (new panel 今天, classic 24H);
+    /// The default period (modern usage rules: 今天, classic: 24H);
     /// `initialize()` calls it before the launch fetch.
     func applyDefaultTimeRangeForInterfaceStyle() {
-        applyDefaultTimeRange(forModernInterface: interfaceStyle.current == .modern)
+        applyDefaultTimeRange(forModernInterface: usesModernUsageRules)
+    }
+
+    /// Selecting a skin preserves the base style and period. A report for a
+    /// different query must wait for the next normal read.
+    func selectSkin(_ id: String?) {
+        let wasModern = usesModernUsageRules
+        selectedSkinID = id
+        guard wasModern != usesModernUsageRules else { return }
+        if usesModernUsageRules {
+            expireHourlyResults()
+        } else {
+            stopPrefetchForClassic()
+        }
+        // Classic can sum an hourly report by day, but a skin needs the hours.
+        if activityFiltersChanged || (usesModernUsageRules && activityRange?.isSingleCustomDay == true) {
+            discardActivity()
+        }
     }
 
     /// 「界面样式」: switch the style, then put the period on its default.
@@ -328,24 +349,26 @@ final class AppState {
 
     private func switchInterfaceStyle(_ change: () -> Void) {
         let previous = interfaceStyle.current
+        let wasModern = usesModernUsageRules
         change()
         guard interfaceStyle.current != previous else { return }
         let range = timeRange
         applyDefaultTimeRangeForInterfaceStyle()
-        if previous == .modern {
-            // Classic may inherit a foreground read with identical parameters.
-            // Stop the speculative requests and let its usual refresh take over.
-            let current = currentQueryRange
-            usageCache.remove { $0 != current || attemptedUsageRange != current }
-            activityCache.remove { $0.range != current || $0.items != activityFilters.activityQueryItems }
-            lastPrefetchOpen = nil
-        }
+        if wasModern && !usesModernUsageRules { stopPrefetchForClassic() }
         if timeRange != range {
-            discardActivityIfFiltersChanged()
+            if activityFiltersChanged { discardActivity() }
             Task { await fetchUsageData() }
         } else {
             reloadActivityIfFiltersChanged()
         }
+    }
+
+    private func stopPrefetchForClassic() {
+        // Classic may inherit a foreground read with identical parameters.
+        let current = currentQueryRange
+        usageCache.remove { $0 != current || attemptedUsageRange != current }
+        activityCache.remove { $0.range != current || $0.items != activityFilters.activityQueryItems }
+        lastPrefetchOpen = nil
     }
 
     /// The slots of the new panel's activity curve. Active time is filtered
@@ -370,7 +393,7 @@ final class AppState {
     private func loadedRange(at now: Date) -> UsageQueryRange? {
         guard let loadedUsageRange, loadedUsageRange == queryRange(at: now) else { return nil }
         // Unlike Today, the rolling day's query is identical across midnight.
-        if interfaceStyle.current == .modern, loadedUsageRange == .days(1), let cacheDay,
+        if usesModernUsageRules, loadedUsageRange == .days(1), let cacheDay,
            !Calendar.current.isDate(cacheDay, inSameDayAs: now) { return nil }
         return loadedUsageRange
     }
@@ -405,7 +428,7 @@ final class AppState {
     }
     private(set) var selectedQuotaProviders: [ProviderRateLimit.Provider] = [.codex, .claudeCode] {
         didSet {
-            if interfaceStyle.current == .modern { reloadActivityIfFiltersChanged() }
+            if usesModernUsageRules { reloadActivityIfFiltersChanged() }
         }
     }
     /// Persisted display order of every catalog product, enabled or not. The
@@ -540,7 +563,7 @@ final class AppState {
         self.cursorLogin = cursorLogin ?? .shared
         self.scheduledSyncInterval = syncInterval
         modernPanel.onSubscriptionSelection = { [weak self] in
-            guard let self, self.interfaceStyle.current == .modern else { return }
+            guard let self, self.usesModernUsageRules else { return }
             self.reloadActivityIfFiltersChanged()
         }
         if let saved = quotaDefaults.object(forKey: Self.lastSuccessfulSyncKey) as? Date {
@@ -769,7 +792,7 @@ final class AppState {
             lastSuccessfulSyncAt = finishedAt
             quotaDefaults.set(finishedAt, forKey: Self.lastSuccessfulSyncKey)
             lastSyncMessage = message
-            if interfaceStyle.current == .modern {
+            if usesModernUsageRules {
                 let current = currentQueryRange
                 let cutoff = usageNow().addingTimeInterval(-60)
                 usageCache.markStale(asOf: cutoff) { $0 != current }
@@ -817,6 +840,7 @@ final class AppState {
     }
 
     func calendarDayDidChange() {
+        guard usesModernUsageRules else { return }
         if isPanelVisible {
             selectUsagePeriod(timeRange)
         } else {
@@ -825,7 +849,7 @@ final class AppState {
     }
 
     private func expireHourlyResults() {
-        guard interfaceStyle.current == .modern else { return }
+        guard usesModernUsageRules else { return }
         let today = Calendar.current.startOfDay(for: usageNow())
         defer { cacheDay = today }
         guard let cacheDay, cacheDay != today else { return }
@@ -840,11 +864,15 @@ final class AppState {
             usageReadsFinished &+= 1
         }
         if attemptedUsageRange?.isHourly == true {
+            // A read started before skin selection can still be on the classic path.
+            usageFetchGeneration &+= 1
             attemptedUsageRange = nil
             lastFetchTime = nil
             isLoadingData = false
         }
         if activityRange?.isHourly == true {
+            activityTask?.cancel()
+            activityTask = nil
             activityRange = nil
             modernActivityTask = nil
             lastActivityFilterItems = nil
@@ -855,7 +883,7 @@ final class AppState {
     /// Called by both modern period pickers. Paint a cached answer in the
     /// same update as the selection, even if its refresh will take a while.
     func selectUsagePeriod(_ period: TimeRange) {
-        guard interfaceStyle.current == .modern else { return }
+        guard usesModernUsageRules else { return }
         timeRange = period
         guard !usesFixtureDashboard else { return }
         reloadConfig()
@@ -963,7 +991,7 @@ final class AppState {
             await usage?.value
             await activity?.value
         }
-        guard lastPrefetchOpen == openedAt, account == usageAccount, interfaceStyle.current == .modern else { return }
+        guard lastPrefetchOpen == openedAt, account == usageAccount, usesModernUsageRules else { return }
         reloadConfig()
         guard account == usageAccount, let key = config?.apiKey else { return }
         expireHourlyResults()
@@ -988,7 +1016,7 @@ final class AppState {
         guard !usesFixtureDashboard else { return }
         reloadConfig()
         guard isConfigured, let apiKey = config?.apiKey else { return }
-        if interfaceStyle.current == .modern {
+        if usesModernUsageRules {
             expireHourlyResults()
             let reads = readModernRange(currentQueryRange, key: apiKey, reuseFor: 0, display: true)
             await reads.usage?.value
@@ -1033,7 +1061,7 @@ final class AppState {
     /// The modern panel counts the same tools and terminals for every metric.
     /// The server computes the union and accepts no model parameter.
     private var activityFilters: FilterState {
-        guard interfaceStyle.current == .modern else { return filters }
+        guard usesModernUsageRules else { return filters }
         let effective = modernPanel.usageFilters(filters, enabled: quotaCardProviders)
         return FilterState(sources: effective.sources, hostnames: effective.hostnames)
     }
@@ -1042,7 +1070,7 @@ final class AppState {
     /// a single custom day, whose curve is drawn by the hour (#105). The
     /// classic chart keeps one day there, so its request is unchanged.
     func activityIsHourly(_ range: UsageQueryRange) -> Bool {
-        range.isHourly || interfaceStyle.current == .modern && range.isSingleCustomDay
+        range.isHourly || usesModernUsageRules && range.isSingleCustomDay
     }
 
     private func startActivityFetch(range: UsageQueryRange, key: String) {
@@ -1072,7 +1100,7 @@ final class AppState {
     /// Fetch dashboard data unless we already fetched within the last 60s.
     /// Used by popover open to avoid hammering /api/usage on rapid open/close.
     func fetchUsageDataIfNeeded() async {
-        if interfaceStyle.current == .modern {
+        if usesModernUsageRules {
             await openModernUsage()?.value
             return
         }
@@ -1082,6 +1110,10 @@ final class AppState {
         let recentlyFetched = lastFetchTime.map { Date().timeIntervalSince($0) < 60 } ?? false
         if !isLoadingData && !recentlyFetched {
             await fetchUsageData()
+        } else if activityRange == currentQueryRange && lastActivityFilterItems == nil {
+            // Usage is still fresh after leaving a skin, but the classic
+            // project or tool filter may need its own activity report.
+            reloadActivityIfFiltersChanged()
         }
     }
 
@@ -1403,7 +1435,7 @@ final class AppState {
     @discardableResult
     func panelWillOpen() -> Task<Void, Never> {
         modernPanel.panelDidOpen()
-        let usage = interfaceStyle.current == .modern ? openModernUsage() : Task { await fetchUsageDataIfNeeded() }
+        let usage = usesModernUsageRules ? openModernUsage() : Task { await fetchUsageDataIfNeeded() }
         // The coordinator applies a per-provider interval, so rapid
         // open/close stays cheap.
         let quotas = Task { await refreshSelectedRateLimitsIfNeeded() }

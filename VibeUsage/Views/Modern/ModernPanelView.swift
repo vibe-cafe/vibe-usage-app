@@ -33,15 +33,17 @@ struct PanelRootView: View {
     var onModernHeightChange: (CGFloat) -> Void = { _ in }
 
     var body: some View {
-        switch appState.interfaceStyle.current {
-        case .classic:
-            PopoverView()
-        case .modern:
-            ModernPanelView(maxHeight: layout.maxHeight, onPreferredHeightChange: onModernHeightChange)
-                .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
-                    .receive(on: DispatchQueue.main)) { _ in
-                    appState.calendarDayDidChange()
-                }
+        Group {
+            switch appState.interfaceStyle.current {
+            case .classic:
+                PopoverView()
+            case .modern:
+                ModernPanelView(maxHeight: layout.maxHeight, onPreferredHeightChange: onModernHeightChange)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
+            .receive(on: DispatchQueue.main)) { _ in
+            appState.calendarDayDidChange()
         }
     }
 }
