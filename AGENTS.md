@@ -18,7 +18,7 @@ vibe-usage-app/                    # SwiftUI macOS menu bar app (SPM, Swift 6, m
 │   ├── Models/
 │   │   ├── AppState.swift         # @Observable central state (buckets, filters, timeRange, sync)
 │   │   ├── InterfaceStyle.swift   # Observable panel and Settings style, rollout, first-launch choice and when the two style banners show
-│   │   ├── ModernPanelState.swift # New panel navigation: holds `UsagePanelState` (概览 / one subscription, hero, units, expanded), reset on every open; 刷新额度 scope
+│   │   ├── ModernPanelState.swift # New panel navigation: holds `UsagePanelState` (概览 / one subscription, units, expanded reset on every open; the recent-usage hero metric is remembered as `recentUsageMetric`, #180); 刷新额度 scope
 │   │   ├── AppConfig.swift        # Version string, API URL, debug/release config
 │   │   ├── UsageBucket.swift      # Codable data model (source, model, project, hostname, tokens, cost) + server-supplied `names`
 │   │   ├── QuotaPanelDisplay.swift # New quota panel values for the overview, buttons, rings and rows
