@@ -42,7 +42,10 @@ vibe-usage-app/                    # SwiftUI macOS menu bar app (SPM, Swift 6, m
 │   │   ├── SettingsView.swift     # Settings window root: sidebar (通用 / 订阅配额 / 数据同步 / 数据目录（高级）/ 关于, 168 pt classic / 180 pt modern) + the chosen page; picks the theme from the interface style
 │   │   ├── Settings/              # One file per page, plus SettingsTheme (classic + modern themes: palette, type, metrics, card/row/section, switch/button/segment/field), SettingsMenu (modern pop-up menu, drawn by a window-level overlay), SettingsModel (pages, navigation, display rules, per-window state), ProviderGlyph + SVGPathParser (monochrome provider marks)
 │   ├── Services/
-│   │   ├── Skins/                # SkinHost.swift (per-view preflight and process-wide revocation), SkinSurface.swift (locked WebKit view and delegates), SkinResources.swift (in-memory scheme and policies), SkinLoopbackPort.swift (dead proxy and probe listener)
+│   │   ├── Skins/                # Host: SkinHost.swift (per-view preflight and process-wide revocation), SkinSurface.swift (locked WebKit view and delegates), SkinResources.swift (in-memory scheme and policies), SkinLoopbackPort.swift (dead proxy and probe listener)
+│   │   │   ├── SkinLibrary.swift # List, install, replace, delete, copy and create skins
+│   │   │   ├── SkinPackage.swift # Manifest, path and resource validation for owned bytes
+│   │   │   └── SkinZip.swift     # ZIP directory reader and bounded zlib extraction
 │   │   ├── APIClient.swift        # HTTP client for /api/usage (Bearer auth with vbu_ key) + unauthenticated device-flow helpers (requestDeviceCode/pollDeviceCode)
 │   │   ├── DeviceLinkFlow.swift   # Device sign-in state machine (code → browser → poll → save): one on AppState for both panels, one per Settings window
 │   │   ├── SyncEngine.swift       # Orchestrates CLI sync (runs the CLI through cli-bootstrap.mjs)
@@ -76,6 +79,9 @@ vibe-usage-app/                    # SwiftUI macOS menu bar app (SPM, Swift 6, m
 │       ├── Assets.xcassets/       # App icon, menu bar icon
 │       ├── Fonts/                 # Schibsted Grotesk 400/500/600, JetBrains Mono 300/400/500 (OFL, see ThirdPartyNotices.txt)
 │       └── cli-bootstrap.mjs      # CLI launcher — byte-for-byte copy of vibe-usage-windows src-tauri/resources/
+├── Tests/
+│   └── VibeUsageTests/
+│       └── SkinLibraryTests.swift # Folder and ZIP imports, loads and library operations using temporary fixtures
 ├── scripts/
 │   ├── measure-skin-memory.swift  # Standalone AppKit fixture, visible / just hidden / hidden for one hour, RSS and phys_footprint
 │   ├── build-app.sh               # Build + sign + notarize pipeline; supports --universal / --arch; bundles + checks Node
@@ -304,6 +310,31 @@ The new panel is a separate view layer over the same `AppState`; the classic pan
 - **Title row and filter menu (134e–134k):** quick periods, then a lit chip per condition in effect (custom dates 「11/3–11/18」, terminal, tool, model as 「Codex +1」), then the filter icon; when they do not fit, the quick periods that are not in effect step aside. The menu's state is `ModernPanelState.filterMenu`, so `MenuBarController`'s Escape handling closes an open menu first and the panel only on the next Escape. Inside a subscription its tool is not a chip and the menu's 工具 row is locked to it. The menu (`UsageFilterMenuState`, drawn by `UsageFilterMenuOverlay` at the panel root so it can hang over the next card and the footer) writes the classic `AppState.filters` (sources, models, hostnames; projects untouched) and `timeRange`; custom dates are drafts until 「应用」. Both pickers call `AppState.selectUsagePeriod(_:)` to show cached figures immediately and refresh missing or stale results.
 - **展开详情 (135, `ModernDetailsCards.swift`):** four 244 × 252 cards under the two above, which do not move: 模型分布 and Token 构成, then 终端分布 and 工具分布. They build their snapshot with `AppState.usageDisplaySnapshot(filters:now:)` and `ModernPanelState.usageFilters(_:enabled:)` (the #105 rule: manual terminal / tool / model filters, the tool replaced by the selected subscription when two or more are enabled), so they count exactly what 近期消耗 counts; rankings, shares, rank colors and the Token composition are the snapshot's, the view only draws them. Each distribution card switches Token / 费用 on its own (`ModernPanelState[metricFor:]`, Token by default, kept for the app session, not reset on open; stored apart from `ModernPanelState.usage`, so a switch does not rebuild the snapshot); Token 构成 has no switch and is always 缓存, 输入, 输出 in that order (`UsageRanking(ordered:)`), whichever is largest. The ring is 72 ticks (`ModernDistributionRing.tickOwners`: every positive share at least one tick, largest remainders for the rest, the last tick of each run left as the gap). Rows: top three, then 「其余 N 个」 for two or more left (a lone fourth is listed as a row: `UsageRanking.listed` / `collapsed`), which opens the rest in a raised list drawn by the grid's overlay (`RemainderListPlacement`, placed in the part of the panel's scrolling middle that is on screen, `GeometryProxy.bounds(of: .scrollView)`: under the row, above it when it does not fit below, else the roomier side shortened to scroll; nine and a half rows with a fade when longer); a click anywhere outside its visible part closes it and still reaches its target. Model, terminal and tool names truncate in the middle with `.help`. What a card shows follows one rule shared with 近期消耗 (`UsageFigures`, kept by `UsageFiguresKeeper`; maintainer 2026-11-27; a period whose read has not started yet, `AppState.isUsageReadPending`, counts as being read, so a period change fades instead of flashing 「—」): the selected period's successful read draws its figures, and only such a read with no usage (or filters that leave none) draws a zero (every tick off around a faded 0); while a read runs with nothing to show, loading blocks; while a new period's read runs, the previous figures stay at 38 % (134r), only until that read ends; a read that ended without figures for the period shows 「—」 with every tick off, never 0, and drops the faded figures, so a retry shows loading blocks; the selected period's earlier successful figures stay through a failed refresh. The kept figures are dropped when the account or server changes (`AppState.usageAccount`, bumped by `applyConfig`), so a relink never shows the previous account's models, terminals or cost. Every Token figure of a card takes the unit of the card's total (`DetailsFormat`: K / M / B, one decimal, none from 100 up — 65.5M over 0.7M, 104M), so a card never mixes units; cost uses `Formatters.formatCost`, except in the ring's center, which takes 近期消耗's big-number rule (`DetailsFormat.center`: from $100 up without cents, rounded; nothing spent 「$0」), so the two cards read the same figure and six figures stay at 13 pt clear of the ticks (`ModernDistributionRing.centerWidth`, 56 pt; a seven-figure spend shrinks rather than reach them; 2026-11-28). The app's general formatters are unchanged; the hero's unit switches are not applied here yet.
 - **Rendering:** `Tests/VibeUsageTests/PanelSnapshotTests.swift` is the off-screen renderer (opt-in, `VIBE_USAGE_RENDER_PANEL=1`; `VIBE_USAGE_RENDER_SCENES` picks ids, `VIBE_USAGE_SNAPSHOT_DIR` moves the output). Scenes are fixed data named after the design ids (usage from `PanelUsageFixture.swift`, served by a fixture fetcher), in their own preference domain (a temporary folder, `TestPreferences`) with the external-test rollout unless a scene sets `styleRollout` (so the renderer also builds and runs with `-c release`); it hosts the real view in an off-screen `NSHostingView` and draws it with `cacheDisplay` (which also draws `ScrollView`, unlike `ImageRenderer`), with the bundled fonts registered. States held inside a view (the open 「其余」 list of 135d, the faded figures of 134r) are drawn as crops of the details grid by `renderDetailCrops`; `scrolledToEnd` draws a `maxHeight` scene with the middle scrolled to its end. Linked 近期消耗 scenes load fixed usage (`RecentUsageFixtures`, clock fixed at 15:42 today) through the real `fetchUsageData()` with fake fetchers (never the network); `RecentUsagePreview` forces what a still image cannot reach with a pointer (hovers, the open menu). Quota readings come from `PanelQuotas` (the design's sample numbers, windows placed relative to the render clock); pointer-only quota states (a hovered allowance row, an unfolded list) from `\.modernQuotaPreview`, which the app never sets; `renderRoundButtons` draws the round buttons enlarged. Add a scene for every visual state a ticket introduces.
+
+### Web Skin Library (#190)
+
+Validate on import and on every load. The host receives validated bytes in
+memory. Install and revalidate in a staging directory, then publish the entire
+slot, including its out-of-package receipt, in one rename. Keep per-skin
+storage outside the slot and have file watchers reopen by path after a swap.
+Listing skips slots with unreadable or malformed receipts.
+
+For the same id, identical contents deduplicate. Upgrade in place if the local
+digest still matches the receipt, the installed package holds no ignored entry
+other than Finder's `.DS_Store` (the swap would delete a `.git` or README the
+digest does not cover), and the name and author match the incoming manifest.
+Otherwise ask the user to decide. Saving a copy or creating from a template
+assigns a new id. Built-in ids are reserved.
+
+Folder and ZIP imports skip `__MACOSX`, dot-prefixed files and directories, and
+regular files without an extension. These entries stay out of storage, the host
+snapshot and the limits of 200 files and 5 MiB. A `__MACOSX` or dot-prefixed
+entry and its subtree skip the type checks as well, so a symlink inside `.git/`
+imports the same from a folder and from its ZIP. Other files must use an
+allowlisted extension, including `jpeg` and `mjs`. A ZIP file over 20 MiB, or
+with more than 2000 central-directory entries (directories and ignored entries
+included), is rejected before extraction. ZIP imports recognize a single
+wrapper directory after filtering.
 
 ### Data Flow
 1. Before every dashboard fetch, including the refresh after CLI sync, reload the shared config and keep the in-memory snapshot if the file cannot be read. `UsageServer` maps legacy production addresses in memory to `https://vibefriends.com` and preserves custom servers. `APIClient.fetchUsage(range:)` calls that server's `/api/usage` with Bearer token auth.
