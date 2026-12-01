@@ -119,6 +119,7 @@ enum LockdownFixture {
                   attempt('worker', () => { const worker = new Worker('worker.js'); hold.push(worker); worker.postMessage('sample'); });
                   attempt('sharedWorker', () => { const worker = new SharedWorker('sharedWorker.js'); hold.push(worker); worker.port.start(); });
                   attempt('serviceWorker', () => navigator.serviceWorker.register('serviceWorker.js'));
+                  tell('api.transport', typeof WebTransport);
                   attempt('transport', () => { const session = new WebTransport(u.transport); hold.push(session); return session.ready; });
                   attempt('https', () => fetch(u.https, {mode: 'no-cors'}));
                   attempt('wss', () => { hold.push(new WebSocket(u.wss)); });

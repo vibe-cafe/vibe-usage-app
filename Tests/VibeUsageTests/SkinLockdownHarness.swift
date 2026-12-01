@@ -138,7 +138,8 @@ final class LockdownHarness {
         case .readback:
             return LockdownObservation(arrivals: run.linkPreview ? 1 : 0, executed: true)
         default:
-            return LockdownObservation(arrivals: targets.arrivals(sample.key), executed: run.executed(sample.key))
+            return LockdownObservation(arrivals: targets.arrivals(sample.key), executed: run.executed(sample.key),
+                                       unsupported: run.receipts["api.\(sample.key)"] == "undefined")
         }
     }
 

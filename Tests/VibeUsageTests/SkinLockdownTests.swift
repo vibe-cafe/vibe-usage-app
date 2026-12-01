@@ -56,6 +56,22 @@ final class SkinLockdownJudgmentTests: XCTestCase {
         }
     }
 
+    func testOnlyTheControlsFeatureProbeMakesASampleNotApplicable() {
+        let missing = LockdownObservation(arrivals: 0, executed: true, unsupported: true)
+        XCTAssertEqual(LockdownJudgment.judge(required, control: missing, locked: blocked, environment: nil), .notApplicable)
+        XCTAssertEqual(LockdownJudgment.judge(required, control: blocked, locked: blocked, environment: nil), .noPositive)
+        XCTAssertEqual(LockdownJudgment.judge(required, control: missing, locked: LockdownObservation(arrivals: 1, executed: true),
+                                              environment: nil), .leaked)
+        XCTAssertEqual(LockdownJudgment.judge(required, control: LockdownObservation(arrivals: 2, executed: true, unsupported: true),
+                                              locked: blocked, environment: nil), .passed)
+        // The locked page masks some of these APIs on purpose; its probe never decides applicability.
+        XCTAssertEqual(LockdownJudgment.judge(required, control: blocked,
+                                              locked: LockdownObservation(arrivals: 0, executed: true, unsupported: true),
+                                              environment: nil), .noPositive)
+        XCTAssertEqual(LockdownJudgment.outcome([.passed, .notApplicable, .unverified], environment: nil, hostFailure: nil), .passed)
+        XCTAssertEqual(LockdownJudgment.outcome([.notApplicable, .noPositive], environment: nil, hostFailure: nil), .noPositive)
+    }
+
     func testUnverifiedSamplesNeverPass() {
         for sample in LockdownSample.all where !sample.required {
             XCTAssertEqual(LockdownJudgment.judge(sample, control: fired, locked: blocked, environment: nil), .unverified)
@@ -80,6 +96,11 @@ final class SkinLockdownJudgmentTests: XCTestCase {
         }
         XCTAssertEqual(report.outcome, .passed)
         XCTAssertTrue(report.text.contains("皮肤封网回归结果：通过（通过 35 / 35 项）"))
+        XCTAssertTrue(report.text.contains("本系统不适用：无"))
+        report.control["transport"] = LockdownObservation(arrivals: 0, executed: true, unsupported: true)
+        XCTAssertEqual(report.outcome, .passed)
+        XCTAssertTrue(report.text.contains("本系统不适用：WebTransport（QUIC）"))
+        XCTAssertTrue(report.text.contains("皮肤封网回归结果：通过（通过 34 / 34 项适用，1 项本系统不适用）"))
         report.locked["img"] = LockdownObservation(arrivals: 1, executed: true)
         report.control["wss"] = blocked
         report.locked["ipv6"] = LockdownObservation()

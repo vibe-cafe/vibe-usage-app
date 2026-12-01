@@ -75,6 +75,9 @@ struct LockdownObservation: Equatable, Sendable {
     var arrivals = 0
     /// The page reported reaching this sample's code (or the menu opened, or the readback was taken).
     var executed = false
+    /// The page's feature probe found the API missing (`typeof … === 'undefined'`). Only the control's
+    /// probe counts: the locked page masks some of these APIs on purpose.
+    var unsupported = false
 }
 
 enum LockdownVerdict: Equatable, Sendable {
@@ -82,6 +85,7 @@ enum LockdownVerdict: Equatable, Sendable {
     case leaked
     case invalid(String)
     case noPositive
+    case notApplicable
     case unverified
 }
 
@@ -95,13 +99,18 @@ enum LockdownOutcome: String, Sendable {
 enum LockdownJudgment {
     /// Every sample needs all three: the control really fired, the locked group reached the same code,
     /// and nothing arrived at the locked target. A locked arrival is a failure whatever else happened.
+    /// A sample is not applicable only when the bare control has no such API on this system; a missing
+    /// arrival alone never makes it so.
     static func judge(_ sample: LockdownSample, control: LockdownObservation?, locked: LockdownObservation?,
                       environment: String?) -> LockdownVerdict {
         if let locked, locked.arrivals > 0 { return .leaked }
         guard sample.required else { return .unverified }
         if let environment { return .invalid(environment) }
         guard let control, let locked else { return .invalid("未运行") }
-        if control.arrivals == 0 { return control.executed ? .noPositive : .invalid("对照组未执行到") }
+        if control.arrivals == 0 {
+            if control.unsupported { return .notApplicable }
+            return control.executed ? .noPositive : .invalid("对照组未执行到")
+        }
         guard locked.executed else { return .invalid("封堵组未执行到") }
         return .passed
     }
@@ -161,9 +170,14 @@ struct LockdownReport {
         lines.append("封堵失败：" + list(hostFailure.map { ["产品宿主自检（\($0)）"] } ?? []) { $0 == .leaked })
         lines.append("环境无效：" + (environment ?? list { if case .invalid = $0 { true } else { false } }))
         lines.append("该能力没有阳性：" + list { $0 == .noPositive })
+        lines.append("本系统不适用：" + list { $0 == .notApplicable })
         lines.append("未证实（不算通过）：" + list { $0 == .unverified })
-        let required = rows.filter { $0.0.required }.count
-        lines.append("皮肤封网回归结果：\(outcome.rawValue)（通过 \(rows.filter { $0.1 == .passed }.count) / \(required) 项）")
+        let passed = rows.filter { $0.1 == .passed }.count
+        let absent = rows.filter { $0.1 == .notApplicable }.count
+        let applicable = rows.filter { $0.0.required }.count - absent
+        let tally = absent == 0 ? "通过 \(passed) / \(applicable) 项"
+            : "通过 \(passed) / \(applicable) 项适用，\(absent) 项本系统不适用"
+        lines.append("皮肤封网回归结果：\(outcome.rawValue)（\(tally)）")
         return lines.joined(separator: "\n")
     }
 
@@ -173,6 +187,7 @@ struct LockdownReport {
         case .leaked: "封堵失败"
         case .invalid(let reason): "环境无效（\(reason)）"
         case .noPositive: "没有阳性"
+        case .notApplicable: "本系统不适用"
         case .unverified: "未证实"
         }
     }

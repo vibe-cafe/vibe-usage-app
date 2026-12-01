@@ -237,7 +237,9 @@ clean the checkout and run it again. Only `通过` passes; the script exits
 non-zero otherwise. `封堵失败` (lockdown failure), `环境无效` (invalid
 environment) and `该能力没有阳性` (a capability with no positive control) all
 block the release until resolved; the unverified items it lists never count as
-passed. The skin feature switch stays off until this regression has passed on
+passed. `本系统不适用` (not applicable on this system) is not a failure: it is
+reported only when the bare control view has no such API on this macOS (today
+only WebTransport), and it leaves that sample out of the required count. The skin feature switch stays off until this regression has passed on
 the candidate (#186). CI runs the same command
 (`.github/workflows/skin-lockdown.yml`), which does not replace this run.
 
