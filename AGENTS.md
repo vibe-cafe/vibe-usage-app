@@ -41,6 +41,7 @@ vibe-usage-app/                    # SwiftUI macOS menu bar app (SPM, Swift 6, m
 │   │   ├── SettingsView.swift     # Settings window root: sidebar (通用 / 订阅配额 / 数据同步 / 数据目录（高级）/ 关于, 168 pt classic / 180 pt modern) + the chosen page; picks the theme from the interface style
 │   │   ├── Settings/              # One file per page, plus SettingsTheme (classic + modern themes: palette, type, metrics, card/row/section, switch/button/segment/field), SettingsMenu (modern pop-up menu, drawn by a window-level overlay), SettingsModel (pages, navigation, display rules, per-window state), ProviderGlyph + SVGPathParser (monochrome provider marks)
 │   ├── Services/
+│   │   ├── Skins/                # SkinHost.swift (per-view preflight and process-wide revocation), SkinSurface.swift (locked WebKit view and delegates), SkinResources.swift (in-memory scheme and policies), SkinLoopbackPort.swift (dead proxy and probe listener)
 │   │   ├── APIClient.swift        # HTTP client for /api/usage (Bearer auth with vbu_ key) + unauthenticated device-flow helpers (requestDeviceCode/pollDeviceCode)
 │   │   ├── DeviceLinkFlow.swift   # Device sign-in state machine (code → browser → poll → save): one on AppState for both panels, one per Settings window
 │   │   ├── SyncEngine.swift       # Orchestrates CLI sync (runs the CLI through cli-bootstrap.mjs)
@@ -75,6 +76,7 @@ vibe-usage-app/                    # SwiftUI macOS menu bar app (SPM, Swift 6, m
 │       ├── Fonts/                 # Schibsted Grotesk 400/500/600, JetBrains Mono 300/400/500 (OFL, see ThirdPartyNotices.txt)
 │       └── cli-bootstrap.mjs      # CLI launcher — byte-for-byte copy of vibe-usage-windows src-tauri/resources/
 ├── scripts/
+│   ├── measure-skin-memory.swift  # Standalone AppKit fixture, visible / just hidden / hidden for one hour, RSS and phys_footprint
 │   ├── build-app.sh               # Build + sign + notarize pipeline; supports --universal / --arch; bundles + checks Node
 │   ├── bundled-node.env           # Pinned Node.js version + both darwin tar.xz SHA256s
 │   ├── fetch-node.sh              # Download, double-verify, (lipo) the pinned Node into one executable
@@ -82,6 +84,9 @@ vibe-usage-app/                    # SwiftUI macOS menu bar app (SPM, Swift 6, m
 │   ├── check-cli-bootstrap.sh     # Launcher copy must equal vibe-usage-windows (--github <ref> / --sibling)
 │   ├── check-version.sh           # Guards AppConfig/Info.plist version sync + monotonic CFBundleVersion
 │   └── generate-appcast.sh        # Generate and validate the stable or preview Sparkle feeds
+├── Tests/VibeUsageTests/
+│   ├── SkinHostTests.swift        # Receipt, navigation, configuration and loopback socket tests
+│   └── SkinWebKitTests.swift      # Opt-in WebKit controls, per-view isolation and local fixture rendering
 └── dist/                          # Build output (gitignored)
     ├── Vibe Usage.app             # Contents/Helpers/node = bundled Node
     ├── VibeUsage.dmg
@@ -96,6 +101,9 @@ vibe-usage-app/                    # SwiftUI macOS menu bar app (SPM, Swift 6, m
 swift build                              # Debug build
 swift build -c release                   # Release build
 swift test                               # Unit tests (opt-in acceptance tests skip by default)
+VIBE_USAGE_TEST_SKIN_WEBKIT=1 swift test --disable-sandbox --filter SkinWebKitTests   # GUI login with working WebContent
+xcrun swiftc -swift-version 6 -parse-as-library VibeUsage/Services/Skins/Skin{Host,LoopbackPort,Resources,Surface}.swift scripts/measure-skin-memory.swift -o .build/measure-skin-memory
+.build/measure-skin-memory               # GUI login; --smoke uses a one-second hidden sample
 VIBE_USAGE_RENDER_PANEL=1 swift test --filter PanelSnapshotTests   # Off-screen PNGs of the new panel, one per design id, in .build/screenshots/panel/
 VIBE_USAGE_RENDER_SETTINGS=<dir> swift test --filter SettingsRenderTests   # Off-screen PNGs of every Settings page and state, both styles (fixtures only)
 VIBE_USAGE_RENDER_MENUBAR=<dir> swift test --filter MenuBarStatusImageRenderTests   # Status item before / after #140 at 1x and 2x, dark, light, dimmed, with ink boxes and weight
@@ -222,6 +230,20 @@ proposal as a cross-repository RFC.
 
 ### App Type
 LSUIElement menu-bar app with an optional Dock/Cmd-Tab presence. `AppDelegate` owns a `MenuBarController` that manages an `NSStatusItem` plus a borderless `PopoverPanel` (custom NSPanel) hosting the SwiftUI dashboard. We dropped `MenuBarExtra` so the status item can show two stacked lines (cost over tokens), drawn from a SwiftUI view into the button's template image (see **Menu-Bar Status Item**), and the panel can use a custom open/close animation anchored to the icon. When the user enables "show in Dock", `ActivationCoordinator` promotes the app to `.regular`, assigns the bundled Dock icon, and AppKit activation events (Dock click or Cmd-Tab switch to Vibe Usage) call `MenuBarController.presentPanel(for: .activation)` so the dashboard opens or foregrounds like the menu-bar item. An explicit reopen from the Dock or Finder presents the panel even in accessory mode. If the status button has no frame on a connected display, the panel opens at the top right of the pointer's display. Focus moving to **another application** (an `NSWorkspace.didActivateApplicationNotification` for a different bundle id) closes the dashboard again via `dismissPanelForAppDeactivation()`, unless Settings or a Sparkle modal is visible. `AppDelegate` deliberately does **not** dismiss on `applicationWillResignActive`: the app also resigns active for its own reasons — closing the Settings window flips the activation policy back to `.accessory` when the Dock icon is hidden, which deactivates the app — and that used to close the popover together with Settings.
+
+### Offline skin host (#187)
+
+The default panel creates no skin host, socket, data store or web view. The skin and preview callers use the lazy `SkinHost.shared`. Once a skin is selected, `preflightWhenIdle()` verifies and retains the first surface. Concurrent callers join that preflight. The first `prepare()` claims the verified surface, and each later `prepare()` verifies a fresh one. A failed check or readback revokes loading on every delivered surface and disables creation until quit. Observe `SkinHost.failure` to return to the default panel. Revocation only stops loading and clears the package; the page stays on screen until the caller removes it, so a UI that observes `SkinHost.failure` must release every skin view at once, and any later data push into a page must check the surface's verification first. Keep the `SkinSurface` alive for as long as its web view is shown: the web view holds its delegates weakly and the host tracks surfaces weakly, so a web view kept without its surface loses the navigation allowlist and cannot be revoked.
+
+Each surface owns a fresh nonpersistent website data store for localStorage and IndexedDB. When replacing a skin, account or server, release its surface and request another. A preview has its own surface. The stores use one process-wide HTTP CONNECT proxy on a bound, non-listening IPv4 loopback port with failover disabled.
+
+The scheme handler serves exact GET paths from an in-memory package. HTML carries the CSP in the response and first meta, disables DNS prefetch and denies the device capabilities listed in `SkinResources`. Content rules block HTTP(S), WS(S), FTP and file URLs. Only the current main-frame HTML entry can navigate (the host's own probe during preflight). The delegates refuse new windows, downloads, file selection, media capture and, on macOS 27+, geolocation. Link previews, Quick Look, context-menu plug-ins, drag-in, AirPlay, fullscreen, writing assistance, fraudulent-site lookups and inspection are disabled. Only Copy remains on the context menu. Inline scripts and eval can run, and the page can fetch its bundled resources.
+
+The factory disables WebRTC with the private preference and checks its getter on the created view. It sets and reads back the writing-tools preference when WebKit exposes its accessors. A document-start script masks page network and device entry points in every frame. Before loading skin content or data, each surface must produce all three results on its own view:
+
+1. In the isolated engine world both the main frame and a real, attached about:blank child report both PeerConnection constructors absent. The opt-in WebKit positive control checks the native constructor in those same contexts with the default preference.
+2. In the page world every masked entry is absent, the local control file loads and the content-rule sentinel is denied. WebKit provides no rule-list readback.
+3. The page reports its loopback fetch rejected and a separate listener observes zero connections through one second after the reply. An incomplete reply, unexpected connection or expired deadline fails preflight.
 
 ### State Management
 `AppState` is `@Observable` and injected via `@Environment`. All views read from it. No Combine, no ObservableObject (except `UpdaterViewModel` which bridges Sparkle's KVO).
