@@ -53,11 +53,13 @@ struct InterfaceStyleTests {
         }
     }
 
-    @Test(arguments: ["showTokensInMenuBar", "claudeRateLimitEnabled", "quotaSelectionInitialized", "selectedQuotaProductIds"])
+    @Test(arguments: ["showTokensInMenuBar", "claudeRateLimitEnabled", "quotaSelectionInitialized", "selectedQuotaProductIds", "settingsLastPage"])
     func existingInstallKeepsClassicEvenIfUnlinkedOrAllQuotasAreOff(key: String) {
         withPreferences { domain, defaults in
             if key == "selectedQuotaProductIds" {
                 defaults.set([String](), forKey: key)
+            } else if key == "settingsLastPage" {
+                defaults.set("directories", forKey: key)
             } else {
                 defaults.set(false, forKey: key)
             }

@@ -13,7 +13,7 @@ enum QuotaRefreshScope: Equatable {
 /// the panel only hides it: the hosting view, and any `@State` in it, is
 /// reused on the next open. `MenuBarController` calls `panelDidOpen()` on every
 /// real open (not when an already visible panel is brought forward), which
-/// puts the panel back on 概览, cost and collapsed.
+/// puts the panel back on 概览 with the details collapsed.
 ///
 /// The usage controls (#105) are `usage`; the properties below read and write
 /// the same values, so there is one selected subscription, one hero and one
@@ -22,6 +22,9 @@ enum QuotaRefreshScope: Equatable {
 @Observable
 @MainActor
 final class ModernPanelState {
+    private static let recentUsageMetricKey = "recentUsageMetric"
+    private let defaults: UserDefaults?
+
     /// Selected subscription, hero, units and 展开详情.
     var usage = UsagePanelState()
     /// Counts real opens, so views that keep a snapshot rebuild it against a
@@ -35,6 +38,14 @@ final class ModernPanelState {
     /// dashboard's ordinary read can also serve the restored overview.
     @ObservationIgnored var onSubscriptionSelection: (() -> Void)?
 
+    init(defaults: UserDefaults? = nil) {
+        self.defaults = defaults
+        if let savedMetric = defaults?.string(forKey: Self.recentUsageMetricKey),
+           let metric = ChartMode(rawValue: savedMetric) {
+            usage.hero = metric
+        }
+    }
+
     /// The subscription opened from its round button; nil is 概览.
     var selectedSubscription: ProviderRateLimit.Provider? {
         get { usage.selectedSubscription }
@@ -45,10 +56,14 @@ final class ModernPanelState {
         }
     }
 
-    /// The big number of 近期消耗.
+    /// The most recently selected metric for the big number of 近期消耗.
     var hero: ChartMode {
         get { usage.hero }
-        set { usage.hero = newValue }
+        set {
+            guard newValue != usage.hero else { return }
+            usage.hero = newValue
+            defaults?.set(newValue.rawValue, forKey: Self.recentUsageMetricKey)
+        }
     }
 
     /// 展开详情 / 收起详情.
@@ -57,10 +72,9 @@ final class ModernPanelState {
         set { usage.detailsExpanded = newValue }
     }
 
-    /// Token / 费用 of each 展开详情 distribution card. Unlike the rest, it
-    /// is not reset on open: it lasts for the app session (#105). Kept apart
-    /// from `usage`, so switching a card's metric does not touch what the
-    /// figures are worked out from (the details snapshot is not rebuilt).
+    /// Token / 费用 of each 展开详情 distribution card, kept for the app
+    /// session (#105). Kept apart from `usage` so switching a card's metric
+    /// does not rebuild the details snapshot.
     private var distributionMetrics: [UsageRanking.Dimension: MetricMode] = [:]
 
     subscript(metricFor dimension: UsageRanking.Dimension) -> MetricMode {

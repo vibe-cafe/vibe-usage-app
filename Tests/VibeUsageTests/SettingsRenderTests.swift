@@ -21,6 +21,41 @@ import Testing
 struct SettingsRenderTests {
     nonisolated static let outputDirectory = ProcessInfo.processInfo.environment["VIBE_USAGE_RENDER_SETTINGS"]
 
+    @Test(arguments: [false, true])
+    func cursorSignInBecomesAvailableWhenEnteringQuotas(opensDirectly: Bool) async throws {
+        _ = NSApplication.shared
+        let fixture = try SettingsRenderFixture(
+            style: .modern, state: .init(name: "cursor-support", page: .general), updatesEnabled: false
+        )
+        defer { fixture.cleanUp() }
+
+        if opensDirectly {
+            fixture.navigation.open(.quotas(focus: .cursor), zCodeKeyConfigured: false)
+        }
+
+        let frame = CGRect(origin: .zero, size: SettingsTheme.windowSize)
+        let host = NSHostingView(rootView: fixture.window)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+
+        let login = fixture.appState.cursorLogin
+        if !opensDirectly {
+            for _ in 0..<4 {
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(!login.isAvailable)
+            fixture.navigation.page = .quotas
+        }
+        for _ in 0..<100 where !login.isAvailable {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(login.isAvailable)
+    }
+
     @Test(.enabled(if: outputDirectory != nil))
     func renderEveryPageInBothStyles() async throws {
         let directory = URL(fileURLWithPath: Self.outputDirectory!, isDirectory: true)
@@ -319,7 +354,6 @@ final class SettingsRenderFixture {
         defaults.set(true, forKey: QuotaSelectionPreferences.initializedKey)
         defaults.set(state.selected.map(\.rawValue), forKey: QuotaSelectionPreferences.selectedIDsKey)
         defaults.set(Self.order.map(\.rawValue), forKey: QuotaSelectionPreferences.orderKey)
-        defaults.set(state.page.rawValue, forKey: SettingsNavigation.lastPageKey)
 
         let keys = MemoryKeys()
         if state.zCodeKey { keys.values[.bigModel] = "fixture-key" }
@@ -357,7 +391,8 @@ final class SettingsRenderFixture {
         )
         appState.initializeQuotaProducts()
         appState.buckets = AppState.sampleUsageBuckets()
-        navigation = SettingsNavigation(defaults: defaults)
+        navigation = SettingsNavigation()
+        navigation.page = state.page
         navigation.expandedProviders = state.expanded
         model = SettingsModel(appState: appState)
         model.apiKeyDisplay = "未配置"
