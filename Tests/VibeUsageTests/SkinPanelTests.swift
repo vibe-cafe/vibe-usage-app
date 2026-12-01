@@ -15,8 +15,18 @@ final class StubSkinSurface: SkinPanelSurface {
     private(set) var shown: SkinPackage?
     private(set) var delivered: [Data] = []
 
+    /// Off: the page stops answering heartbeats, as if stuck in a loop.
+    var answersHeartbeats = true
+    private(set) var heartbeats = 0
+
     func show(_ package: SkinPackage) throws { shown = package }
     func deliver(_ payload: Data) { delivered.append(payload) }
+
+    func heartbeat(_ answered: @escaping @MainActor () -> Void) {
+        heartbeats += 1
+        guard answersHeartbeats else { return }
+        Task { @MainActor in answered() }
+    }
 
     /// The `data` of the last snapshot handed over.
     func lastData() throws -> [String: Any] {
@@ -165,7 +175,7 @@ final class SkinPanelFixture {
     static let wide = "vibe-usage.fixture-640"
 
     init(style: InterfaceStyle = .modern, savedSkin: String? = nil, loadTimeout: Duration = .seconds(3),
-         providers: [ProviderRateLimit.Provider] = []) {
+         heartbeat: Duration = .seconds(1), providers: [ProviderRateLimit.Provider] = []) {
         let preference = InterfaceStylePreference(domain: domain, rollout: .externalTest)
         preference.select(style)
         let defaults = UserDefaults(suiteName: domain)!
@@ -208,7 +218,7 @@ final class SkinPanelFixture {
             appState: state,
             library: SkinLibrary(root: root, builtIns: BuiltInSkins.folders(includingFixtures: true), interface: .current),
             host: host, updateVersion: { inputs.update }, appearance: { inputs.appearance },
-            loadTimeout: loadTimeout, pushClock: clock, notificationCenter: notifications
+            loadTimeout: loadTimeout, heartbeat: heartbeat, pushClock: clock, notificationCenter: notifications
         )
     }
 
@@ -458,7 +468,8 @@ struct SkinPanelTests {
         let first = try await f.showReady(SkinPanelFixture.narrow)
         first.onPageEvent?(.terminated)
         #expect(f.panel.phase == .base && f.panel.surface == nil)
-        #expect(f.panel.problems.isEmpty)
+        #expect(f.panel.problems == [SkinPanelFixture.narrow: "页面崩溃"])
+        #expect(f.panel.showsFailureNotice && f.state.selectedSkinID == SkinPanelFixture.narrow)
 
         f.panel.panelDidClose()
         f.panel.panelWillOpen()
@@ -483,6 +494,186 @@ struct SkinPanelTests {
         lateEvents(.ready)
         #expect(f.panel.phase == .loading)
         #expect(old.delivered.count == 1)
+    }
+
+    // MARK: Health (#195)
+
+    @Test func aPageThatStopsAnsweringFallsBackInPlaceWithTheNotice() async throws {
+        let f = SkinPanelFixture(heartbeat: .milliseconds(40))
+        defer { f.clean() }
+        let surface = try await f.showReady(SkinPanelFixture.narrow)
+        try await waitForDashboard { surface.heartbeats >= 3 }
+        #expect(f.panel.phase == .ready && !f.panel.showsFailureNotice)
+
+        surface.answersHeartbeats = false
+        let hung = ContinuousClock.now
+        try await waitForDashboard { f.panel.phase == .base }
+        #expect(ContinuousClock.now - hung < .seconds(1))
+        #expect(f.panel.surface == nil && f.panel.size == nil)
+        #expect(f.panel.problems[SkinPanelFixture.narrow] == "页面无响应")
+        #expect(f.panel.showsFailureNotice)
+        // The choice is kept, also for the next launch.
+        #expect(f.state.selectedSkinID == SkinPanelFixture.narrow)
+        #expect(f.defaults.string(forKey: AppState.selectedSkinKey) == SkinPanelFixture.narrow)
+        // No more beats for the gone page.
+        let sent = surface.heartbeats
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(surface.heartbeats == sent)
+    }
+
+    @Test func closingThePanelStopsTheHeartbeat() async throws {
+        let f = SkinPanelFixture(heartbeat: .milliseconds(30))
+        defer { f.clean() }
+        let surface = try await f.showReady(SkinPanelFixture.narrow)
+        try await waitForDashboard { surface.heartbeats >= 2 }
+        f.panel.panelDidClose()
+        surface.answersHeartbeats = false
+        let sent = surface.heartbeats
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(surface.heartbeats == sent && f.panel.phase == .ready)
+
+        f.panel.systemWillSleep()
+        f.panel.panelWillOpen()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(surface.heartbeats == sent && f.panel.phase == .ready)
+    }
+
+    @Test func threeFailuresInARowStopAutomaticAttemptsUntilRetried() async throws {
+        let f = SkinPanelFixture(loadTimeout: .milliseconds(60))
+        defer { f.clean() }
+        await f.panel.refreshList()
+        f.panel.select(SkinPanelFixture.narrow)
+        for attempt in 1...3 {
+            f.panel.panelWillOpen()
+            try await waitForDashboard { f.host.surfaces.count == attempt && f.panel.phase == .base }
+            #expect(f.panel.showsFailureNotice)
+            f.panel.panelDidClose()
+        }
+        // The fourth open does not try: the base panel with the notice at once.
+        f.panel.panelWillOpen()
+        #expect(f.panel.phase == .base && f.panel.showsFailureNotice)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(f.host.surfaces.count == 3)
+        #expect(f.panel.problems[SkinPanelFixture.narrow] == "加载超时")
+
+        // 「重试」 tries now; this page loads.
+        f.panel.retry()
+        #expect(f.panel.phase == .loading && !f.panel.showsFailureNotice)
+        try await waitForDashboard { f.host.surfaces.count == 4 && f.host.surfaces[3].shown != nil }
+        f.host.surfaces[3].onPageEvent?(.ready)
+        #expect(f.panel.phase == .ready && f.panel.problems.isEmpty)
+    }
+
+    @Test func choosingTheSkinAgainOrAChangeToItsFilesLetsItBeTriedAgain() async throws {
+        let f = SkinPanelFixture(loadTimeout: .milliseconds(40))
+        defer { f.clean() }
+        await f.panel.refreshList()
+        func failThrice() async throws {
+            for _ in 1...3 {
+                let count = f.host.surfaces.count
+                f.panel.panelWillOpen()
+                try await waitForDashboard { f.host.surfaces.count == count + 1 && f.panel.phase == .base }
+                f.panel.panelDidClose()
+            }
+            f.panel.panelWillOpen()
+            #expect(f.panel.phase == .base)
+            f.panel.panelDidClose()
+        }
+        f.panel.select(SkinPanelFixture.narrow)
+        try await failThrice()
+        // Chosen again: its count starts over, three more to stop it.
+        f.panel.select(nil)
+        f.panel.select(SkinPanelFixture.narrow)
+        try await failThrice()
+        f.panel.skinFilesDidChange(SkinPanelFixture.narrow)
+        // Failures right after the change (a half-saved skin) do not count:
+        // three of them within 2 s, and the next open still tries.
+        for _ in 1...3 {
+            let count = f.host.surfaces.count
+            f.panel.panelWillOpen()
+            #expect(f.panel.phase == .loading)
+            try await waitForDashboard { f.host.surfaces.count == count + 1 && f.panel.phase == .base }
+            f.panel.panelDidClose()
+        }
+        f.panel.panelWillOpen()
+        #expect(f.panel.phase == .loading)
+    }
+
+    /// The 皮肤 page still checks a skin that fell back: clicking it again
+    /// is choosing it again, its reason and count cleared.
+    @Test func clickingTheCheckedSkinAgainClearsItsCountAndTriesAgain() async throws {
+        let f = SkinPanelFixture(loadTimeout: .milliseconds(40))
+        defer { f.clean() }
+        await f.panel.refreshList()
+        f.panel.select(SkinPanelFixture.narrow)
+        for attempt in 1...3 {
+            f.panel.panelWillOpen()
+            try await waitForDashboard { f.host.surfaces.count == attempt && f.panel.phase == .base }
+            if attempt < 3 { f.panel.panelDidClose() }
+        }
+        // Stopped, the panel still open on the base panel with the notice.
+        #expect(f.panel.showsFailureNotice && f.panel.problems[SkinPanelFixture.narrow] == "加载超时")
+        f.panel.select(SkinPanelFixture.narrow)
+        #expect(f.panel.problems[SkinPanelFixture.narrow] == nil && !f.panel.showsFailureNotice)
+        #expect(f.panel.phase == .loading)
+        try await waitForDashboard { f.host.surfaces.count == 4 && f.panel.phase == .base }
+        f.panel.panelDidClose()
+
+        // While closed it only clears the count: the next open tries again.
+        for _ in 1...2 {
+            let count = f.host.surfaces.count
+            f.panel.panelWillOpen()
+            try await waitForDashboard { f.host.surfaces.count == count + 1 && f.panel.phase == .base }
+            f.panel.panelDidClose()
+        }
+        f.panel.select(SkinPanelFixture.narrow)
+        #expect(f.panel.phase == .base && f.host.surfaces.count == 6)
+        f.panel.panelWillOpen()
+        #expect(f.panel.phase == .loading)
+
+        // A skin already on screen stays as it is.
+        let shown = try await f.showReady(SkinPanelFixture.wide)
+        f.panel.select(SkinPanelFixture.wide)
+        #expect(f.panel.surface === shown && f.panel.phase == .ready)
+    }
+
+    @Test func aFailedHostCheckIsUndoneNeitherByRetryNorByChoosingAgain() async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        try await f.showReady(SkinPanelFixture.narrow)
+        f.host.failure = .engineMain
+        try await waitForDashboard { f.panel.unsupported }
+        f.panel.retry()
+        f.panel.select(SkinPanelFixture.narrow)
+        f.panel.select(SkinPanelFixture.wide)
+        f.panel.panelDidClose()
+        f.panel.panelWillOpen()
+        #expect(f.panel.phase == .base && f.state.selectedSkinID == nil && f.host.surfaces.count == 1)
+        #expect(!f.panel.showsFailureNotice)
+    }
+
+    /// The status item's 「恢复默认面板」 is choosing the default panel:
+    /// saved, so a relaunch keeps it.
+    @Test func theStatusMenuRestoresTheDefaultPanelForGood() async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        let surface = try await f.showReady(SkinPanelFixture.narrow)
+        surface.answersHeartbeats = false
+        var opened = 0, quit = 0
+        _ = NSApplication.shared
+        // Items hold their target weakly: the owner keeps it (the status item's controller in the app).
+        let owner = SkinStatusMenu(restoreDefault: { f.panel.select(nil) },
+                                   openSettings: { opened += 1 }, quit: { quit += 1 })
+        let menu = owner.make()
+        #expect(menu.items.filter { !$0.isSeparatorItem }.map(\.title) == ["恢复默认面板", "设置…", "退出"])
+        menu.performActionForItem(at: 0)
+        #expect(f.state.selectedSkinID == nil && f.panel.phase == .base && f.panel.surface == nil)
+        #expect(f.defaults.string(forKey: AppState.selectedSkinKey) == nil)
+        #expect(!f.panel.showsFailureNotice)
+        menu.performActionForItem(at: 1)
+        menu.performActionForItem(at: 3)
+        #expect(opened == 1 && quit == 1)
+        withExtendedLifetime(owner) {}
     }
 
     // MARK: Push

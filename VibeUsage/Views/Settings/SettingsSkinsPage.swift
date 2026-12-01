@@ -4,7 +4,8 @@ import SwiftUI
 /// named after the current base style, then every listed skin with its
 /// author and version. A click takes effect at once and is remembered. A
 /// skin that fell back says why under its name; after a failed host check
-/// the header says so and no skin can be chosen this run.
+/// the header says so and no skin can be chosen this run. One secondary
+/// line under the list names the way back that always works (#195).
 struct SettingsSkinsPage: View {
     @Environment(AppState.self) private var appState
     @Environment(\.skinPanel) private var skinPanel
@@ -39,6 +40,11 @@ struct SettingsSkinsPage: View {
                     .opacity(unsupported ? 0.45 : 1)
                 }
             }
+            Text("右键菜单栏图标可恢复默认面板")
+                .font(theme.caption)
+                .foregroundStyle(theme.secondaryText)
+                .padding(.horizontal, theme.cardPadding.leading + theme.rowLeading)
+                .padding(.top, 8)
         }
     }
 }

@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import Observation
 import SwiftUI
+import WebKit
 
 /// The web-skin switch (#186, #192), like `AppConfig.interfaceStyleReleased`
 /// before #113. Closed, the app has no 皮肤 page, never creates the skin host
@@ -55,6 +56,9 @@ protocol SkinPanelSurface: AnyObject {
     func show(_ package: SkinPackage) throws
     /// Hands the page one full snapshot (`SkinInterface.json`).
     func deliver(_ payload: Data)
+    /// Runs a trivial script in the page's process and calls `answered` when
+    /// it returns. A page whose script never yields never answers.
+    func heartbeat(_ answered: @escaping @MainActor () -> Void)
 }
 
 /// The host's part in the panel's lifecycle: `SkinHost` in the app.
@@ -83,6 +87,17 @@ extension SkinSurface: SkinPanelSurface {
         webView.callAsyncJavaScript(SkinBridge.deliver, arguments: ["payload": String(decoding: payload, as: UTF8.self)],
                                     in: nil, in: .page, completionHandler: nil)
     }
+
+    /// The heartbeat runs in a world of its own, so the page cannot answer
+    /// for it; it shares the page's one script thread, so a page stuck in a
+    /// loop cannot answer either.
+    static let heartbeatWorld = WKContentWorld.world(name: "SkinPanel.Heartbeat")
+
+    func heartbeat(_ answered: @escaping @MainActor () -> Void) {
+        webView.callAsyncJavaScript("return true;", arguments: [:], in: nil, in: Self.heartbeatWorld) { result in
+            if case .success = result { answered() }
+        }
+    }
 }
 
 /// The menu-bar panel's skin branch (#192): which skin owns the panel, the
@@ -95,15 +110,16 @@ extension SkinSurface: SkinPanelSurface {
 ///   destroys the view. Everything an old view reports afterwards is ignored
 ///   (`generation`), and the panel's size is read from here when applied.
 /// - Until its entry page has loaded, the view stays hidden over the native
-///   background. Not loaded 3 s after its content was handed over, or its
-///   content process exiting while the panel shows, returns this open to the
-///   base panel; the next open tries again. A failed host check
-///   (`SkinHost.failure`) releases the view at once and turns skins off for
-///   this run; the saved choice stays for the next launch.
+///   background. Its health (`SkinHealth`: load timeout, heartbeat, content
+///   process, sleep) decides when this open returns to the base panel, with
+///   a notice and 「重试」 on top and the reason on the 皮肤 page; the next
+///   open tries again, unless the skin failed three times in a row. A failed
+///   host check (`SkinHost.failure`) releases the view at once and turns
+///   skins off for this run; the saved choice stays for the next launch.
 /// - Every real open pushes the current snapshot once the page is ready;
 ///   while the panel shows, changes are pushed at most every 250 ms, the
-///   latest only. Closing drops a pending push and stops every timer. A
-///   push reads nothing.
+///   latest only. Closing drops a pending push and stops both push timers.
+///   A push reads nothing.
 /// - Each block of the snapshot (`Block`) is kept until something it shows
 ///   changes, and only stale blocks are worked out again: the app state a
 ///   block read (observed), the appearance (`meta`), Sparkle's offer
@@ -132,6 +148,10 @@ final class SkinPanel {
     private(set) var unsupported = false
     /// Why a skin last fell back, by id (the 皮肤 page shows it under the skin).
     private(set) var problems: [String: String] = [:]
+    /// This open shows the base panel because the selected skin failed (or
+    /// is no longer tried this run): the base panel's first line says so,
+    /// with 「重试」.
+    private(set) var showsFailureNotice = false
 
     /// The panel's size while a skin owns it; nil for the base panel.
     var size: CGSize? {
@@ -145,7 +165,6 @@ final class SkinPanel {
     @ObservationIgnored private let host: any SkinViewHost
     @ObservationIgnored private let updateVersion: @MainActor () -> String?
     @ObservationIgnored private let appearance: @MainActor () -> SkinData.Appearance
-    @ObservationIgnored private let loadTimeout: Duration
     @ObservationIgnored private let pushInterval: Duration
     @ObservationIgnored private let tickInterval: Duration
     /// Paces the pushes: the 250 ms spacing and the 30-second tick.
@@ -156,8 +175,10 @@ final class SkinPanel {
     @ObservationIgnored private var isVisible = false
     /// This open already fell back to the base panel.
     @ObservationIgnored private var fellBack = false
+    @ObservationIgnored private var health: SkinHealth
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var loadTimer: Task<Void, Never>?
+    @ObservationIgnored private var beatTask: Task<Void, Never>?
     @ObservationIgnored private var preflight: Task<Void, Never>?
     /// Runs for `pushInterval` after a push; a change meanwhile waits for its end.
     @ObservationIgnored private var cooldown: Task<Void, Never>?
@@ -174,15 +195,15 @@ final class SkinPanel {
     init(appState: AppState, library: SkinLibrary, host: any SkinViewHost,
          updateVersion: @escaping @MainActor () -> String? = { nil },
          appearance: @escaping @MainActor () -> SkinData.Appearance = SkinPanel.systemAppearance,
-         loadTimeout: Duration = .seconds(3), pushInterval: Duration = .milliseconds(250),
-         tickInterval: Duration = .seconds(30), pushClock: any Clock<Duration> = ContinuousClock(),
-         notificationCenter: NotificationCenter = .default) {
+         loadTimeout: Duration = .seconds(3), heartbeat: Duration = .seconds(1),
+         pushInterval: Duration = .milliseconds(250), tickInterval: Duration = .seconds(30),
+         pushClock: any Clock<Duration> = ContinuousClock(), notificationCenter: NotificationCenter = .default) {
         self.appState = appState
         self.library = library
         self.host = host
         self.updateVersion = updateVersion
         self.appearance = appearance
-        self.loadTimeout = loadTimeout
+        health = SkinHealth(rules: .init(loadTimeout: loadTimeout, beatInterval: heartbeat))
         self.pushInterval = pushInterval
         self.tickInterval = tickInterval
         self.pushClock = pushClock
@@ -211,6 +232,13 @@ final class SkinPanel {
         panel.kept.append(NSApplication.shared.observe(\.effectiveAppearance) { [weak panel] _, _ in
             Task { @MainActor in panel?.dataDidChange([.meta]) }
         })
+        let workspace = NSWorkspace.shared.notificationCenter
+        panel.kept.append(workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) {
+            [weak panel] _ in Task { @MainActor in panel?.systemWillSleep() }
+        })
+        panel.kept.append(workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) {
+            [weak panel] _ in Task { @MainActor in panel?.systemDidWake() }
+        })
         return panel
     }
 
@@ -234,12 +262,23 @@ final class SkinPanel {
     // MARK: - Choice
 
     /// The 皮肤 page. `nil` is the default panel. Takes effect at once; while
-    /// the panel is closed the choice is only saved.
+    /// the panel is closed the choice is only saved. Choosing the selected
+    /// skin again (still checked after it fell back) clears its reason and
+    /// count and, while the panel shows, tries it again.
     func select(_ id: String?) {
-        guard id != appState.selectedSkinID, id == nil || !unsupported else { return }
+        guard id == nil || !unsupported else { return }
+        if let id, id == appState.selectedSkinID {
+            problems[id] = nil
+            return retry()
+        }
+        guard id != appState.selectedSkinID else { return }
         discardSurface()
         fellBack = false
-        if let id { problems[id] = nil }
+        showsFailureNotice = false
+        if let id {
+            problems[id] = nil
+            record(.chosen(skin: id))
+        }
         appState.selectSkin(id)
         if id == nil {
             host.releaseIdleSurface()
@@ -249,21 +288,46 @@ final class SkinPanel {
         }
     }
 
+    /// 「重试」 on the base panel's notice: the selected skin again, at once,
+    /// as if chosen again (its count starts over); a skin already on screen
+    /// stays. Nothing after a failed host check, which turns skins off until
+    /// the app restarts.
+    func retry() {
+        guard let id = appState.selectedSkinID, !unsupported else { return }
+        record(.chosen(skin: id))
+        guard surface == nil, loadTask == nil else { return }
+        fellBack = false
+        showsFailureNotice = false
+        if isVisible { showSelectedSkin() }
+    }
+
+    /// The skin's files changed on disk (the library's file watch reports
+    /// it): its count starts over, and a failure within 2 s, a half-saved
+    /// skin, does not count.
+    func skinFilesDidChange(_ id: String) {
+        record(.filesChanged(skin: id))
+    }
+
     // MARK: - Panel
 
     /// A real open of the menu-bar panel, before it is placed.
     func panelWillOpen() {
         isVisible = true
         fellBack = false
+        showsFailureNotice = false
+        record(.shown)
         if surface == nil {
             showSelectedSkin()
         } else if phase == .ready {
             pushAfresh()
+            startBeats()
         }
     }
 
     func panelDidClose() {
         isVisible = false
+        record(.hidden)
+        stopBeats()
         stopPushing()
     }
 
@@ -276,10 +340,28 @@ final class SkinPanel {
         schedulePush()
     }
 
+    func systemWillSleep() {
+        record(.willSleep)
+        stopBeats()
+    }
+
+    /// The heartbeat waits a few seconds after a wake; so does a page still loading.
+    func systemDidWake() {
+        record(.didWake)
+        if phase == .loading { armLoadTimer(generation: generation) }
+        startBeats()
+    }
+
     // MARK: - View lifecycle
 
     private func showSelectedSkin() {
         guard let id = appState.selectedSkinID, !unsupported, !fellBack, surface == nil, loadTask == nil else { return }
+        // Failed three times in a row: not tried again on its own this run.
+        guard !health.isStopped(id) else {
+            fellBack = true
+            showsFailureNotice = true
+            return
+        }
         let generation = generation
         phase = .loading
         loadTask = Task { [library, host] in
@@ -297,12 +379,13 @@ final class SkinPanel {
                 loadTask = nil
                 attach(surface, generation: generation)
                 try surface.show(package)
-                startLoadTimer(generation: generation)
+                record(.delivered(skin: id, generation: generation))
+                armLoadTimer(generation: generation)
             } catch {
                 guard generation == self.generation else { return }
                 loadTask = nil
                 if host.failure != nil { return hostFailed() }
-                fallBack(problem: (error as? SkinImportError)?.errorDescription ?? "包有问题")
+                record(.packageFailed(skin: id, reason: (error as? SkinImportError)?.errorDescription ?? "包有问题"))
             }
         }
     }
@@ -316,33 +399,77 @@ final class SkinPanel {
         guard generation == self.generation, surface != nil else { return }
         switch event {
         case .ready:
+            record(.ready(generation: generation))
             loadTimer?.cancel()
             loadTimer = nil
             // Loaded this time: an earlier timeout is no longer the skin's state.
             if let id = appState.selectedSkinID { problems[id] = nil }
             phase = .ready
             if isVisible { pushAfresh() }
+            startBeats()
         case .failed:
-            if phase == .loading { fallBack() }
+            record(.loadFailed(generation: generation))
         case .terminated:
             // Hidden, a reclaimed process is no failure: the next open rebuilds.
-            if isVisible { fallBack() } else { discardSurface() }
+            record(.terminated(generation: generation))
         }
     }
 
-    private func startLoadTimer(generation: Int) {
-        loadTimer = Task { [loadTimeout] in
-            try? await Task.sleep(for: loadTimeout)
-            guard !Task.isCancelled, generation == self.generation, phase == .loading else { return }
-            fallBack(problem: "加载超时")
+    /// Hands an event to the health machine and does what it says.
+    private func record(_ event: SkinHealth.Event) {
+        switch health.handle(event, at: .now) {
+        case .none: break
+        case .sendBeat(let beat): sendBeat(beat)
+        case .fallBack(let failure): fallBack(failure)
+        case .dropView: discardSurface()
         }
     }
 
-    /// This open shows the base panel; the next one tries the skin again.
-    private func fallBack(problem: String? = nil) {
-        if let problem, let id = appState.selectedSkinID { problems[id] = problem }
+    /// Fires at the loading page's deadline (moved by a wake, which arms it again).
+    private func armLoadTimer(generation: Int) {
+        loadTimer?.cancel()
+        loadTimer = nil
+        guard let deadline = health.loadDeadline else { return }
+        loadTimer = Task {
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            guard !Task.isCancelled, generation == self.generation else { return }
+            loadTimer = nil
+            record(.loadDeadline(generation: generation))
+        }
+    }
+
+    /// While the page is ready and the panel shows: one beat now, then one
+    /// every interval. The health machine decides what each tick does.
+    private func startBeats() {
+        stopBeats()
+        guard health.beats else { return }
+        let generation = generation
+        beatTask = Task { [weak self, interval = health.rules.beatInterval] in
+            while true {
+                guard !Task.isCancelled, let self, generation == self.generation else { return }
+                self.record(.beatDue)
+                try? await Task.sleep(for: interval)
+            }
+        }
+    }
+
+    private func stopBeats() {
+        beatTask?.cancel()
+        beatTask = nil
+    }
+
+    private func sendBeat(_ beat: Int) {
+        let generation = generation
+        surface?.heartbeat { [weak self] in self?.record(.answered(generation: generation, beat: beat)) }
+    }
+
+    /// This open shows the base panel with the notice; the 皮肤 page says
+    /// why; the next open tries the skin again unless it is stopped.
+    private func fallBack(_ failure: SkinHealth.Failure) {
+        if let id = appState.selectedSkinID { problems[id] = failure.text }
         discardSurface()
         fellBack = true
+        showsFailureNotice = true
     }
 
     private func discardSurface() {
@@ -351,6 +478,8 @@ final class SkinPanel {
         loadTask = nil
         loadTimer?.cancel()
         loadTimer = nil
+        stopBeats()
+        _ = health.handle(.discarded, at: .now)
         stopPushing()
         surface?.onPageEvent = nil
         // Off screen at once: a hidden panel may not redraw, and its page

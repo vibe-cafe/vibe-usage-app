@@ -132,6 +132,25 @@ enum QuotaStatusText {
         }
     }
 
+    /// The skin panel's native bottom line (#195): the enabled subscriptions
+    /// whose read is paused for a network reason (`isNetworkPause`: egress
+    /// region, egress unconfirmed, no proxy, a proxy that cannot be followed;
+    /// an organization's policy stays on the card and in Settings), whether
+    /// they keep older numbers or a read is running. One reason shared by
+    /// all is written out, the region with it; different ones are counted.
+    /// Nil when nothing is paused.
+    nonisolated static func networkPauseLine(
+        _ snapshots: [ProviderRateLimit], enabled: [ProviderRateLimit.Provider]
+    ) -> String? {
+        let reasons = enabled.compactMap { provider -> String? in
+            guard let failure = snapshots.first(where: { $0.provider == provider })?.liveFailure,
+                  failure.isNetworkPause else { return nil }
+            return liveFailureText(failure, provider: provider)
+        }
+        guard let first = reasons.first else { return nil }
+        return Set(reasons).count == 1 ? first : "已暂停读取 \(reasons.count) 个订阅"
+    }
+
     /// Where an unsupported egress is, in the card's words.
     nonisolated static func egressPlace(_ region: String) -> String {
         switch region {
