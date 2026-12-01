@@ -159,6 +159,12 @@ struct SettingsRenderState: Sendable {
             appState.isConfigured = true
         },
         .init(name: "general-style-row", page: .general, styleRow: true),
+        .init(name: "general-quota-used", page: .general, styleRow: true) { _, state in
+            state.interfaceStyle.quotaDisplayMode = .used
+        },
+        .init(name: "general-quota-remaining", page: .general, styleRow: true) { _, state in
+            state.interfaceStyle.quotaDisplayMode = .remaining
+        },
         // 订阅配额 (138b, 138f, 140)
         .init(name: "quotas", page: .quotas, height: 560),
         .init(name: "quotas-zcode", page: .quotas, height: 600, expanded: [.zCode]),

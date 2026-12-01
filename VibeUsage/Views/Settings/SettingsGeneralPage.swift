@@ -2,7 +2,8 @@ import SwiftUI
 
 /// 通用: what the app shows in the menu bar, how it starts, and — while the
 /// choice is offered (`InterfaceStylePreference.canSelect`) — which interface
-/// style the panel and this window use.
+/// style the panel and this window use. The 订阅额度显示 row sets the quota
+/// display mode for both panel styles.
 struct SettingsGeneralPage: View {
     @Environment(AppState.self) private var appState
     @Environment(SettingsModel.self) private var model
@@ -56,8 +57,8 @@ struct SettingsGeneralPage: View {
                 }
             }
             .padding(.top, theme.cardGap)
-            if appState.interfaceStyle.canSelect {
-                SettingsCard {
+            SettingsCard {
+                if appState.interfaceStyle.canSelect {
                     SettingsRow {
                         SettingsRowLabel(title: "界面样式")
                         Spacer(minLength: 8)
@@ -71,9 +72,22 @@ struct SettingsGeneralPage: View {
                         )
                         .accessibilityLabel("界面样式")
                     }
+                    SettingsSeparator()
                 }
-                .padding(.top, theme.cardGap)
+                SettingsRow {
+                    SettingsRowLabel(title: "订阅额度显示")
+                    Spacer(minLength: 8)
+                    SettingsSegmented(
+                        options: QuotaDisplayMode.allCases.map { ($0, $0.title) },
+                        selection: Binding(
+                            get: { appState.interfaceStyle.quotaDisplayMode },
+                            set: { appState.interfaceStyle.quotaDisplayMode = $0 }
+                        )
+                    )
+                    .accessibilityLabel("订阅额度显示")
+                }
             }
+            .padding(.top, theme.cardGap)
         }
     }
 }

@@ -19,7 +19,8 @@ extension AppState {
             modelMeters: Dictionary(rateLimits.map { ($0.provider, $0.modelScopedMeters) }) { first, _ in first },
             refreshing: Set(enabled.filter(isRateLimitRefreshing)),
             detected: Set(quotaProducts.filter(\.isDetected).map(\.provider)),
-            zCodeRegion: zCodeQuotaRegion
+            zCodeRegion: zCodeQuotaRegion,
+            mode: interfaceStyle.quotaDisplayMode
         )
     }
 }
@@ -38,10 +39,11 @@ extension EnvironmentValues {
 
 /// How the card writes numbers and times. Formatting only.
 enum ModernQuotaFormat {
-    /// Remaining percent without the sign: 「12」, and 「<1」 for a sliver that
-    /// is not used up (rounding it to 「0」 would read as 已用完).
-    static func percent(_ value: Double) -> String {
+    /// Quota percent without the percent sign. 「<1」 remaining and 「>99」 used
+    /// distinguish a nearly exhausted allowance from one that is used up.
+    static func percent(_ value: Double, mode: QuotaDisplayMode) -> String {
         if value > 0 && value < 1 { return "<1" }
+        if mode == .used && value >= 99.5 && value < 100 { return ">99" }
         return "\(Int(value.rounded()))"
     }
 
@@ -95,11 +97,11 @@ enum ModernQuotaFormat {
     static func tooltip(for meter: QuotaPanelMeter, provider: ProviderRateLimit.Provider) -> ModernQuotaTooltip? {
         guard meter.remaining != nil else { return nil }
         var lines: [ModernQuotaTooltip.Line] = []
-        if let used = meter.usedPercent { lines.append(.init(label: "已使用", value: "\(percent(used))%")) }
+        if let used = meter.usedPercent { lines.append(.init(label: "已使用", value: "\(percent(used, mode: .used))%")) }
         if let elapsed = meter.elapsed { lines.append(.init(label: "已过去", value: duration(elapsed))) }
         if let left = meter.timeUntilReset { lines.append(.init(label: "离重置", value: duration(left))) }
         for part in meter.breakdown {
-            lines.append(.init(label: part.label, value: "\(percent(part.utilization))%"))
+            lines.append(.init(label: part.label, value: "\(percent(part.utilization, mode: .used))%"))
         }
         guard !lines.isEmpty else { return nil }
         let title = meter.windowDuration.map { "\(window($0))窗口" } ?? meter.label
@@ -122,16 +124,16 @@ enum ModernQuotaFormat {
     /// alert already shown (Cursor's team pool alone).
     static func overviewChips(_ row: QuotaSubscriptionDisplay) -> [OverviewChip] {
         var chips: [OverviewChip] = []
-        if let alert = row.additionalAlert, let remaining = alert.remaining {
-            chips.append(.init(id: alert.id, label: alert.label, remaining: remaining, tone: alert.tone, isColumn: false))
+        if let alert = row.additionalAlert, let percent = alert.percent(in: row.mode) {
+            chips.append(.init(id: alert.id, label: alert.label, percent: percent, tone: alert.tone, isColumn: false))
         }
         for window in [row.inner, row.outer].compactMap({ $0 }) {
-            guard let remaining = window.remaining else { continue }
-            chips.append(.init(id: window.id, label: window.label, remaining: remaining, tone: .neutral, isColumn: true))
+            guard let percent = window.percent(in: row.mode) else { continue }
+            chips.append(.init(id: window.id, label: window.label, percent: percent, tone: .neutral, isColumn: true))
         }
-        if row.outer == nil, row.inner == nil, let tightest = row.tightest, let remaining = tightest.remaining,
+        if row.outer == nil, row.inner == nil, let tightest = row.tightest, let percent = tightest.percent(in: row.mode),
            tightest.id != row.additionalAlert?.id {
-            chips.append(.init(id: tightest.id, label: tightest.label, remaining: remaining, tone: .neutral, isColumn: false))
+            chips.append(.init(id: tightest.id, label: tightest.label, percent: percent, tone: .neutral, isColumn: false))
         }
         return chips
     }
@@ -139,7 +141,7 @@ enum ModernQuotaFormat {
     struct OverviewChip: Equatable {
         let id: String
         let label: String
-        let remaining: Double
+        let percent: Double
         let tone: QuotaPaceTone
         /// A ring window keeps the 50 pt column; the others take their width.
         let isColumn: Bool
@@ -430,10 +432,10 @@ struct ModernOverviewRow: View {
         return HStack(alignment: .firstTextBaseline, spacing: 8) {
             ForEach(chips, id: \.id) { chip in
                 if chip.isColumn {
-                    ModernMeterChip(label: chip.label, value: chip.remaining, tone: chip.tone)
+                    ModernMeterChip(label: chip.label, value: chip.percent, mode: row.mode, tone: chip.tone)
                         .frame(width: 50, alignment: .trailing)
                 } else {
-                    ModernMeterChip(label: chip.label, value: chip.remaining, tone: chip.tone)
+                    ModernMeterChip(label: chip.label, value: chip.percent, mode: row.mode, tone: chip.tone)
                         .fixedSize()
                 }
             }
@@ -457,7 +459,8 @@ struct ModernOverviewRow: View {
                 .frame(height: 14)
                 .padding(.top, 2)
         } else {
-            ModernOverviewBar(outer: ModernGaugeValue(row.outer), inner: ModernGaugeValue(row.inner))
+            ModernOverviewBar(outer: ModernGaugeValue(row.outer, mode: row.mode),
+                              inner: ModernGaugeValue(row.inner, mode: row.mode))
         }
     }
 
@@ -498,6 +501,7 @@ extension ProviderRateLimit.Provider {
 struct ModernMeterChip: View {
     let label: String
     let value: Double
+    let mode: QuotaDisplayMode
     var tone: QuotaPaceTone = .neutral
 
     var body: some View {
@@ -506,7 +510,7 @@ struct ModernMeterChip: View {
                 .font(ModernTheme.mono(11))
                 .foregroundStyle(ModernTheme.secondaryText)
                 .padding(.trailing, 4)
-            Text(ModernQuotaFormat.percent(value))
+            Text(ModernQuotaFormat.percent(value, mode: mode))
                 .font(ModernTheme.mono(13, .medium))
                 .tracking(-0.26)
                 .foregroundStyle(ModernTheme.toned(tone))
@@ -595,8 +599,8 @@ struct ModernQuotaDetail: View {
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
             ModernQuotaRing(
-                outer: ModernGaugeValue(subscription.outer),
-                inner: ModernGaugeValue(subscription.inner),
+                outer: ModernGaugeValue(subscription.outer, mode: subscription.mode),
+                inner: ModernGaugeValue(subscription.inner, mode: subscription.mode),
                 isEmpty: subscription.outer == nil && subscription.inner == nil
             ) {
                 ringCenter
@@ -622,10 +626,10 @@ struct ModernQuotaDetail: View {
     private var ringCenter: some View {
         if subscription.showsSkeleton {
             ModernRingSpinner()
-        } else if let center = subscription.ringCenter, let remaining = center.remaining {
+        } else if let center = subscription.ringCenter, let percent = center.percent(in: subscription.mode) {
             VStack(spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
-                    Text(ModernQuotaFormat.percent(remaining))
+                    Text(ModernQuotaFormat.percent(percent, mode: subscription.mode))
                         .font(ModernTheme.mono(44, .light))
                         .tracking(-2.64)
                         .foregroundStyle(ModernTheme.toned(center.tone))
@@ -637,7 +641,7 @@ struct ModernQuotaDetail: View {
                 .frame(height: 44)
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text(center.label).font(ModernTheme.mono(11))
-                    Text("剩余").font(ModernTheme.text(11)).tracking(1.1)
+                    Text(subscription.mode.title).font(ModernTheme.text(11)).tracking(1.1)
                 }
                 .foregroundStyle(ModernTheme.secondaryText)
                 .frame(height: 14)
@@ -704,6 +708,7 @@ struct ModernQuotaDetail: View {
         ForEach(shown, id: \.id) { meter in
             ModernAllowanceRow(
                 meter: meter,
+                mode: subscription.mode,
                 provider: subscription.provider,
                 labelWidth: labelWidth,
                 hoveredRow: hoveredRow
@@ -815,10 +820,11 @@ struct ModernQuotaDetail: View {
     }
 }
 
-/// One allowance in the detail: label, remaining, the forecast, the reset.
+/// One allowance in the detail: label, selected percentage, forecast and reset.
 /// Hovering lights the row and publishes its tooltip to the panel root.
 struct ModernAllowanceRow: View {
     let meter: QuotaPanelMeter
+    let mode: QuotaDisplayMode
     let provider: ProviderRateLimit.Provider
     let labelWidth: CGFloat
     @Binding var hoveredRow: String?
@@ -832,9 +838,9 @@ struct ModernAllowanceRow: View {
                 .foregroundStyle(ModernTheme.secondaryText)
                 .lineLimit(1)
                 .frame(width: labelWidth, alignment: .leading)
-            if let remaining = meter.remaining {
+            if let percent = meter.percent(in: mode) {
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
-                    Text(ModernQuotaFormat.percent(remaining))
+                    Text(ModernQuotaFormat.percent(percent, mode: mode))
                         .font(ModernTheme.mono(13, .medium))
                         .tracking(-0.26)
                         .foregroundStyle(ModernTheme.text)

@@ -10,12 +10,19 @@ struct ModernQuotaFormatTests {
     private let hours: TimeInterval = 3_600
 
     @Test func aSliverLeftIsNeverWrittenAsZero() {
-        #expect(ModernQuotaFormat.percent(0) == "0")
-        #expect(ModernQuotaFormat.percent(0.4) == "<1")
-        #expect(ModernQuotaFormat.percent(0.99) == "<1")
-        #expect(ModernQuotaFormat.percent(1) == "1")
-        #expect(ModernQuotaFormat.percent(12.4) == "12")
-        #expect(ModernQuotaFormat.percent(99.6) == "100")
+        #expect(ModernQuotaFormat.percent(0, mode: .remaining) == "0")
+        #expect(ModernQuotaFormat.percent(0.4, mode: .remaining) == "<1")
+        #expect(ModernQuotaFormat.percent(0.99, mode: .remaining) == "<1")
+        #expect(ModernQuotaFormat.percent(1, mode: .remaining) == "1")
+        #expect(ModernQuotaFormat.percent(12.4, mode: .remaining) == "12")
+        #expect(ModernQuotaFormat.percent(99.6, mode: .remaining) == "100")
+    }
+
+    @Test func aNearlyExhaustedAllowanceIsNeverWrittenAsFullyUsed() {
+        #expect(ModernQuotaFormat.percent(99.49, mode: .used) == "99")
+        #expect(ModernQuotaFormat.percent(99.5, mode: .used) == ">99")
+        #expect(ModernQuotaFormat.percent(99.99, mode: .used) == ">99")
+        #expect(ModernQuotaFormat.percent(100, mode: .used) == "100")
     }
 
     @Test func onlyTheOverviewRowShortensAntigravity() {
@@ -107,6 +114,24 @@ struct ModernQuotaFormatTests {
         #expect(ModernQuotaFormat.tooltip(for: expired, provider: .cursor) == nil)
     }
 
+    @Test(arguments: QuotaDisplayMode.allCases)
+    func tooltipBreakdownsKeepTheirUsedPercentInBothStyles(mode: QuotaDisplayMode) throws {
+        let parts: [RateLimitMeter.Part] = [
+            .init(label: "Cursor models", utilization: 40),
+            .init(label: "Third-party models", utilization: 20),
+        ]
+        let cursor = ProviderRateLimit(provider: .cursor, meters: [
+            .init(id: "plan", label: "Month", window: .init(utilization: 60), breakdown: parts),
+        ], status: .ok)
+        let display = QuotaPanelDisplay(snapshots: [cursor], enabled: [.cursor], selected: nil, now: now, mode: mode)
+        let meter = try #require(display.detail?.rows.first)
+        let tooltip = try #require(ModernQuotaFormat.tooltip(for: meter, provider: .cursor))
+        #expect(mode.classicPercentText(used: 60) == (mode == .used ? "60%" : "40%"))
+        #expect(tooltip.lines.map(\.value) == ["60%", "40%", "20%"])
+        #expect(parts.map { mode.classicBreakdownPercentText(used: $0.utilization) }
+                == (mode == .used ? ["40%", "20%"] : ["已使用 40%", "已使用 20%"]))
+    }
+
     private func overviewRow(_ snapshot: ProviderRateLimit, models: [RateLimitMeter] = []) throws -> QuotaSubscriptionDisplay {
         let display = QuotaPanelDisplay(snapshots: [snapshot], enabled: [snapshot.provider, .grok], selected: nil, now: now,
                                        modelMeters: [snapshot.provider: models])
@@ -127,12 +152,12 @@ struct ModernQuotaFormatTests {
         let alerting = try overviewRow(team(5))
         #expect(alerting.additionalAlert?.id == "team" && alerting.tightest?.id == "team")
         #expect(ModernQuotaFormat.overviewChips(alerting) == [
-            .init(id: "team", label: "Team", remaining: 5, tone: .red, isColumn: false),
+            .init(id: "team", label: "Team", percent: 5, tone: .red, isColumn: false),
         ])
         let calm = try overviewRow(team(70))
         #expect(calm.additionalAlert == nil)
         #expect(ModernQuotaFormat.overviewChips(calm) == [
-            .init(id: "team", label: "Team", remaining: 70, tone: .neutral, isColumn: false),
+            .init(id: "team", label: "Team", percent: 70, tone: .neutral, isColumn: false),
         ])
     }
 
@@ -147,6 +172,36 @@ struct ModernQuotaFormatTests {
         let weeklyOnly = ProviderRateLimit(provider: .claudeCode, sevenDay: window(62, 168 * hours, due: 55),
                                            status: .ok, fetchedAt: now)
         #expect(ModernQuotaFormat.overviewChips(try overviewRow(weeklyOnly)).map(\.label) == ["7d"])
+    }
+
+    @Test(arguments: QuotaDisplayMode.allCases)
+    func quotasUseTheSelectedScaleAndKeepTheirUrgency(mode: QuotaDisplayMode) throws {
+        let snapshot = ProviderRateLimit(provider: .codex, fiveHour: window(77, 5 * hours, due: 60),
+                                        sevenDay: window(92, 168 * hours, due: 60), status: .ok)
+        let exhausted = ProviderRateLimit(provider: .claudeCode, fiveHour: .init(utilization: 100), status: .ok)
+        let panel = QuotaPanelDisplay(snapshots: [snapshot, exhausted], enabled: [.codex, .claudeCode],
+                                     selected: .codex, now: now, mode: mode)
+        let detail = try #require(panel.detail)
+        let center = try #require(detail.ringCenter)
+        let percent: Double = mode == .used ? 23 : 77
+        #expect(center.label == "5h")
+        #expect(center.percent(in: mode) == percent)
+        #expect(detail.buttonPercent == percent)
+        #expect(ModernQuotaFormat.overviewChips(detail).map(\.percent) == [percent, mode == .used ? 8 : 92])
+        let gauge = try #require(ModernGaugeValue(detail.inner, mode: mode))
+        #expect(gauge.fraction == percent / 100)
+        #expect(gauge.expected == (mode == .used ? 0.4 : 0.6))
+        #expect(ModernQuotaFormat.tooltip(for: center, provider: .codex)?.lines.first == .init(label: "已使用", value: "23%"))
+        let first = try #require(panel.overview.rows.first)
+        #expect(first.provider == .claudeCode && first.tone == .red)
+        #expect(first.buttonStatus == "已用完" && first.comment == "已用完")
+        #expect(first.buttonPercent == (mode == .used ? 100 : 0))
+        #expect(mode.classicPercentText(used: 23) == (mode == .used ? "23%" : "77%"))
+        #expect(mode.classicPercentText(used: 100) == (mode == .used ? "100%" : "0%"))
+        // Not used up: never 「100%」 used or 「0%」 left; breakdowns keep one decimal.
+        #expect(mode.classicPercentText(used: 99.7) == (mode == .used ? ">99%" : "0.3%"))
+        #expect(mode.classicPercentText(used: 99.97) == (mode == .used ? ">99%" : "<0.1%"))
+        #expect(mode.classicBreakdownPercentText(used: 0.36) == (mode == .used ? "0.4%" : "已使用 0.4%"))
     }
 
     @Test func labelColumnWidensOnlyForNamedAllowances() {
