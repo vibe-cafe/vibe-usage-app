@@ -56,8 +56,8 @@ struct SettingsGeneralPage: View {
                 }
             }
             .padding(.top, theme.cardGap)
-            if appState.interfaceStyle.canSelect {
-                SettingsCard {
+            SettingsCard {
+                if appState.interfaceStyle.canSelect {
                     SettingsRow {
                         SettingsRowLabel(title: "界面样式")
                         Spacer(minLength: 8)
@@ -71,9 +71,22 @@ struct SettingsGeneralPage: View {
                         )
                         .accessibilityLabel("界面样式")
                     }
+                    SettingsSeparator()
                 }
-                .padding(.top, theme.cardGap)
+                SettingsRow {
+                    SettingsRowLabel(title: "订阅额度显示")
+                    Spacer(minLength: 8)
+                    SettingsSegmented(
+                        options: QuotaDisplayMode.allCases.map { ($0, $0.title) },
+                        selection: Binding(
+                            get: { appState.interfaceStyle.quotaDisplayMode },
+                            set: { appState.interfaceStyle.quotaDisplayMode = $0 }
+                        )
+                    )
+                    .accessibilityLabel("订阅额度显示")
+                }
             }
+            .padding(.top, theme.cardGap)
         }
     }
 }

@@ -32,19 +32,16 @@ extension ModernTheme {
     }
 }
 
-/// One meter as a gauge draws it: how much is left, where time says it should
-/// be, and its tone. Built from a `QuotaPanelMeter`, never computed here.
+/// Actual and expected fill in the same display mode, with the meter's pace tone.
 struct ModernGaugeValue: Equatable {
-    /// 0…1 left.
-    let remaining: Double
-    /// 0…1 the window's time says should be left; nil without timing.
+    let fraction: Double
     let expected: Double?
     let tone: QuotaPaceTone
 
-    init?(_ meter: QuotaPanelMeter?) {
-        guard let meter, let remaining = meter.remaining else { return nil }
-        self.remaining = min(1, max(0, remaining / 100))
-        expected = meter.expectedRemaining.map { min(1, max(0, $0 / 100)) }
+    init?(_ meter: QuotaPanelMeter?, mode: QuotaDisplayMode) {
+        guard let meter, let percent = meter.percent(in: mode) else { return nil }
+        fraction = percent / 100
+        expected = meter.expectedRemaining.map { (mode == .remaining ? $0 : 100 - $0) / 100 }
         tone = meter.tone
     }
 }
@@ -71,8 +68,8 @@ struct ModernOverviewBar: View {
             for index in 0..<count {
                 let p = (Double(index) + 0.5) / Double(count)
                 let color: Color
-                if let outer, outer.remaining > 0, p <= outer.remaining {
-                    color = ModernTheme.litColor(outer.tone, at: p / outer.remaining)
+                if let outer, outer.fraction > 0, p <= outer.fraction {
+                    color = ModernTheme.litColor(outer.tone, at: p / outer.fraction)
                 } else {
                     color = ModernTheme.ink.opacity(0.13)
                 }
@@ -91,7 +88,7 @@ struct ModernOverviewBar: View {
             guard let inner else { return }
             let track = Path(roundedRect: CGRect(x: 0, y: 12, width: width, height: 2.5), cornerRadius: 1.25)
             context.fill(track, with: .color(ModernTheme.ink.opacity(0.11)))
-            let litWidth = CGFloat(inner.remaining) * width
+            let litWidth = CGFloat(inner.fraction) * width
             if litWidth > 0 {
                 let lit = Path(roundedRect: CGRect(x: 0, y: 12, width: litWidth, height: 2.5), cornerRadius: 1.25)
                 context.fill(lit, with: .linearGradient(
@@ -150,8 +147,8 @@ struct ModernQuotaRing<Center: View>: View {
         for index in 0..<count {
             let p = (Double(index) + 0.5) / Double(count)
             let color: Color
-            if let outer, outer.remaining > 0, p <= outer.remaining {
-                color = ModernTheme.litColor(outer.tone, at: p / outer.remaining)
+            if let outer, outer.fraction > 0, p <= outer.fraction {
+                color = ModernTheme.litColor(outer.tone, at: p / outer.fraction)
             } else {
                 color = ModernTheme.ink.opacity(0.13)
             }
@@ -178,14 +175,14 @@ struct ModernQuotaRing<Center: View>: View {
         var track = Path()
         track.addArc(center: c, radius: 56, startAngle: .zero, endAngle: .degrees(360), clockwise: false)
         context.stroke(track, with: .color(ModernTheme.ink.opacity(0.09)), lineWidth: 6)
-        if inner.remaining > 0 {
-            let sweep = inner.remaining * 360
+        if inner.fraction > 0 {
+            let sweep = inner.fraction * 360
             var arc = Path()
             arc.addArc(center: c, radius: 56, startAngle: .degrees(-90), endAngle: .degrees(-90 + sweep), clockwise: false)
             let start = inner.tone == .neutral ? ModernTheme.ink.opacity(0.45) : ModernTheme.litColor(inner.tone, at: 0)
             let end = inner.tone == .neutral ? ModernTheme.ink.opacity(0.95) : ModernTheme.litColor(inner.tone, at: 0.87)
             context.stroke(arc, with: .conicGradient(
-                Gradient(stops: [.init(color: start, location: 0), .init(color: end, location: inner.remaining)]),
+                Gradient(stops: [.init(color: start, location: 0), .init(color: end, location: inner.fraction)]),
                 center: c, angle: .degrees(-90)
             ), lineWidth: 6)
         }
@@ -200,15 +197,15 @@ struct ModernQuotaRing<Center: View>: View {
 
 // MARK: - Round button (133)
 
-/// The 30 pt round button of one subscription: a dark well, the remaining
+/// The 30 pt round button of one subscription: a dark well, the quota
 /// arc of its tightest allowance around it, a raised face with the product's
 /// mark, lit when selected. A white dot at the top right marks a subscription
-/// whose read needs attention. An allowance that is used up leaves only a red
-/// start point.
+/// whose read needs attention. A red start point marks an exhausted allowance.
 struct ModernRoundButtonFace: View {
     let provider: ProviderRateLimit.Provider
     /// 0…100 of the tightest allowance; nil draws no arc.
-    let remaining: Double?
+    let percent: Double?
+    let isExhausted: Bool
     let isSelected: Bool
     let showsDot: Bool
     var isHovered = false
@@ -240,7 +237,7 @@ struct ModernRoundButtonFace: View {
         if isSelected { return .white }
         // A subscription with nothing to show and a problem to look at dims
         // its mark (132e); hovering brings it up like other icon buttons.
-        return showsDot && remaining == nil && !isHovered ? Color(settingsHex: 0x5E6369) : ModernButtonGlyph.restingColor
+        return showsDot && percent == nil && !isHovered ? Color(settingsHex: 0x5E6369) : ModernButtonGlyph.restingColor
     }
 
     private var well: some View {
@@ -263,8 +260,8 @@ struct ModernRoundButtonFace: View {
     @ViewBuilder
     private var arc: some View {
         let radius: CGFloat = 13.25
-        if let remaining {
-            let fraction = min(1, max(0, remaining / 100))
+        if let percent {
+            let fraction = min(1, max(0, percent / 100))
             if fraction > 0 {
                 let end = isSelected ? ModernTheme.ink : ModernTheme.ink.opacity(0.58)
                 Circle()
@@ -285,7 +282,8 @@ struct ModernRoundButtonFace: View {
                         .blur(radius: 1.1)
                         .offset(x: radius * sin(angle), y: -radius * cos(angle))
                 }
-            } else {
+            }
+            if isExhausted {
                 Circle()
                     .fill(ModernTheme.red)
                     .frame(width: 2, height: 2)

@@ -19,11 +19,29 @@ struct InterfaceStyleTests {
             let first = InterfaceStylePreference(domain: domain, rollout: .released)
             #expect(first.current == .modern)
             #expect(first.canSelect)
+            #expect(first.quotaDisplayMode == .remaining)
 
             defaults.set(true, forKey: "showCostInMenuBar")
             defaults.set(true, forKey: "quotaSelectionInitialized")
             let next = InterfaceStylePreference(domain: domain, rollout: .released)
             #expect(next.current == .modern)
+            #expect(next.quotaDisplayMode == .remaining)
+        }
+    }
+
+    @Test(arguments: [nil, "classic", "modern"] as [String?])
+    func existingInstallStartsOnUsedAndKeepsTheExplicitQuotaChoice(savedStyle: String?) {
+        withPreferences { domain, defaults in
+            defaults.set(true, forKey: "quotaSelectionInitialized")
+            defaults.set(savedStyle, forKey: "interfaceStyle")
+            let first = InterfaceStylePreference(domain: domain, rollout: .released)
+            #expect(first.quotaDisplayMode == .used)
+            first.select(.modern)
+            #expect(first.quotaDisplayMode == .used)
+            first.quotaDisplayMode = .remaining
+            first.select(.classic)
+            let next = InterfaceStylePreference(domain: domain, rollout: .released)
+            #expect(next.quotaDisplayMode == .remaining)
         }
     }
 

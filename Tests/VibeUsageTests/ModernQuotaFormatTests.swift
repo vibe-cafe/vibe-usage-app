@@ -127,12 +127,12 @@ struct ModernQuotaFormatTests {
         let alerting = try overviewRow(team(5))
         #expect(alerting.additionalAlert?.id == "team" && alerting.tightest?.id == "team")
         #expect(ModernQuotaFormat.overviewChips(alerting) == [
-            .init(id: "team", label: "Team", remaining: 5, tone: .red, isColumn: false),
+            .init(id: "team", label: "Team", percent: 5, tone: .red, isColumn: false),
         ])
         let calm = try overviewRow(team(70))
         #expect(calm.additionalAlert == nil)
         #expect(ModernQuotaFormat.overviewChips(calm) == [
-            .init(id: "team", label: "Team", remaining: 70, tone: .neutral, isColumn: false),
+            .init(id: "team", label: "Team", percent: 70, tone: .neutral, isColumn: false),
         ])
     }
 
@@ -147,6 +147,32 @@ struct ModernQuotaFormatTests {
         let weeklyOnly = ProviderRateLimit(provider: .claudeCode, sevenDay: window(62, 168 * hours, due: 55),
                                            status: .ok, fetchedAt: now)
         #expect(ModernQuotaFormat.overviewChips(try overviewRow(weeklyOnly)).map(\.label) == ["7d"])
+    }
+
+    @Test(arguments: QuotaDisplayMode.allCases)
+    func quotasUseTheSelectedScaleAndKeepTheirUrgency(mode: QuotaDisplayMode) throws {
+        let snapshot = ProviderRateLimit(provider: .codex, fiveHour: window(77, 5 * hours, due: 60),
+                                        sevenDay: window(92, 168 * hours, due: 60), status: .ok)
+        let exhausted = ProviderRateLimit(provider: .claudeCode, fiveHour: .init(utilization: 100), status: .ok)
+        let panel = QuotaPanelDisplay(snapshots: [snapshot, exhausted], enabled: [.codex, .claudeCode],
+                                     selected: .codex, now: now, mode: mode)
+        let detail = try #require(panel.detail)
+        let center = try #require(detail.ringCenter)
+        let percent: Double = mode == .used ? 23 : 77
+        #expect(center.label == "5h")
+        #expect(center.percent(in: mode) == percent)
+        #expect(detail.buttonPercent == percent)
+        #expect(ModernQuotaFormat.overviewChips(detail).map(\.percent) == [percent, mode == .used ? 8 : 92])
+        let gauge = try #require(ModernGaugeValue(detail.inner, mode: mode))
+        #expect(gauge.fraction == percent / 100)
+        #expect(gauge.expected == (mode == .used ? 0.4 : 0.6))
+        #expect(ModernQuotaFormat.tooltip(for: center, provider: .codex)?.lines.first == .init(label: "已使用", value: "23%"))
+        let first = try #require(panel.overview.rows.first)
+        #expect(first.provider == .claudeCode && first.tone == .red)
+        #expect(first.buttonStatus == "已用完" && first.comment == "已用完")
+        #expect(first.buttonPercent == (mode == .used ? 100 : 0))
+        #expect(mode.classicPercentText(used: 23) == (mode == .used ? "23%" : "77%"))
+        #expect(mode.classicPercentText(used: 100) == (mode == .used ? "100%" : "0%"))
     }
 
     @Test func labelColumnWidensOnlyForNamedAllowances() {

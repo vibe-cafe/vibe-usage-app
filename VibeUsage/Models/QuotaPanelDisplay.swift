@@ -14,12 +14,13 @@ struct QuotaPanelDisplay {
 
     init(snapshots: [ProviderRateLimit], enabled: [Provider], selected: Provider?, now: Date,
          modelMeters: [Provider: [RateLimitMeter]] = [:], refreshing: Set<Provider> = [],
-         detected: Set<Provider> = [], zCodeRegion: ZCodeQuotaRegion = .bigModel) {
+         detected: Set<Provider> = [], zCodeRegion: ZCodeQuotaRegion = .bigModel,
+         mode: QuotaDisplayMode = .remaining) {
         let subscriptions = enabled.map { provider in
             let snapshot = snapshots.first { $0.provider == provider } ?? .init(provider: provider, status: .noData)
             return QuotaSubscriptionDisplay(snapshot: snapshot, modelMeters: modelMeters[provider] ?? [], now: now,
                                            refreshing: refreshing.contains(provider), detected: detected.contains(provider),
-                                           zCodeRegion: zCodeRegion)
+                                           zCodeRegion: zCodeRegion, mode: mode)
         }
         buttons = subscriptions.count > 1 ? subscriptions : []
         overview = QuotaOverviewDisplay(subscriptions)
@@ -83,6 +84,7 @@ struct QuotaSubscriptionDisplay {
     }
 
     let provider: ProviderRateLimit.Provider
+    let mode: QuotaDisplayMode
     let planLabel: String?
     let resetCreditsCount: Int?
     let rows: [QuotaPanelMeter]
@@ -110,6 +112,7 @@ struct QuotaSubscriptionDisplay {
     private let reading: Reading
     let sourceNote: String?
     let buttonRemaining: Double?
+    let buttonPercent: Double?
     var readState: ReadState { reading.state }
     var commentTone: QuotaPaceTone { readState == .normal && comment != nil ? tone : .neutral }
     var showsSkeleton: Bool { readState == .loading }
@@ -143,7 +146,8 @@ struct QuotaSubscriptionDisplay {
     var foldedCount: Int { max(0, rows.count - 3) }
 
     fileprivate init(snapshot: ProviderRateLimit, modelMeters: [RateLimitMeter], now: Date,
-                     refreshing: Bool, detected: Bool, zCodeRegion: ZCodeQuotaRegion) {
+                     refreshing: Bool, detected: Bool, zCodeRegion: ZCodeQuotaRegion, mode: QuotaDisplayMode) {
+        self.mode = mode
         provider = snapshot.provider
         planLabel = snapshot.planLabel
         resetCreditsCount = snapshot.resetCreditsCount
@@ -159,6 +163,7 @@ struct QuotaSubscriptionDisplay {
         let current = plan.filter { $0.remaining != nil }
         tightest = current.min { ($0.remaining ?? 100) < ($1.remaining ?? 100) }
         buttonRemaining = reportedExhausted ? 0 : tightest?.remaining
+        buttonPercent = reportedExhausted ? mode.percent(used: 100) : tightest?.percent(in: mode)
 
         // Only primary windows draw rings. An expired primary must never paint its old reading.
         let rings = current.filter { $0.primarySortDuration != nil }.sorted {
@@ -276,6 +281,9 @@ struct QuotaPanelMeter: Equatable {
     fileprivate let isModel: Bool
     let remaining: Double?
     let usedPercent: Double?
+    func percent(in mode: QuotaDisplayMode) -> Double? {
+        mode == .used ? usedPercent : remaining
+    }
     let expectedRemaining: Double?
     let prediction: Prediction?
     var message: String? { remaining == nil ? "已重置，等下次读取" : nil }

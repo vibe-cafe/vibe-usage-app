@@ -13,6 +13,16 @@ enum InterfaceStyle: String {
     }
 }
 
+enum QuotaDisplayMode: String, CaseIterable {
+    case used, remaining
+
+    var title: String { self == .used ? "已用" : "剩余" }
+
+    func percent(used: Double) -> Double {
+        self == .used ? used : min(100, max(0, 100 - used))
+    }
+}
+
 @Observable
 @MainActor
 final class InterfaceStylePreference {
@@ -55,6 +65,7 @@ final class InterfaceStylePreference {
     }
 
     private static let key = "interfaceStyle"
+    private static let quotaModeKey = "quotaDisplayMode"
     /// Set when the first judgment keeps an upgraded user on classic; removed
     /// once that user answers the classic panel's banner or switches the
     /// style in Settings. Absent means the banner never shows again.
@@ -77,6 +88,9 @@ final class InterfaceStylePreference {
     /// manual checks see the settings row; nothing is written to preferences.
     private var switchesInMemory = false
     private(set) var current: InterfaceStyle
+    var quotaDisplayMode: QuotaDisplayMode {
+        didSet { defaults?.set(quotaDisplayMode.rawValue, forKey: Self.quotaModeKey) }
+    }
     var canSelect: Bool { defaults != nil || switchesInMemory }
     private var classicReminderPending = false
     private var switchBackReminderPending = false
@@ -92,11 +106,13 @@ final class InterfaceStylePreference {
         case .unreleased:
             defaults = nil
             current = .classic
+            quotaDisplayMode = .used
             return
         #if DEBUG
         case .forced(let style):
             defaults = nil
             current = style
+            quotaDisplayMode = style == .classic ? .used : .remaining
             switchesInMemory = true
             return
         #endif
@@ -108,12 +124,21 @@ final class InterfaceStylePreference {
         self.defaults = defaults
         let domainName = domain ?? Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
         let stored = defaults.persistentDomain(forName: domainName) ?? [:]
+        let isUpgrade = rollout == .released && !Self.legacyKeys.isDisjoint(with: stored.keys)
+        if let raw = stored[Self.quotaModeKey] as? String, let mode = QuotaDisplayMode(rawValue: raw) {
+            quotaDisplayMode = mode
+        } else {
+            // 0.9.1/0.9.2 kept the chosen style, but not the install origin.
+            // Initialize once, before startup can write legacy keys on a fresh install.
+            let mode: QuotaDisplayMode = isUpgrade ? .used : .remaining
+            quotaDisplayMode = mode
+            defaults.set(mode.rawValue, forKey: Self.quotaModeKey)
+        }
         if let value = stored[Self.key] as? String, let style = InterfaceStyle(rawValue: value) {
             current = style
             classicReminderPending = stored[Self.classicReminderKey] as? Bool ?? false
             switchBackReminderPending = stored[Self.switchBackReminderKey] as? Bool ?? false
         } else {
-            let isUpgrade = rollout == .released && !Self.legacyKeys.isDisjoint(with: stored.keys)
             current = isUpgrade ? .classic : .modern
             defaults.set(current.rawValue, forKey: Self.key)
             // Only an upgrade kept on classic is told about the new panel.

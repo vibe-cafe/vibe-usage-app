@@ -180,6 +180,36 @@ struct PanelSnapshotTests {
         try classic.write(to: directory.appendingPathComponent("switch-classic.png"))
     }
 
+    @Test(.enabled(if: PanelSnapshot.isEnabled))
+    @MainActor func renderQuotaDisplayModes() async throws {
+        let bundle = try #require(PanelTestResources.bundle)
+        AppFonts.register(from: bundle)
+        let directory = PanelSnapshot.outputDirectory
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fixture = PanelFixture(PanelScene(id: "quota-mode", title: "订阅额度显示",
+                                              subscriptions: [.codex, .claudeCode], selected: .codex,
+                                              recent: .init()))
+        defer { fixture.tearDown() }
+        try await fixture.prepare()
+        for style in [InterfaceStyle.modern, .classic] {
+            fixture.state.interfaceStyle.select(style)
+            for mode in QuotaDisplayMode.allCases {
+                fixture.state.interfaceStyle.quotaDisplayMode = mode
+                let png: Data
+                if style == .modern {
+                    png = try await PanelSnapshot.render(fixture: fixture, maxHeight: .infinity)
+                } else {
+                    let host = OffscreenHost(PanelRootView(layout: ModernPanelLayout())
+                        .environment(fixture.state).environmentObject(fixture.updater),
+                        size: CGSize(width: ModernTheme.panelWidth, height: 620))
+                    try await host.settle()
+                    png = try host.png(scale: 2)
+                }
+                try png.write(to: directory.appendingPathComponent("quota-\(style.rawValue)-\(mode.rawValue).png"))
+            }
+        }
+    }
+
     /// The round buttons alone, enlarged, to judge the provider marks next to
     /// the design (133a): every product unselected, then selected, at 2× and
     /// 3× (`buttons-2x.png`, `buttons-3x.png`).
@@ -197,7 +227,8 @@ struct PanelSnapshotTests {
             ForEach([false, true], id: \.self) { selected in
                 HStack(spacing: 6) {
                     ForEach(order, id: \.0) { provider, remaining in
-                        ModernRoundButtonFace(provider: provider, remaining: remaining, isSelected: selected, showsDot: false)
+                        ModernRoundButtonFace(provider: provider, percent: remaining, isExhausted: false,
+                                              isSelected: selected, showsDot: false)
                     }
                 }
             }

@@ -22,7 +22,8 @@ struct ModernSubscriptionButtons: View {
                     .draggable(subscription.provider.rawValue) {
                         ModernRoundButtonFace(
                             provider: subscription.provider,
-                            remaining: subscription.buttonRemaining,
+                            percent: subscription.buttonPercent,
+                            isExhausted: subscription.buttonRemaining == 0,
                             isSelected: false,
                             showsDot: subscription.showsWhiteDot
                         )
@@ -62,7 +63,8 @@ struct ModernSubscriptionButton: View {
         Button(action: action) {
             ModernRoundButtonFace(
                 provider: subscription.provider,
-                remaining: subscription.buttonRemaining,
+                percent: subscription.buttonPercent,
+                isExhausted: subscription.buttonRemaining == 0,
                 isSelected: isSelected,
                 showsDot: subscription.showsWhiteDot,
                 isHovered: isHovered

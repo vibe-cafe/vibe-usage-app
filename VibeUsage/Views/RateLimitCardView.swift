@@ -409,7 +409,8 @@ struct ProviderCard: View {
                         return QuotaTooltipPayload(
                             key: "\(snapshot.provider.rawValue)-\(row.hoverLabel)",
                             title: tooltipTitle(for: row.hoverLabel),
-                            tokenPercentText: win.percentText,
+                            mode: appState.interfaceStyle.quotaDisplayMode,
+                            utilization: win.utilization,
                             tokenColor: ProgressBar.color(for: win.utilization),
                             elapsedPercentText: win.elapsedPercentText,
                             remainingText: win.remainingText,
@@ -431,7 +432,7 @@ struct ProviderCard: View {
     private func rowView(_ row: RowItem) -> some View {
         switch row {
         case let .live(label, window, _):
-            QuotaRow(label: label, window: window) { hovering in
+            QuotaRow(label: label, window: window, mode: appState.interfaceStyle.quotaDisplayMode) { hovering in
                 hoveredLabel = hovering ? label : (hoveredLabel == label ? nil : hoveredLabel)
             }
         case let .placeholder(label, message):
@@ -558,6 +559,7 @@ private struct OpensSettingsRow: ViewModifier {
 private struct QuotaRow: View {
     let label: String
     let window: RateLimitWindow
+    let mode: QuotaDisplayMode
     let onHover: (Bool) -> Void
 
     /// Codex reports a true rolling window → we can show the secondary
@@ -565,6 +567,11 @@ private struct QuotaRow: View {
     /// instant (no window length), so `elapsedPercent` is nil; for it we
     /// drop the bar entirely and spell out the reset time as plain text.
     private var hasElapsed: Bool { window.elapsedPercent != nil }
+
+    private var quotaBar: some View {
+        ProgressBar(value: mode.percent(used: window.utilization), fill: ProgressBar.color(for: window.utilization))
+            .frame(height: 6)
+    }
 
     var body: some View {
         HStack(alignment: .center, spacing: 6) {
@@ -579,8 +586,7 @@ private struct QuotaRow: View {
             if hasElapsed {
                 // Codex: token bar + elapsed-time bar.
                 VStack(alignment: .leading, spacing: 2) {
-                    ProgressBar(value: window.utilization)
-                        .frame(height: 6)
+                    quotaBar
                     ProgressBar(
                         value: window.elapsedPercent ?? 0,
                         fill: Color(white: 0.42),
@@ -591,7 +597,7 @@ private struct QuotaRow: View {
                 .contentShape(Rectangle())
                 .onHover { hovering in onHover(hovering) }
 
-                Text(window.percentText)
+                Text(mode.classicPercentText(used: window.utilization))
                     .font(.system(size: 12, weight: .medium, design: .monospaced))
                     .foregroundStyle(ProgressBar.color(for: window.utilization))
                     .frame(width: 36, alignment: .trailing)
@@ -600,12 +606,11 @@ private struct QuotaRow: View {
                 // countdown isn't shown inline (it churns every minute and read
                 // as clutter, esp. right after a reset) — it lives in the hover
                 // tooltip's "重置 · 剩余 X" row instead.
-                ProgressBar(value: window.utilization)
-                    .frame(height: 6)
+                quotaBar
                     .contentShape(Rectangle())
                     .onHover { hovering in onHover(hovering) }
 
-                Text(window.percentText)
+                Text(mode.classicPercentText(used: window.utilization))
                     .font(.system(size: 12, weight: .medium, design: .monospaced))
                     .foregroundStyle(ProgressBar.color(for: window.utilization))
                     .frame(width: 36, alignment: .trailing)
@@ -659,7 +664,8 @@ struct QuotaTooltipPayload {
     /// snapping.
     let key: String
     let title: String
-    let tokenPercentText: String
+    let mode: QuotaDisplayMode
+    let utilization: Double
     let tokenColor: Color
     let elapsedPercentText: String?
     let remainingText: String?
@@ -774,7 +780,8 @@ struct QuotaTooltipOverlay: View {
         QuotaTooltipLayout(rowRect: rowRect, containerSize: containerSize) {
             TooltipView(
                 title: payload.title,
-                tokenPercentText: payload.tokenPercentText,
+                mode: payload.mode,
+                utilization: payload.utilization,
                 tokenColor: payload.tokenColor,
                 elapsedPercentText: payload.elapsedPercentText,
                 remainingText: payload.remainingText,
@@ -792,7 +799,8 @@ struct QuotaTooltipOverlay: View {
 
 private struct TooltipView: View {
     let title: String
-    let tokenPercentText: String
+    let mode: QuotaDisplayMode
+    let utilization: Double
     let tokenColor: Color
     let elapsedPercentText: String?
     let remainingText: String?
@@ -807,7 +815,7 @@ private struct TooltipView: View {
             row(
                 dotColor: tokenColor,
                 label: "Token 用量",
-                value: "已使用 \(tokenPercentText)",
+                value: "\(mode == .used ? "已使用" : "剩余") \(mode.classicPercentText(used: utilization))",
                 valueColor: tokenColor,
                 valueWeight: .medium
             )
@@ -842,11 +850,10 @@ private struct TooltipView: View {
             }
 
             ForEach(Array(breakdown.enumerated()), id: \.offset) { _, part in
-                let window = RateLimitWindow(utilization: part.utilization)
                 row(
                     dotColor: Color(white: 0.3),
                     label: part.label,
-                    value: window.percentText,
+                    value: mode.classicPercentText(used: part.utilization),
                     valueColor: Color(white: 0.82),
                     valueWeight: .regular
                 )
@@ -940,13 +947,16 @@ struct ProviderIcon: View {
 
 /// Shared formatting so both the row UI and the tooltip read from the same
 /// source of truth without duplicating arithmetic.
-private extension RateLimitWindow {
-    var percentText: String {
-        if utilization < 0.05 { return "0%" }
-        if utilization < 1 { return String(format: "%.1f%%", utilization) }
-        return "\(Int(utilization.rounded()))%"
+extension QuotaDisplayMode {
+    func classicPercentText(used: Double) -> String {
+        let value = percent(used: used)
+        if value < 0.05 { return "0%" }
+        if value < 1 { return String(format: "%.1f%%", value) }
+        return "\(Int(value.rounded()))%"
     }
+}
 
+private extension RateLimitWindow {
     /// Fraction of the rolling window that has elapsed, derived from how
     /// much remains until reset. nil if either component is missing.
     var elapsedPercent: Double? {
