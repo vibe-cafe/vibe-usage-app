@@ -33,13 +33,11 @@ struct PanelRootView: View {
     var onModernHeightChange: (CGFloat) -> Void = { _ in }
 
     var body: some View {
-        Group {
-            switch appState.interfaceStyle.current {
-            case .classic:
-                PopoverView()
-            case .modern:
-                ModernPanelView(maxHeight: layout.maxHeight, onPreferredHeightChange: onModernHeightChange)
-            }
+        switch appState.interfaceStyle.current {
+        case .classic:
+            PopoverView()
+        case .modern:
+            ModernPanelView(maxHeight: layout.maxHeight, onPreferredHeightChange: onModernHeightChange)
         }
     }
 }
