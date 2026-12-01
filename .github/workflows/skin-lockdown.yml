@@ -26,10 +26,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Add older GitHub-hosted macOS images here when they exist, each with its own Xcode.
+        # Every GitHub-hosted macOS image that still exists, each with its newest Xcode (macOS 14 is gone).
         include:
           - os: macos-26
             developer-dir: /Applications/Xcode_26.6.app/Contents/Developer
+          - os: macos-15
+            developer-dir: /Applications/Xcode_26.3.app/Contents/Developer
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:

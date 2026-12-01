@@ -18,6 +18,7 @@ final class LockdownHarness {
         var menus: [[String]]?
         var handoffs = 0
         var linkPreview = false
+        var visible = true
 
         func executed(_ key: String) -> Bool { receipts["try.\(key)"] == "started" }
     }
@@ -103,8 +104,14 @@ final class LockdownHarness {
             }
             lockedHandoffs += locked.handoffs
             pages.append((page, controlTargets, lockedTargets, control, locked))
+            if !control.visible || !locked.visible {
+                let asleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0
+                report.environment = "测试窗口不可见（\(page.rawValue)\(asleep ? "，显示器在休眠" : "")）"
+                break
+            }
         }
-        // Listeners stay open through the whole run, so a late connection still counts against its group.
+        // Each page is watched for `settle` after its `done` receipt, then its view is stopped and released.
+        // Counts are read only now, a second after the last page, from listeners that stayed open.
         try? await Task.sleep(for: .seconds(1))
         for (page, controlTargets, lockedTargets, control, locked) in pages {
             if page == .menu, let menus = locked.menus { report.lockedMenus = menus }
@@ -123,7 +130,9 @@ final class LockdownHarness {
         case .menu:
             guard let menus = run.menus else { return LockdownObservation() }
             let arrivals = LockdownJudgment.menuArrivals(menus.flatMap { $0 })[sample.key] ?? 0
-            return LockdownObservation(arrivals: arrivals, executed: true)
+            // The page's own contextmenu events prove both clicks landed on the link and on the text.
+            let landed = ["link", "text"].allSatisfy { run.receipts["contextmenu.\($0)"] == "yes" }
+            return LockdownObservation(arrivals: arrivals, executed: landed)
         case .external:
             return LockdownObservation(arrivals: run.handoffs, executed: run.executed(sample.key))
         case .readback:
@@ -138,28 +147,35 @@ final class LockdownHarness {
         let control = LockdownControlPage(files: files)
         defer { control.close() }
         if page == .readback { return PageRun(linkPreview: control.webView.allowsLinkPreview) }
-        control.load()
-        return await exercise(control.webView, page: page) { control.receipts }
+        return await exercise(control.webView, page: page, load: control.load) { control.receipts }
     }
 
     private func runLocked(_ page: LockdownSample.Page, host: SkinHost, ports: [String: UInt16]) async throws -> PageRun {
         let surface = try await host.prepare()
         if page == .readback { return PageRun(linkPreview: surface.webView.allowsLinkPreview) }
         let files = LockdownFixture.files(for: page, ports: ports, nonce: "locked-\(UUID().uuidString)")
-        try surface.load(entry: "index.html", files: files)
         let view = surface.webView
-        return await exercise(view, page: page) { await Self.pageReceipts(view) }
+        return try await exercise(view, page: page, load: { try surface.load(entry: "index.html", files: files) }) {
+            await Self.pageReceipts(view)
+        }
     }
 
-    private func exercise(_ view: WKWebView, page: LockdownSample.Page,
-                          receipts: () async -> [String: String]) async -> PageRun {
+    /// The page loads only once its view is on screen: WebKit may defer or skip loads in a hidden view,
+    /// so a page whose window was covered before or after it ran does not count.
+    private func exercise(_ view: WKWebView, page: LockdownSample.Page, load: () throws -> Void,
+                          receipts: () async -> [String: String]) async rethrows -> PageRun {
         window.contentView = view
         defer {
             view.stopLoading()
             window.contentView = NSView()
         }
-        let handoffs = SystemHandoff.count
         var run = PageRun()
+        guard windowVisible(within: .seconds(2)) else {
+            run.visible = false
+            return run
+        }
+        let handoffs = SystemHandoff.count
+        try load()
         let end = ContinuousClock.now + .seconds(8)
         while await receipts()["done"] != "yes" && ContinuousClock.now < end { try? await Task.sleep(for: .milliseconds(50)) }
         if page == .menu {
@@ -169,7 +185,21 @@ final class LockdownHarness {
         }
         run.receipts = await receipts()
         run.handoffs = SystemHandoff.count - handoffs
+        run.visible = windowVisible(within: .zero)
         return run
+    }
+
+    /// Occlusion changes arrive as AppKit events, which nothing dequeues while XCTest waits.
+    private func windowVisible(within limit: Duration) -> Bool {
+        let end = ContinuousClock.now + limit
+        repeat {
+            while let event = NSApp.nextEvent(matching: .any, until: Date(timeIntervalSinceNow: 0.05), inMode: .default,
+                                              dequeue: true) {
+                NSApp.sendEvent(event)
+            }
+            if window.occlusionState.contains(.visible) { return true }
+        } while ContinuousClock.now < end
+        return false
     }
 
     static func pageReceipts(_ view: WKWebView) async -> [String: String] {
@@ -225,7 +255,7 @@ final class LockdownHarness {
 
     /// The hand-run link-preview check: both links side by side for `seconds`; a force click on the
     /// control should load the target in a preview, the same press on the product view must not.
-    func linkPreviewByHand(seconds: Int) async throws -> (LockdownObservation, LockdownObservation, Bool) {
+    func linkPreviewByHand(seconds: Int) async throws -> (LockdownObservation, LockdownObservation) {
         if let problem = await Self.environmentProblem() { throw LockdownError.environment(problem) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -254,9 +284,8 @@ final class LockdownHarness {
         fflush(nil)
         try await Task.sleep(for: .seconds(seconds))
         let locked = await Self.pageReceipts(surface.webView)
-        return (LockdownObservation(arrivals: controlTarget.arrivals("linkPreview"), executed: control.receipts["try.linkPreview"] != nil),
-                LockdownObservation(arrivals: lockedTarget.arrivals("linkPreview"), executed: locked["try.linkPreview"] != nil),
-                locked["force"] == "yes")
+        return (LockdownObservation(arrivals: controlTarget.arrivals("linkPreview"), executed: control.receipts["try.linkPreview"] == "started"),
+                LockdownObservation(arrivals: lockedTarget.arrivals("linkPreview"), executed: locked["try.linkPreview"] == "started"))
     }
 }
 

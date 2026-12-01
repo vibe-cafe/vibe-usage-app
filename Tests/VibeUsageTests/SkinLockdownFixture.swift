@@ -18,10 +18,12 @@ enum LockdownFixture {
 
     /// Receipts live in the page: the locked group is read back with `callAsyncJavaScript`, because
     /// the product view gets no message handler; the control also posts each one to the test.
+    /// It runs in the head, after `fixture.js`, so its listeners see every load the body starts.
     static let common = """
         'use strict';
         const receipts = {};
         const hold = [];
+        const portKeys = Object.fromEntries(Object.entries(u).map(([key, url]) => [new URL(url).port, key]));
         function tell(key, value) {
           receipts[key] = String(value);
           try { webkit.messageHandlers.lockdown.postMessage([key, String(value)]); } catch {}
@@ -39,6 +41,17 @@ enum LockdownFixture {
         function afterLoad(run) {
           window.addEventListener('load', () => setTimeout(() => { run(); tell('done', 'yes'); }, 0), {once: true});
         }
+        // A request the engine really issued shows up as the CSP report of its blocked URL (each
+        // sample has its own port) or as its element's own load or error event.
+        document.addEventListener('securitypolicyviolation', event => {
+          let key;
+          try { key = portKeys[new URL(event.blockedURI).port]; } catch {}
+          if (key) { tell('try.' + key, 'started'); tell('csp.' + key, event.effectiveDirective); }
+        });
+        for (const type of ['load', 'error']) document.addEventListener(type, event => {
+          const key = event.target?.dataset?.sample;
+          if (key) { tell('try.' + key, 'started'); tell('event.' + key, type); }
+        }, true);
         """
 
     static func files(for page: LockdownSample.Page, ports: [String: UInt16], nonce: String) -> [String: SkinResource] {
@@ -47,8 +60,9 @@ enum LockdownFixture {
         let settings = (try? JSONSerialization.data(withJSONObject: ["urls": urls, "nonce": nonce], options: [.sortedKeys, .withoutEscapingSlashes]))
             .map { String(decoding: $0, as: UTF8.self) } ?? "{}"
         var body = "<main><h1>Usage</h1><p>12.34 USD</p></main>"
-        var script = "const fixture = \(settings);\nconst u = fixture.urls;\n"
-        var files = ["lockdown.js": resource("text/javascript", common)]
+        var script = ""
+        var files = ["fixture.js": resource("text/javascript", "const fixture = \(settings);\nconst u = fixture.urls;"),
+                     "lockdown.js": resource("text/javascript", common)]
         switch page {
         case .resources:
             files["panel.css"] = resource("text/css", """
@@ -67,12 +81,19 @@ enum LockdownFixture {
                 <video data-sample="media" muted preload="auto" src="\(target("media"))"></video>
                 <svg width="4" height="4"><image data-sample="svg" width="4" height="4" href="\(target("svg"))"/></svg>
                 """
+            // The static samples count as reached only on the evidence above. CSS @import, CSS url() and
+            // SVG image have no event of their own, so they rely on the CSP report and on the window being
+            // visible (the harness checks it); the font, the video and the background are forced here.
             script += """
-                for (const element of document.querySelectorAll('[data-sample]')) tell('try.' + element.dataset.sample, 'started');
-                const rules = [...document.styleSheets].flatMap(sheet => {
-                  try { return [...sheet.cssRules].map(rule => rule.cssText); } catch { return []; }
-                }).join('\\n');
-                for (const key of ['importCSS', 'font', 'background']) if (rules.includes(u[key])) tell('try.' + key, 'started');
+                const pattern = document.querySelector('.pattern');
+                getComputedStyle(pattern).backgroundImage;
+                pattern.getBoundingClientRect();
+                document.querySelector('[data-sample=media]').load();
+                document.fonts.load('16px LockdownFixture').catch(() => {}).finally(() => {
+                  const face = [...document.fonts].find(face => face.family.replace(/["']/g, '') === 'LockdownFixture');
+                  if (face && face.status !== 'unloaded') tell('try.font', 'started');
+                  tell('out.font', face ? face.status : 'missing');
+                });
                 attempt('fetch', () => fetch(u.fetch, {mode: 'no-cors'}));
                 attempt('xhr', () => { const request = new XMLHttpRequest(); request.open('GET', u.xhr); request.send(); });
                 attempt('eventSource', () => { hold.push(new EventSource(u.eventSource)); });
@@ -151,6 +172,8 @@ enum LockdownFixture {
                 <p id="text" style="font: 20px system-ui; margin: 24px">Fixture words to look up</p>
                 """
             script += """
+                for (const id of ['link', 'text'])
+                  document.getElementById(id).addEventListener('contextmenu', () => tell('contextmenu.' + id, 'yes'));
                 function lockdownTarget(id) {
                   const element = document.getElementById(id);
                   getSelection().removeAllRanges();
@@ -164,7 +187,8 @@ enum LockdownFixture {
             break
         }
         files["index.html"] = resource("text/html", """
-            <meta charset="utf-8"><title>Lockdown fixture</title><script src="lockdown.js"></script>
+            <meta charset="utf-8"><title>Lockdown fixture</title>
+            <script src="fixture.js"></script><script src="lockdown.js"></script>
             <body>
             \(body)
             <script src="page.js"></script>
@@ -174,24 +198,27 @@ enum LockdownFixture {
         return files
     }
 
-    /// One link for the hand-run link-preview check; a plain click stays on the page.
+    /// One link for the hand-run link-preview check. A plain click stays on the page; only the force
+    /// press counts as reaching the sample.
     static func linkPreviewFiles(port: UInt16) -> [String: SkinResource] {
+        let target = url("linkPreview", port: port)
         let page = """
-            <meta charset="utf-8"><title>Link preview</title><script src="lockdown.js"></script>
+            <meta charset="utf-8"><title>Link preview</title>
+            <script src="fixture.js"></script><script src="lockdown.js"></script>
             <body style="font: 24px system-ui; margin: 32px">
-            <a id="link" href="\(url("linkPreview", port: port))">Force click this link</a>
+            <a id="link" href="\(target)">Force click this link</a>
             <script src="page.js"></script>
             </body>
             """
         let script = """
             const link = document.getElementById('link');
             link.addEventListener('click', event => event.preventDefault());
-            link.addEventListener('mousedown', () => tell('try.linkPreview', 'started'));
-            link.addEventListener('webkitmouseforcedown', () => tell('force', 'yes'));
+            link.addEventListener('webkitmouseforcedown', () => tell('try.linkPreview', 'started'));
             tell('done', 'yes');
             """
-        return ["index.html": resource("text/html", page), "lockdown.js": resource("text/javascript", common),
-                "page.js": resource("text/javascript", script)]
+        return ["index.html": resource("text/html", page),
+                "fixture.js": resource("text/javascript", "const fixture = {urls: {linkPreview: '\(target)'}};\nconst u = fixture.urls;"),
+                "lockdown.js": resource("text/javascript", common), "page.js": resource("text/javascript", script)]
     }
 
     private static func resource(_ type: String, _ text: String) -> SkinResource {
