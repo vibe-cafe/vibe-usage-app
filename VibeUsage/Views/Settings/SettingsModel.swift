@@ -37,47 +37,25 @@ enum SettingsPage: String, CaseIterable, Identifiable {
 
 /// Where an entry point wants the window to land.
 enum SettingsDestination: Equatable {
-    /// The popover's 「设置」: wherever the user was last time.
-    case lastPage
+    /// The panel and app menu's 「设置」: use the window's current page.
+    case standard
     /// The panel's gear (no product) or a grey product tab (that product).
     case quotas(focus: ProviderRateLimit.Provider?)
     /// The new panel's switch-back banner (#113): 通用, where 「界面样式」 is.
     case general
 }
 
-/// Which page is showing, persisted so the window reopens where the user left
-/// it (Apple's guidance for settings windows). First launch shows 通用.
-///
-/// `settingsLastPage` is a UI-state key in the app's own preferences: it holds
-/// a page name only and nothing reads it but this window.
+/// The current window's page and product focus. A new window starts on 通用.
 @MainActor
 @Observable
 final class SettingsNavigation {
-    nonisolated static let lastPageKey = "settingsLastPage"
-
-    var page: SettingsPage {
-        didSet {
-            guard page != oldValue else { return }
-            defaults.set(page.rawValue, forKey: Self.lastPageKey)
-        }
-    }
+    var page: SettingsPage = .general
     /// The product row to flash after arriving from the panel. `focusRequest`
     /// changes on every arrival, so clicking the same tab twice flashes twice.
     private(set) var focusedProvider: ProviderRateLimit.Provider?
     private(set) var focusRequest = 0
-    /// Product rows open in the 订阅配额 table (only ZCode has a body today).
+    /// Product rows open in the 订阅配额 table.
     var expandedProviders: Set<ProviderRateLimit.Provider> = []
-
-    private let defaults: UserDefaults
-
-    init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        self.page = Self.restoredPage(defaults: defaults)
-    }
-
-    nonisolated static func restoredPage(defaults: UserDefaults) -> SettingsPage {
-        defaults.string(forKey: lastPageKey).flatMap(SettingsPage.init(rawValue:)) ?? .general
-    }
 
     func open(_ destination: SettingsDestination, zCodeKeyConfigured: Bool, cursorNeedsSignIn: Bool = false) {
         if destination == .general {
@@ -94,12 +72,6 @@ final class SettingsNavigation {
         ) {
             expandedProviders.insert(provider)
         }
-    }
-
-    /// A fresh window starts with every row collapsed and nothing to flash.
-    func resetTransientState() {
-        expandedProviders = []
-        focusedProvider = nil
     }
 
     /// Arriving from the panel's grey ZCode tab while ZCode still has no key

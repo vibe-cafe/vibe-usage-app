@@ -18,19 +18,18 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     private var window: NSWindow?
     private weak var appState: AppState?
-    /// Outlives the window: the page it shows is remembered across openings.
-    private let navigation = SettingsNavigation()
+    private var navigation = SettingsNavigation()
 
     private var theme: SettingsTheme {
         SettingsTheme.of(appState?.interfaceStyle.current ?? .classic)
     }
 
-    /// - Parameter destination: `.lastPage` for the popover's 「设置」, or
-    ///   `.quotas(focus:)` from the 订阅配额 strip (gear / grey product tab).
+    /// Standard Settings opens on 通用 and brings an existing window forward
+    /// on its current page. An explicit destination also selects its page.
     func show(
         appState: AppState,
         updaterViewModel: UpdaterViewModel,
-        destination: SettingsDestination = .lastPage
+        destination: SettingsDestination = .standard
     ) {
         // ActivationCoordinator remains the single policy touch point; while
         // Settings is visible it keeps the app `.regular` even if the user
@@ -48,7 +47,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
 
         self.appState = appState
-        navigation.resetTransientState()
+        navigation = SettingsNavigation()
         navigation.open(
             destination, zCodeKeyConfigured: appState.zCodeAPIKeyConfigured,
             cursorNeedsSignIn: appState.cursorSignInNeeded
