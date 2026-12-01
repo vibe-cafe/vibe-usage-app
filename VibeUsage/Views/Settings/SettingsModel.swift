@@ -380,9 +380,7 @@ final class SettingsModel {
         relink.cancel()
     }
 
-    func resetConfig() {
-        let configPath = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".vibe-usage/\(AppConfig.configFileName)")
+    func resetConfig(configPath: URL = ConfigManager.configFile) {
         try? FileManager.default.removeItem(at: configPath)
         // The local sync summaries go with the app's data.
         appState.syncHistory.clear()
