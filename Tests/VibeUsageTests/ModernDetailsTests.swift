@@ -121,7 +121,7 @@ struct ModernDetailsTests {
             loadConfig: { nil },
             usageFetcher: { _, _, _ in
                 if fails { throw URLError(.timedOut) }
-                return UsageResponse(buckets: empty ? [] : [used], sessions: nil, hasAnyData: true, names: nil)
+                return UsageResponse(buckets: empty ? [] : [used], hasAnyData: true, names: nil)
             },
             activityFetcher: { _, _, _, _, _ in throw URLError(.notConnectedToInternet) }
         )
@@ -181,7 +181,7 @@ struct ModernDetailsTests {
         let state = AppState(
             initialConfig: linked,
             loadConfig: { linked },
-            usageFetcher: { _, _, _ in UsageResponse(buckets: [], sessions: nil, hasAnyData: false, names: nil) },
+            usageFetcher: { _, _, _ in UsageResponse(buckets: [], hasAnyData: false, names: nil) },
             activityFetcher: { _, _, _, _, _ in throw URLError(.notConnectedToInternet) },
             quotaDefaults: defaults
         )

@@ -42,7 +42,7 @@ enum PanelUsage {
                 buckets.append(Self.bucket(line, share: weight / sum, at: start))
             }
         }
-        return UsageResponse(buckets: buckets, sessions: nil, hasAnyData: !buckets.isEmpty, names: Self.names)
+        return UsageResponse(buckets: buckets, hasAnyData: !buckets.isEmpty, names: Self.names)
     }
 
     private var lines: [Line] {

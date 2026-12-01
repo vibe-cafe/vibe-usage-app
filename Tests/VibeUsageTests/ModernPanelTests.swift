@@ -124,7 +124,7 @@ struct ModernPanelTests {
         let state = AppState(
             initialConfig: config,
             loadConfig: { config },
-            usageFetcher: { _, _, _ in UsageResponse(buckets: [], sessions: nil, hasAnyData: false, names: nil) },
+            usageFetcher: { _, _, _ in UsageResponse(buckets: [], hasAnyData: false, names: nil) },
             activityFetcher: { _, _, _, _, _ in throw URLError(.notConnectedToInternet) },
             quotaDefaults: defaults
         )
@@ -177,7 +177,7 @@ struct ModernPanelTests {
         let state = AppState(
             initialConfig: config,
             loadConfig: { config },
-            usageFetcher: { _, _, _ in UsageResponse(buckets: [], sessions: nil, hasAnyData: false, names: nil) },
+            usageFetcher: { _, _, _ in UsageResponse(buckets: [], hasAnyData: false, names: nil) },
             quotaDefaults: defaults
         )
         var pending: CheckedContinuation<Void, Never>?
@@ -213,7 +213,7 @@ struct ModernPanelTests {
         var stored: VibeUsageConfig?
         let state = AppState(
             loadConfig: { stored },
-            usageFetcher: { _, _, _ in UsageResponse(buckets: [], sessions: nil, hasAnyData: false, names: nil) },
+            usageFetcher: { _, _, _ in UsageResponse(buckets: [], hasAnyData: false, names: nil) },
             activityFetcher: { _, _, _, _, _ in throw URLError(.notConnectedToInternet) },
             quotaDefaults: defaults
         )
@@ -249,7 +249,7 @@ struct ModernPanelTests {
         let state = AppState(
             initialConfig: config,
             loadConfig: { config },
-            usageFetcher: { _, _, _ in UsageResponse(buckets: [], sessions: nil, hasAnyData: false, names: nil) },
+            usageFetcher: { _, _, _ in UsageResponse(buckets: [], hasAnyData: false, names: nil) },
             quotaDefaults: defaults
         )
         var pending: CheckedContinuation<Void, Never>?

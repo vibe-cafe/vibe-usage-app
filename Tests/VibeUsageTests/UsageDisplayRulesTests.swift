@@ -304,7 +304,7 @@ struct UsageDisplayRulesTests {
         let state = AppState(initialConfig: VibeUsageConfig(apiKey: "fixture", apiUrl: "http://127.0.0.1:1"),
                              loadConfig: { nil }, usageFetcher: { _, _, range in
             guard case .from(let midnight) = range else { throw URLError(.badURL) }
-            return UsageResponse(buckets: [bucket(midnight.ISO8601Format(), 5)], sessions: nil, hasAnyData: true, names: nil)
+            return UsageResponse(buckets: [bucket(midnight.ISO8601Format(), 5)], hasAnyData: true, names: nil)
         })
         state.timeRange = .today
         await state.fetchUsageData()
@@ -322,7 +322,7 @@ struct UsageDisplayRulesTests {
         let state = AppState(initialConfig: VibeUsageConfig(apiKey: "fixture", apiUrl: "http://127.0.0.1:1"),
                              loadConfig: { nil }, usageFetcher: { _, _, range in
             queries.append(range)
-            return UsageResponse(buckets: [bucket(stamp, queries.count)], sessions: nil, hasAnyData: true, names: nil)
+            return UsageResponse(buckets: [bucket(stamp, queries.count)], hasAnyData: true, names: nil)
         })
         func snapshot() -> UsageDisplaySnapshot? { state.usageDisplaySnapshot(filters: .init(), now: now) }
 

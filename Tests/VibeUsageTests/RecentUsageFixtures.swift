@@ -100,7 +100,7 @@ enum RecentUsageFixtures {
     }
 
     static func response(for range: UsageQueryRange, empty: Bool, peakAtMidnight: Bool = false) -> UsageResponse {
-        guard !empty else { return UsageResponse(buckets: [], sessions: nil, hasAnyData: true, names: names) }
+        guard !empty else { return UsageResponse(buckets: [], hasAnyData: true, names: names) }
         var buckets: [UsageBucket] = []
         for (start, cost) in costs(for: range, peakAtMidnight: peakAtMidnight) where cost > 0 {
             let stamp = start.formatted(.iso8601)
@@ -118,7 +118,7 @@ enum RecentUsageFixtures {
                 ))
             }
         }
-        return UsageResponse(buckets: buckets, sessions: nil, hasAnyData: true, names: names)
+        return UsageResponse(buckets: buckets, hasAnyData: true, names: names)
     }
 
     /// Server-side active time: explicit for today, about four minutes per

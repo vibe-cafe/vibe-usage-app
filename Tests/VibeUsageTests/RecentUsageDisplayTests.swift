@@ -123,7 +123,7 @@ struct RecentUsageDisplayTests {
             initialConfig: config, loadConfig: { config },
             usageFetcher: { _, _, _ in
                 usageReads()
-                return UsageResponse(buckets: [], sessions: nil, hasAnyData: true, names: nil)
+                return UsageResponse(buckets: [], hasAnyData: true, names: nil)
             },
             activityFetcher: { _, _, range, filters, hourly in try await activity(range, filters, hourly) },
             quotaDefaults: UserDefaults(suiteName: suite)!,
@@ -387,7 +387,7 @@ struct RecentUsageDisplayTests {
         let state = AppState(
             initialConfig: config, loadConfig: { config },
             usageFetcher: { _, _, _ in
-                UsageResponse(buckets: [row(morning, model: "A"), row(afternoon, model: "B")], sessions: nil,
+                UsageResponse(buckets: [row(morning, model: "A"), row(afternoon, model: "B")],
                               hasAnyData: true, names: nil)
             },
             activityFetcher: { _, _, _, _, _ in throw URLError(.notConnectedToInternet) }
@@ -416,7 +416,7 @@ struct RecentUsageDisplayTests {
                                                 inputTokens: 10, outputTokens: 0, cacheCreation5mTokens: nil,
                                                 cacheCreation1hTokens: nil, cachedInputTokens: 0,
                                                 reasoningOutputTokens: 0, totalTokens: 10, estimatedCost: cost)],
-                          sessions: nil, hasAnyData: true, names: nil)
+                          hasAnyData: true, names: nil)
         }
         var current = VibeUsageConfig(apiKey: "A", apiUrl: "https://example.test")
         var waitingForB: CheckedContinuation<Void, Never>?
@@ -481,7 +481,7 @@ struct RecentUsageDisplayTests {
         let config = VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test")
         let state = AppState(
             initialConfig: config, loadConfig: { config },
-            usageFetcher: { _, _, _ in UsageResponse(buckets: [], sessions: nil, hasAnyData: true, names: nil) },
+            usageFetcher: { _, _, _ in UsageResponse(buckets: [], hasAnyData: true, names: nil) },
             activityFetcher: { _, _, _, _, hourly in
                 asked.append(hourly)
                 throw URLError(.notConnectedToInternet)

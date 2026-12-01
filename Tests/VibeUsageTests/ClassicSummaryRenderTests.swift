@@ -18,7 +18,7 @@ struct ClassicSummaryRenderTests {
         let state = AppState(
             loadConfig: { VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test") },
             usageFetcher: { _, _, _ in
-                UsageResponse(buckets: [sample], sessions: nil, hasAnyData: true, names: nil)
+                UsageResponse(buckets: [sample], hasAnyData: true, names: nil)
             },
             activityFetcher: { _, _, _, _, _ in
                 guard !shouldFail else { throw URLError(.timedOut) }

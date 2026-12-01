@@ -26,7 +26,7 @@ struct RangePrefetchTests {
                                           bucketStart: self.now.formatted(.iso8601), inputTokens: 1, outputTokens: 0,
                                           cacheCreation5mTokens: nil, cacheCreation1hTokens: nil, cachedInputTokens: 0,
                                           reasoningOutputTokens: 0, totalTokens: 1, estimatedCost: cost)
-                    return UsageResponse(buckets: [row], sessions: nil, hasAnyData: true, names: nil)
+                    return UsageResponse(buckets: [row], hasAnyData: true, names: nil)
                 },
                 activityFetcher: { _, _, range, filters, _ in
                     self.activity.append(range)
