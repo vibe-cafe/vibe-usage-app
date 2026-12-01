@@ -1,0 +1,162 @@
+import Network
+import WebKit
+
+@MainActor
+class SkinWebView: WKWebView {
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+        menu.allowsContextMenuPlugIns = false
+        menu.items = menu.items.filter { $0.identifier?.rawValue == "WKMenuItemIdentifierCopy" }
+    }
+
+    override func quickLook(with event: NSEvent) {}
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { [] }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { [] }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool { false }
+}
+
+@MainActor
+final class SkinSurface: NSObject, WKNavigationDelegate, WKUIDelegate {
+    let webView: WKWebView
+    private let resources: SkinResources
+    private var isVerified = false
+    var onProbeNavigation: ((Result<Void, SkinHostError>) -> Void)?
+    var servedBlockedProbe: Bool { resources.servedBlockedProbe }
+
+    static func disablePeerConnection(in prefs: WKPreferences) throws -> Selector {
+        let setter = NSSelectorFromString("_setPeerConnectionEnabled:")
+        guard prefs.responds(to: setter),
+              let getter = ["_peerConnectionEnabled", "_isPeerConnectionEnabled"].map(NSSelectorFromString)
+                .first(where: { prefs.responds(to: $0) }) else { throw SkinHostError.peerPreference }
+        typealias SetBool = @convention(c) (AnyObject, Selector, ObjCBool) -> Void
+        unsafeBitCast(prefs.method(for: setter), to: SetBool.self)(prefs, setter, false)
+        return getter
+    }
+
+    init(proxyPort: UInt16, rules: WKContentRuleList,
+         makeView: (WKWebViewConfiguration) -> SkinWebView) throws {
+        let config = WKWebViewConfiguration()
+        let prefs = config.preferences
+        let getter = try Self.disablePeerConnection(in: prefs)
+        prefs.javaScriptCanOpenWindowsAutomatically = false
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+        prefs.isFraudulentWebsiteWarningEnabled = false
+        prefs.isElementFullscreenEnabled = false
+        config.allowsAirPlayForMediaPlayback = false
+        config.allowsInlinePredictions = false
+        config.mediaTypesRequiringUserActionForPlayback = .all
+        if #available(macOS 15, *) { config.writingToolsBehavior = .none }
+        let store = WKWebsiteDataStore.nonPersistent()
+        var proxy = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: proxyPort)!))
+        proxy.allowFailover = false
+        store.proxyConfigurations = [proxy]
+        config.websiteDataStore = store
+        resources = SkinResources()
+        config.setURLSchemeHandler(resources, forURLScheme: "vuskin")
+        let content = config.userContentController
+        content.add(rules)
+        Self.installPageMask(in: content)
+        webView = makeView(config)
+        super.init()
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.allowsLinkPreview = false
+        webView.isInspectable = false
+
+        let actual = webView.configuration
+        let proxies = actual.websiteDataStore.proxyConfigurations
+        guard actual.websiteDataStore === store, !store.isPersistent,
+              proxies.count == 1, let installed = proxies.first, installed._nw === proxy._nw, !installed.allowFailover,
+              installed.matchDomains.isEmpty, installed.excludedDomains.isEmpty else { throw SkinHostError.proxy }
+        typealias GetBool = @convention(c) (AnyObject, Selector) -> ObjCBool
+        guard actual.preferences.responds(to: getter),
+              !unsafeBitCast(actual.preferences.method(for: getter), to: GetBool.self)(actual.preferences, getter).boolValue
+        else { throw SkinHostError.peerPreference }
+        guard webView.navigationDelegate === self, webView.uiDelegate === self,
+              actual.userContentController === content,
+              actual.mediaTypesRequiringUserActionForPlayback.contains([.audio, .video]),
+              !webView.allowsLinkPreview, !webView.isInspectable, actual.defaultWebpagePreferences.allowsContentJavaScript,
+              actual.urlSchemeHandler(forURLScheme: "vuskin") === resources,
+              !actual.preferences.javaScriptCanOpenWindowsAutomatically, !actual.preferences.isElementFullscreenEnabled,
+              !actual.preferences.isFraudulentWebsiteWarningEnabled, !actual.allowsAirPlayForMediaPlayback,
+              !actual.allowsInlinePredictions else { throw SkinHostError.configuration }
+        if #available(macOS 15, *), actual.writingToolsBehavior != .none { throw SkinHostError.configuration }
+    }
+
+    static func installPageMask(in content: WKUserContentController) {
+        content.addUserScript(WKUserScript(source: mask, injectionTime: .atDocumentStart,
+                                           forMainFrameOnly: false, in: .page))
+    }
+
+    private static let mask = """
+        (() => {
+          function hide(object, key) {
+            try {
+              while (object && !Object.hasOwn(object, key)) object = Object.getPrototypeOf(object);
+              if (object) Object.defineProperty(object, key, {value: undefined, writable: false, configurable: false});
+            } catch {} // Check every entry even if an earlier descriptor could not be changed.
+          }
+          for (const key of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport']) hide(window, key);
+          hide(window.ServiceWorkerContainer?.prototype, 'register');
+          for (const key of ['sendBeacon', 'serviceWorker', 'mediaDevices']) hide(navigator, key);
+        })();
+        """
+
+    func enableSkinContent() throws {
+        guard webView.configuration.userContentController.userScripts.contains(where: {
+            $0.injectionTime == .atDocumentStart && !$0.isForMainFrameOnly && $0.source == Self.mask
+        }) else { throw SkinHostError.configuration }
+        resources.discard()
+        isVerified = true
+    }
+
+    @discardableResult
+    func load(entry: String, files: [String: SkinResource]) throws -> WKNavigation {
+        guard isVerified else { throw SkinHostError.configuration }
+        let url = try resources.install(entry: entry, files: files)
+        guard let navigation = webView.load(URLRequest(url: url)) else { throw SkinHostError.entry }
+        return navigation
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        let allowed = resources.allowsNavigation(action.request, mainFrame: action.targetFrame?.isMainFrame == true,
+                                                 download: action.shouldPerformDownload)
+        decisionHandler(allowed ? .allow : .cancel)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
+        let allowed = response.isForMainFrame && response.canShowMIMEType && response.response.mimeType == "text/html"
+            && response.response.url?.absoluteString == resources.entry?.absoluteString
+        decisionHandler(allowed ? .allow : .cancel)
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? { nil }
+
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor ([URL]?) -> Void) { completionHandler(nil) }
+
+    func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+                 decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) { decisionHandler(.deny) }
+
+    @available(macOS 27.0, *)
+    @objc(webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:)
+    func webView(_ webView: WKWebView, requestGeolocationPermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo,
+                 decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) { decisionHandler(.deny) }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if webView.url == SkinResources.probe { onProbeNavigation?(.success(())) }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { onProbeNavigation?(.failure(.webContent)) }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        onProbeNavigation?(.failure(.navigation))
+    }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        onProbeNavigation?(.failure(.navigation))
+    }
+}

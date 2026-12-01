@@ -1,0 +1,308 @@
+import Network
+import WebKit
+import XCTest
+@testable import VibeUsage
+
+/// These tests need a GUI login where WebContent and the loopback listener can run.
+@MainActor
+enum SkinWebKitFixture {
+    static func makeHost(in directory: URL, deadline: Duration = .seconds(10),
+                         configure: @escaping (WKWebViewConfiguration) -> Void = { _ in }) throws -> SkinHost {
+        _ = NSApplication.shared
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return SkinHost(store: { WKContentRuleListStore(url: directory) }, deadline: deadline) { config in
+            configure(config)
+            return SkinWebView(frame: NSRect(x: 0, y: 0, width: 360, height: 260), configuration: config)
+        }
+    }
+
+    /// Only the skin's inline script can publish this receipt; polling the native title has a hard deadline.
+    static func waitForTitle(_ title: String, in view: WKWebView) async throws {
+        let end = ContinuousClock.now + .seconds(8)
+        while view.title != title && ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(25)) }
+        guard view.title == title else { throw FixtureError.title(view.title) }
+    }
+
+    enum FixtureError: Error { case title(String?) }
+}
+
+@MainActor
+final class SkinWebKitTests: XCTestCase {
+    private let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+
+    override func setUpWithError() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["VIBE_USAGE_TEST_SKIN_WEBKIT"] == "1",
+                          "Set VIBE_USAGE_TEST_SKIN_WEBKIT=1 in a GUI login.")
+    }
+
+    override func tearDownWithError() throws {
+        if FileManager.default.fileExists(atPath: directory.path) { try FileManager.default.removeItem(at: directory) }
+    }
+
+    func testIdleAndConcurrentOpensShareOneProbeAndRenderLocalResources() async throws {
+        var creations = 0
+        let host = try SkinWebKitFixture.makeHost(in: directory) { _ in creations += 1 }
+        async let idle: Void = host.preflightWhenIdle()
+        async let open = host.prepare()
+        async let preview = host.prepare()
+        let (_, surface, another) = try await (idle, open, preview)
+        XCTAssertFalse(another.webView === surface.webView)
+        XCTAssertEqual(creations, 3) // One probe, one panel, one preview.
+        let target = try SkinLoopbackPort(listening: true)
+        let script = """
+            <img id="image" src="image.png"><script>
+            (async () => {
+              const inline = 6, value = eval('7 * 6');
+              const data = await (await fetch('value.json')).json();
+              const font = await new FontFace('Fixture', 'url(font.ttf)').load();
+              document.fonts.add(font);
+              await image.decode();
+              let network = 'allowed';
+              try { await fetch('http://127.0.0.1:\(target.port)/fixture', {mode:'no-cors'}); }
+              catch { network = 'denied'; }
+              document.title = [inline, value, data.value, font.status, image.naturalWidth, network].join('/');
+            })().catch(e => document.title = e.name + ' ' + e.message);
+            </script>
+            """
+        let font = try XCTUnwrap(Bundle.appResources.url(forResource: "JetBrainsMono-Regular", withExtension: "ttf"))
+        let image = try XCTUnwrap(Bundle.appResources.url(forResource: "menubar-icon", withExtension: "png"))
+        let png = try Data(contentsOf: image)
+        let width = try XCTUnwrap(NSBitmapImageRep(data: png)).pixelsWide
+        try surface.load(entry: "index.html", files: [
+            "index.html": SkinResource(mimeType: "text/html", data: Data(script.utf8)),
+            "value.json": SkinResource(mimeType: "application/json", data: Data(#"{"value":17}"#.utf8)),
+            "font.ttf": SkinResource(mimeType: "font/ttf", data: try Data(contentsOf: font)),
+            "image.png": SkinResource(mimeType: "image/png", data: png)
+        ])
+        try await SkinWebKitFixture.waitForTitle("6/42/17/loaded/\(width)/denied", in: surface.webView)
+        try await Task.sleep(for: .seconds(1))
+        try target.requireSilence()
+    }
+
+    private func expectFailure(_ expected: SkinHostError, deadline: Duration = .seconds(10),
+                               configure: @escaping (WKWebViewConfiguration) -> Void) async throws {
+        var attempts = 0
+        let host = try SkinWebKitFixture.makeHost(in: directory, deadline: deadline) { config in
+            attempts += 1
+            configure(config)
+        }
+        for _ in 0..<2 {
+            do { _ = try await host.prepare(); XCTFail("A damaged view was delivered") }
+            catch { XCTAssertEqual(error as? SkinHostError, expected) }
+        }
+        XCTAssertEqual(attempts, 1)
+    }
+
+    func testOmittedContentRuleListDisablesHost() async throws {
+        try await expectFailure(.ruleProbe) { $0.userContentController.removeAllContentRuleLists() }
+    }
+
+    func testUnmodifiedPeerPreferenceExposesRealConstructorInBothEngineFrames() async throws {
+        _ = NSApplication.shared
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.setURLSchemeHandler(SkinResources(), forURLScheme: "vuskin")
+        SkinSurface.installPageMask(in: config.userContentController)
+        let view = SkinWebView(frame: NSRect(x: 0, y: 0, width: 360, height: 260), configuration: config)
+        view.load(URLRequest(url: SkinResources.probe))
+        do { try await SkinWebKitFixture.waitForTitle("Probe", in: view) }
+        catch { return XCTFail("Engine positive control could not load the probe page: \(error)") }
+        let masked = try await view.callAsyncJavaScript("return window.RTCPeerConnection === undefined;",
+                                                        arguments: [:], contentWorld: .page)
+        XCTAssertEqual(masked as? Bool, true)
+        let script = SkinHost.engineFrames + """
+
+            return {main: typeof window.RTCPeerConnection === 'function',
+                    child: !!child && typeof child.RTCPeerConnection === 'function'};
+            """
+        let reply = try await view.callAsyncJavaScript(script, contentWorld: SkinHost.engineWorld)
+        let frames = try XCTUnwrap(reply as? [String: Bool])
+        XCTAssertEqual(frames["main"], true, "The isolated world cannot see the native constructor in the main frame")
+        XCTAssertEqual(frames["child"], true, "The isolated world cannot see it in the real about:blank child")
+    }
+
+    func testSeparateSurfacesKeepSameOriginLocalStoragePrivate() async throws {
+        let host = try SkinWebKitFixture.makeHost(in: directory)
+        let panel = try await host.prepare()
+        func loadPage(_ surface: SkinSurface) async throws {
+            let html = "<title>Storage fixture</title>"
+            try surface.load(entry: "index.html", files: ["index.html": SkinResource(mimeType: "text/html", data: Data(html.utf8))])
+            try await SkinWebKitFixture.waitForTitle("Storage fixture", in: surface.webView)
+        }
+        try await loadPage(panel)
+        let setAndRead = "localStorage.setItem('key', value); return localStorage.getItem('key');"
+        let read = "return localStorage.getItem('key') ?? 'empty';"
+        func value(_ surface: SkinSurface, _ script: String, _ args: [String: Any] = [:]) async throws -> String? {
+            try await surface.webView.callAsyncJavaScript(script, arguments: args, contentWorld: .page) as? String
+        }
+        let panelValue = try await value(panel, setAndRead, ["value": "panel"])
+        let preview = try await host.prepare()
+        try await loadPage(preview)
+        let previewBeforeWrite = try await value(preview, read)
+        let previewValue = try await value(preview, setAndRead, ["value": "preview"])
+        let panelAfterWrite = try await value(panel, read)
+        XCTAssertEqual(panelValue, "panel")
+        XCTAssertEqual(previewBeforeWrite, "empty")
+        XCTAssertEqual(previewValue, "preview")
+        XCTAssertEqual(panelAfterWrite, "panel")
+    }
+
+    func testEachNewSurfaceRequiresSuccessfulReadback() async throws {
+        var creations = 0
+        let host = try SkinWebKitFixture.makeHost(in: directory) { config in
+            creations += 1
+            if creations == 2 { config.websiteDataStore.proxyConfigurations = [] }
+        }
+        try await host.preflightWhenIdle()
+        for _ in 0..<2 {
+            do { _ = try await host.prepare(); XCTFail("Delivered a surface after a failed readback") }
+            catch { XCTAssertEqual(error as? SkinHostError, .proxy) }
+        }
+        XCTAssertEqual(creations, 2)
+    }
+
+    func testOtherPackagePageMailAndDataNavigationsAreDenied() async throws {
+        final class Observer: NSObject, WKNavigationDelegate {
+            let surface: SkinSurface
+            var decisions: [URL: WKNavigationActionPolicy] = [:]
+            init(_ surface: SkinSurface) { self.surface = surface }
+            func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                         decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+                surface.webView(webView, decidePolicyFor: action) { policy in
+                    if let url = action.request.url { self.decisions[url] = policy }
+                    decisionHandler(.cancel) // A failed assertion must not open a mail client.
+                }
+            }
+        }
+        let host = try SkinWebKitFixture.makeHost(in: directory)
+        let surface = try await host.prepare()
+        let entry = SkinResource(mimeType: "text/html", data: Data("<title>Entry</title>".utf8))
+        try surface.load(entry: "index.html", files: ["index.html": entry, "other.html": entry])
+        let view = surface.webView
+        try await SkinWebKitFixture.waitForTitle("Entry", in: view)
+        let url = try XCTUnwrap(view.url)
+        let observer = Observer(surface)
+        view.navigationDelegate = observer
+        for target in [url.deletingLastPathComponent().appendingPathComponent("other.html"),
+                       URL(string: "mailto:fixture@example.invalid")!, URL(string: "data:text/plain,fixture")!] {
+            view.load(URLRequest(url: target))
+            let deadline = ContinuousClock.now + .seconds(3)
+            while observer.decisions[target] == nil && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(observer.decisions[target], .cancel, target.absoluteString)
+        }
+        XCTAssertEqual(view.url, url)
+    }
+
+    func testRemovingOnlyTheMaskFailsInPageWorld() async throws {
+        let host = try SkinWebKitFixture.makeHost(in: directory) { $0.userContentController.removeAllUserScripts() }
+        do { _ = try await host.prepare(); XCTFail("The unmasked probe passed the page check") }
+        catch SkinHostError.pageEntry(let entry) { XCTAssertTrue(SkinHost.pageEntries.contains(entry)) }
+    }
+
+    func testMissingPageMaskDisablesHost() async throws {
+        try await expectFailure(.pageEntry("WebTransport")) {
+            $0.userContentController.removeAllUserScripts()
+            $0.userContentController.addUserScript(WKUserScript(source: "window.WebTransport = function() {};",
+                injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+    }
+
+    func testPeerVisibleOnlyInIsolatedWorldDisablesHost() async throws {
+        try await expectFailure(.engineMain) {
+            $0.userContentController.addUserScript(WKUserScript(source: "window.RTCPeerConnection = function() {};",
+                injectionTime: .atDocumentStart, forMainFrameOnly: true, in: SkinHost.engineWorld))
+        }
+    }
+
+    func testMissingChildDisablesHost() async throws {
+        try await expectFailure(.engineChild) {
+            // Leave the real iframe detached, so it never gets a browsing context.
+            $0.userContentController.addUserScript(WKUserScript(source: "document.body.appendChild = () => {};",
+                injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: SkinHost.engineWorld))
+        }
+    }
+
+    func testDifferentProxyAtReadbackDisablesHost() async throws {
+        try await expectFailure(.proxy) {
+            var other = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: 1))
+            other.allowFailover = false
+            $0.websiteDataStore.proxyConfigurations = [other]
+        }
+    }
+
+    func testEnabledPeerPreferenceAtReadbackDisablesHost() async throws {
+        try await expectFailure(.peerPreference) {
+            let prefs = $0.preferences
+            let selector = NSSelectorFromString("_setPeerConnectionEnabled:")
+            guard prefs.responds(to: selector) else { return XCTFail("Expected the peer setter for this control") }
+            typealias Setter = @convention(c) (AnyObject, Selector, ObjCBool) -> Void
+            unsafeBitCast(prefs.method(for: selector), to: Setter.self)(prefs, selector, true)
+        }
+    }
+
+    func testMissingRequestReceiptStaysDisabled() async throws {
+        try await expectFailure(.requestReceipt) {
+            // Drop only the request field. A never-settled JS promise can instead be collected by WebKit.
+            let omitReceipt = "Object.defineProperty(Object.prototype, 'request', {set(value) {}});"
+            $0.userContentController.addUserScript(WKUserScript(source: omitReceipt,
+                injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+    }
+
+    func testProbeDeadlineBeforeSilenceCompletesStaysDisabled() async throws {
+        // The one-second silence check cannot finish before this deadline.
+        let host = try SkinWebKitFixture.makeHost(in: directory, deadline: .milliseconds(250))
+        for _ in 0..<2 {
+            do { _ = try await host.prepare(); XCTFail("Delivered a surface after the deadline") }
+            catch { XCTAssertEqual(error as? SkinHostError, .timeout) }
+        }
+    }
+
+    func testResolvedRequestDespiteSilentListenerDisablesHost() async throws {
+        try await expectFailure(.requestReceipt) {
+            let script = """
+                const originalFetch = window.fetch.bind(window);
+                window.fetch = (url, options) => String(url).startsWith('http://127.0.0.1:')
+                    ? Promise.resolve(new Response()) : originalFetch(url, options);
+                """
+            $0.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart,
+                                                               forMainFrameOnly: true))
+        }
+    }
+
+    func testLinkPreviewThatCannotBeDisabledRejectsView() async throws {
+        final class PreviewStuckOn: SkinWebView {
+            override var allowsLinkPreview: Bool { get { true } set {} }
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let host = SkinHost(store: { WKContentRuleListStore(url: self.directory) }) { PreviewStuckOn(frame: .zero, configuration: $0) }
+        do { _ = try await host.prepare(); XCTFail("Delivered a view with link previews") }
+        catch { XCTAssertEqual(error as? SkinHostError, .configuration) }
+    }
+
+    func testConnectionDespiteRejectionDisablesHost() async throws {
+        final class WitnessClient: NSObject, WKScriptMessageHandler {
+            func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+                guard let number = message.body as? Int, let port = UInt16(exactly: number), port > 0 else {
+                    return XCTFail("Missing fixture port")
+                }
+                XCTAssertNoThrow(try SkinHostTests.connectToLoopback(port))
+            }
+        }
+        try await expectFailure(.connectionReceived) {
+            let script = """
+                const originalFetch = window.fetch.bind(window);
+                window.fetch = (url, options) => {
+                  if (String(url).startsWith('http://127.0.0.1:'))
+                    webkit.messageHandlers.witness.postMessage(Number(new URL(url).port));
+                  return originalFetch(url, options);
+                };
+                """
+            $0.userContentController.add(WitnessClient(), name: "witness")
+            $0.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart,
+                                                               forMainFrameOnly: true))
+        }
+    }
+}
