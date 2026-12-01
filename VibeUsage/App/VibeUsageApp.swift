@@ -1,19 +1,12 @@
-import SwiftUI
 import AppKit
 
 @main
-struct VibeUsageApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-
-    var body: some Scene {
-        // AppDelegate owns the status item. Give SwiftUI no window to open or restore.
-        MenuBarExtra("Vibe Usage", isInserted: .constant(false)) { EmptyView() }
-            .commands {
-                CommandGroup(replacing: .appSettings) {
-                    Button("设置…") { appDelegate.showSettings() }
-                        .keyboardShortcut(",", modifiers: .command)
-                }
-            }
+enum VibeUsageApp {
+    @MainActor static func main() {
+        let application = NSApplication.shared
+        let delegate = AppDelegate()
+        application.delegate = delegate
+        withExtendedLifetime(delegate) { application.run() }
     }
 }
 
@@ -29,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         launchedAsLoginItem = LoginLaunch.isLoginItemLaunch()
         // Before any view: the new panel's typefaces.
         AppFonts.registerAppFonts()
+        ApplicationMenu(settingsTarget: self).install(in: NSApp)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -48,7 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
     }
 
-    func showSettings() {
+    @objc func showSettings(_ sender: Any? = nil) {
         SettingsWindowController.shared.show(appState: appState, updaterViewModel: updaterViewModel)
     }
 
