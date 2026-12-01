@@ -74,6 +74,49 @@ struct RangePrefetchTests {
         #expect(f.usage == [.days(30)] && f.activity.count == activityReads)
     }
 
+    /// A skin's usage rules do not depend on the base style: switching the
+    /// style in Settings keeps the period and reads nothing (#192).
+    @Test func switchingTheBaseStyleWithASkinKeepsThePeriodAndReadsNothing() async throws {
+        let f = Fixture()
+        defer { f.clean() }
+        let state = f.state(.classic)
+        state.timeRange = .sevenDays
+        await state.fetchUsageData()
+        try await waitForDashboard { state.activity != nil }
+        state.selectSkin("fixture")
+        let reads = (f.usage.count, f.activity.count)
+
+        for style in [InterfaceStyle.modern, .classic, .modern] {
+            state.selectInterfaceStyle(style)
+            #expect(state.interfaceStyle.current == style && state.timeRange == .sevenDays)
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect((f.usage.count, f.activity.count) == reads)
+        #expect(state.activity != nil)
+    }
+
+    /// While the panel shows, choosing or clearing a skin reads what an open
+    /// reads, so active time does not stay 「加载中」 until the next open (#192).
+    @Test func choosingASkinWhileThePanelShowsReadsWhatAnOpenReads() async throws {
+        let f = Fixture()
+        defer { f.clean() }
+        let state = f.state(.classic)
+        // The classic project filter is left out under the new rules, so the
+        // report for the old parameters is dropped on the switch.
+        state.filters = FilterState(projects: ["A"])
+        await state.panelWillOpen().value
+        try await waitForDashboard { state.activity != nil }
+        let reads = f.activity.count
+
+        state.selectSkin("fixture")
+        try await waitForDashboard { f.activity.count > reads && state.activity != nil }
+        #expect(!state.isLoadingActivity)
+        let skinReads = f.activity.count
+        state.selectSkin(nil)
+        try await waitForDashboard { f.activity.count > skinReads && state.activity != nil }
+        #expect(!state.isLoadingActivity)
+    }
+
     @Test func midnightAfterSelectingASkinDiscardsPendingClassicHourlyReads() async throws {
         let f = Fixture()
         defer { f.clean() }

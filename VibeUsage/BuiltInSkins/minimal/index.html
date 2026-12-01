@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>极简</title>
+<style>
+  :root {
+    --bg: #131619; --text: #E7EBEE; --dim: rgba(231, 235, 238, .62); --faint: rgba(231, 235, 238, .5);
+    --track: rgba(231, 235, 238, .1); --fill: #E7EBEE; --amber: #E7B369; --red: #E8796C;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #F5F5F7; --text: #1D1D1F; --dim: rgba(29, 29, 31, .62); --faint: rgba(29, 29, 31, .5);
+      --track: rgba(29, 29, 31, .1); --fill: #1D1D1F; --amber: #B7791F; --red: #C8483A;
+    }
+  }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); }
+  body {
+    box-sizing: border-box; padding: 24px 28px; display: flex; flex-direction: column;
+    font: 13px -apple-system, "PingFang SC", sans-serif; -webkit-user-select: none; cursor: default;
+  }
+  .num { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-variant-numeric: tabular-nums; }
+  #period { color: var(--dim); }
+  #cost { font-size: 44px; font-weight: 300; line-height: 52px; margin-top: 6px; letter-spacing: -1px; }
+  #tokens { color: var(--dim); margin-top: 2px; }
+  .faded { opacity: .38; }
+  #quota { margin-top: auto; }
+  #quota[hidden] { display: none; }
+  .row { display: flex; justify-content: space-between; align-items: baseline; }
+  #quota-name { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-right: 12px; }
+  .bar { height: 4px; border-radius: 2px; background: var(--track); margin-top: 8px; overflow: hidden; }
+  #quota-fill { height: 100%; width: 0; background: var(--fill); border-radius: 2px; }
+  .amber #quota-fill { background: var(--amber); }
+  .amber #quota-value { color: var(--amber); }
+  .red #quota-fill { background: var(--red); }
+  .red #quota-value { color: var(--red); }
+</style>
+</head>
+<body>
+  <div id="period">—</div>
+  <div id="cost" class="num">—</div>
+  <div id="tokens"><span class="num" id="token-value">—</span> Token</div>
+  <div id="quota" hidden>
+    <div class="row"><span id="quota-name"></span><span id="quota-value" class="num"></span></div>
+    <div class="bar"><div id="quota-fill"></div></div>
+  </div>
+<script>
+const periodNames = { today: '今天', '24h': '24 小时', '7d': '7 天', '30d': '30 天', '90d': '90 天' };
+
+function periodName(period, timezone) {
+  if (!period) return '';
+  if (periodNames[period.id]) return periodNames[period.id];
+  // A custom range: its first and last local day.
+  const day = date => new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', timeZone: timezone })
+    .format(date).replace('月', '/').replace('日', '');
+  const last = new Date(new Date(period.end).getTime() - 1);
+  const first = day(new Date(period.start)), end = day(last);
+  return first === end ? first : first + '–' + end;
+}
+
+function cost(usd) {
+  return '$' + usd.toLocaleString('en-US', usd >= 100
+    ? { maximumFractionDigits: 0 } : { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function tokens(count) {
+  const units = [[1e9, 'B'], [1e6, 'M'], [1e3, 'K']];
+  for (const [size, unit] of units) {
+    if (count >= size) {
+      const value = count / size;
+      return (value >= 100 ? value.toFixed(0) : value >= 10 ? value.toFixed(1) : value.toFixed(2)) + unit;
+    }
+  }
+  return String(count);
+}
+
+// The subscription whose own tightest allowance has the least left.
+function tightest(quota) {
+  let best = null;
+  for (const subscription of quota) {
+    const meters = subscription.meters.concat(subscription.modelMeters);
+    const meter = meters.find(item => item.id === subscription.tightestMeterId);
+    if (!meter || meter.utilization === null) continue;
+    if (!best || meter.utilization > best.meter.utilization) best = { subscription, meter };
+  }
+  return best;
+}
+
+function render(data) {
+  const usage = data.usage;
+  const shown = usage.figuresPeriod || usage.period;
+  document.getElementById('period').textContent = periodName(shown, data.meta.timezone);
+  const costNode = document.getElementById('cost');
+  const tokenNode = document.getElementById('token-value');
+  if (usage.total) {
+    costNode.textContent = cost(usage.total.costUsd);
+    tokenNode.textContent = tokens(usage.total.tokens);
+  } else {
+    costNode.textContent = usage.loading ? '…' : '—';
+    tokenNode.textContent = usage.loading ? '…' : '—';
+  }
+  const faded = usage.figures === 'stale';
+  costNode.classList.toggle('faded', faded);
+  document.getElementById('tokens').classList.toggle('faded', faded);
+
+  const quotaNode = document.getElementById('quota');
+  const pick = tightest(data.quota);
+  quotaNode.hidden = !pick;
+  if (!pick) return;
+  const used = pick.meter.utilization;
+  const remaining = data.meta.quotaDisplayMode === 'remaining';
+  const value = remaining ? 100 - used : used;
+  document.getElementById('quota-name').textContent = pick.subscription.name + ' · ' + pick.meter.label;
+  document.getElementById('quota-value').textContent = Math.round(value) + '% ' + (remaining ? '剩余' : '已用');
+  document.getElementById('quota-fill').style.width = Math.max(0, Math.min(100, value)) + '%';
+  const tone = pick.subscription.alert.tone;
+  quotaNode.className = tone === 'amber' || tone === 'red' ? tone : '';
+}
+
+vibeUsage.onUpdate(render);
+if (vibeUsage.data) render(vibeUsage.data);
+</script>
+</body>
+</html>

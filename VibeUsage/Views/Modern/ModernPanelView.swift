@@ -25,19 +25,27 @@ final class ModernPanelLayout {
 
 /// Root of the menu-bar panel: the classic dashboard or the new panel,
 /// following `interfaceStyle` live, so switching the style swaps the panel
-/// without a restart.
+/// without a restart. A selected skin takes the whole panel while its view
+/// is loading or shown; otherwise (none, or this open fell back) the base
+/// style's panel shows.
 struct PanelRootView: View {
     @Environment(AppState.self) private var appState
     let layout: ModernPanelLayout
+    /// Nil while web skins are switched off (`SkinFeature`).
+    var skin: SkinPanel?
     /// The new panel's preferred height; the classic panel is fixed-size.
     var onModernHeightChange: (CGFloat) -> Void = { _ in }
 
     var body: some View {
-        switch appState.interfaceStyle.current {
-        case .classic:
-            PopoverView()
-        case .modern:
-            ModernPanelView(maxHeight: layout.maxHeight, onPreferredHeightChange: onModernHeightChange)
+        if let skin, skin.phase != .base {
+            SkinPanelView(skin: skin)
+        } else {
+            switch appState.interfaceStyle.current {
+            case .classic:
+                PopoverView()
+            case .modern:
+                ModernPanelView(maxHeight: layout.maxHeight, onPreferredHeightChange: onModernHeightChange)
+            }
         }
     }
 }

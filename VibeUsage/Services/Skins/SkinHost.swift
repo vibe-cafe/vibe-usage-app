@@ -48,6 +48,13 @@ final class SkinHost {
         if let failure { throw failure }
     }
 
+    /// Drops the verified surface an idle preflight keeps for the first
+    /// `prepare()` (the skin was deselected before any open), so no view stays
+    /// alive for nothing. A later preflight verifies a new one.
+    func releaseIdleSurface() {
+        if case .ready = first { first = .pending }
+    }
+
     func prepare() async throws -> SkinSurface {
         try await preflightWhenIdle()
         if let failure { throw failure }

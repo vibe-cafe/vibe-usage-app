@@ -62,22 +62,43 @@ enum MenuBarPanelGeometry {
     }
 }
 
+/// The size the popover panel should have.
+enum PopoverPanelSize {
+    static let baseWidth: CGFloat = 520
+    /// The classic panel's fixed height.
+    static let classicHeight: CGFloat = 620
+
+    /// A skin's own size while it owns the panel (its manifest's width; its
+    /// height capped by the screen like the new panel's), else the base
+    /// style's: classic 520 × 620, the new panel 520 wide at the height its
+    /// content asked for.
+    static func target(skin: CGSize?, style: InterfaceStyle, modernHeight: CGFloat, maxHeight: CGFloat) -> NSSize {
+        if let skin { return NSSize(width: skin.width, height: min(skin.height, maxHeight)) }
+        switch style {
+        case .classic: return NSSize(width: baseWidth, height: classicHeight)
+        case .modern: return NSSize(width: baseWidth, height: min(modernHeight, maxHeight))
+        }
+    }
+}
+
 /// Frame changes of the popover panel. Kept apart from `MenuBarController`
 /// so they can be checked on an off-screen panel.
 @MainActor
 enum PopoverPanelResize {
-    /// Sets the panel's height and keeps its top edge, so it grows and
-    /// shrinks downward. The open/close animation scales the content layer
-    /// around its top-right corner; AppKit lays a resized layer out for its
-    /// default anchor, so the resize happens with that anchor and ours is put
-    /// back afterwards.
-    static func setHeight(_ height: CGFloat, width: CGFloat, of panel: NSWindow) {
-        guard height > 0, abs(panel.frame.height - height) > 0.5 else { return }
+    /// Sets the panel's size and keeps its top-right corner (under the
+    /// menu-bar icon), so it grows downward and to the left. A width change
+    /// at the same height counts too (two skins of equal height). The
+    /// open/close animation scales the content layer around its top-right
+    /// corner; AppKit lays a resized layer out for its default anchor, so the
+    /// resize happens with that anchor and ours is put back afterwards.
+    static func resize(_ panel: NSWindow, width: CGFloat, height: CGFloat) {
+        guard height > 0, width > 0,
+              abs(panel.frame.height - height) > 0.5 || abs(panel.frame.width - width) > 0.5 else { return }
         let layer = panel.contentView?.layer
         let anchor = layer?.anchorPoint ?? .zero
         if let layer { setAnchorPoint(.zero, for: layer) }
         let frame = panel.frame
-        panel.setFrame(NSRect(x: frame.minX, y: frame.maxY - height, width: width, height: height), display: true)
+        panel.setFrame(NSRect(x: frame.maxX - width, y: frame.maxY - height, width: width, height: height), display: true)
         if let layer { setAnchorPoint(anchor, for: layer) }
         panel.invalidateShadow()
     }
@@ -315,9 +336,9 @@ final class MenuBarController: NSObject {
         panel?.level = (settingsWindowVisible || updateSessionVisible) ? .normal : .popUpMenu
     }
 
-    private static let panelWidth: CGFloat = 520
+    private static let panelWidth = PopoverPanelSize.baseWidth
     /// The classic panel's fixed height.
-    private static let panelHeight: CGFloat = 620
+    private static let panelHeight = PopoverPanelSize.classicHeight
     private static let panelTopGap: CGFloat = 6
     private static let panelEdgeInset: CGFloat = 8
     private static let classicCornerRadius: CGFloat = 12
@@ -338,16 +359,21 @@ final class MenuBarController: NSObject {
     /// the new panel appears at its final height.
     private var panelHost: NSView?
     private var modernResizeScheduled = false
+    /// The skin branch; nil while web skins are switched off (`SkinFeature`).
+    private let skinPanel: SkinPanel?
+    private var skinResizeScheduled = false
 
-    init(appState: AppState, updaterViewModel: UpdaterViewModel) {
+    init(appState: AppState, updaterViewModel: UpdaterViewModel, skinPanel: SkinPanel? = nil) {
         self.appState = appState
         self.updaterViewModel = updaterViewModel
+        self.skinPanel = skinPanel
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         super.init()
 
         configureStatusItem()
         observeStateChanges()
         observeInterfaceStyle()
+        observeSkinSize()
 
         // Popup sits at .popUpMenu level (above everything) normally. Lower to
         // .normal while Settings is visible so clicking/dragging Settings can
@@ -475,14 +501,35 @@ final class MenuBarController: NSObject {
     private func applyStyleChrome() {
         guard let panel else { return }
         switch appState.interfaceStyle.current {
-        case .classic:
-            panel.contentView?.layer?.cornerRadius = Self.classicCornerRadius
-            resizePanel(to: Self.panelHeight)
-        case .modern:
-            panel.contentView?.layer?.cornerRadius = ModernTheme.panelCornerRadius
-            if let height = modernPreferredHeight {
-                resizePanel(to: min(height, modernLayout.maxHeight))
+        case .classic: panel.contentView?.layer?.cornerRadius = Self.classicCornerRadius
+        case .modern: panel.contentView?.layer?.cornerRadius = ModernTheme.panelCornerRadius
+        }
+        resizePanel()
+    }
+
+    /// A skin took the panel, changed or left it: the size follows on the
+    /// next run-loop turn and is read then, so a report that arrives late
+    /// (an older skin's, or the base panel's while a skin shows) never wins.
+    private func observeSkinSize() {
+        guard let skinPanel else { return }
+        withObservationTracking {
+            _ = skinPanel.size
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.scheduleSkinResize()
+                self.observeSkinSize()
             }
+        }
+    }
+
+    private func scheduleSkinResize() {
+        guard !skinResizeScheduled else { return }
+        skinResizeScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.skinResizeScheduled = false
+            self.resizePanel()
         }
     }
 
@@ -550,6 +597,9 @@ final class MenuBarController: NSObject {
         // products are read on their usual per-provider interval. Before
         // positioning, so the new panel is sized for the reset content.
         appState.panelWillOpen()
+        // A selected skin takes the panel (its view is built on the first
+        // open), so the panel is placed at the skin's size.
+        skinPanel?.panelWillOpen()
         positionPanel(panel)
 
         // Keep activation policy reconciliation centralized. The app is
@@ -566,6 +616,7 @@ final class MenuBarController: NSObject {
     private func closePanel() {
         guard let panel, panel.isVisible, !isAnimating else { return }
         appState.rateLimitPanelVisibilityChanged(visible: false)
+        skinPanel?.panelDidClose()
         animateClose(panel) { [weak self] in
             panel.orderOut(nil)
             ActivationCoordinator.shared.popupDidClose()
@@ -589,7 +640,7 @@ final class MenuBarController: NSObject {
         // root never imposes a minimum height, so the pinning constraints can
         // always follow the window.
         let rootView = AnyView(
-            PanelRootView(layout: modernLayout) { [weak self] height in
+            PanelRootView(layout: modernLayout, skin: skinPanel) { [weak self] height in
                 self?.modernHeightDidChange(height)
             }
             .environment(appState)
@@ -656,23 +707,20 @@ final class MenuBarController: NSObject {
             topGap: Self.panelTopGap,
             bottomInset: Self.panelEdgeInset
         )
-        var height = Self.panelHeight
-        if appState.interfaceStyle.current == .modern {
+        if skinPanel?.size == nil, appState.interfaceStyle.current == .modern {
             // A synchronous pass reports the current content's height (the
             // report only records it; nothing resizes inside the layout).
             panelHost?.layoutSubtreeIfNeeded()
-            height = min(modernPreferredHeight ?? panel.frame.height, modernLayout.maxHeight)
         }
+        let size = panelSize(for: panel)
         let topLeft = MenuBarPanelGeometry.topLeftPoint(
             anchorFrame: placement.anchor,
-            panelSize: NSSize(width: Self.panelWidth, height: height),
+            panelSize: size,
             visibleFrame: placement.visibleFrame,
             topGap: Self.panelTopGap,
             edgeInset: Self.panelEdgeInset
         )
-        if abs(panel.frame.height - height) > 0.5 {
-            resizePanel(to: height)
-        }
+        PopoverPanelResize.resize(panel, width: size.width, height: size.height)
         panel.setFrameTopLeftPoint(topLeft)
     }
 
@@ -687,17 +735,26 @@ final class MenuBarController: NSObject {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.modernResizeScheduled = false
-            guard self.appState.interfaceStyle.current == .modern,
-                  let height = self.modernPreferredHeight else { return }
-            self.resizePanel(to: min(height, self.modernLayout.maxHeight))
+            // A skin owns the panel: its size, not this report, decides.
+            guard self.skinPanel?.size == nil, self.appState.interfaceStyle.current == .modern,
+                  self.modernPreferredHeight != nil else { return }
+            self.resizePanel()
         }
     }
 
-    /// Changes the panel's height and keeps its top edge where it is, so the
-    /// panel grows and shrinks downward.
-    private func resizePanel(to height: CGFloat) {
+    private func panelSize(for panel: NSWindow) -> NSSize {
+        PopoverPanelSize.target(
+            skin: skinPanel?.size, style: appState.interfaceStyle.current,
+            modernHeight: modernPreferredHeight ?? panel.frame.height, maxHeight: modernLayout.maxHeight
+        )
+    }
+
+    /// Gives the panel the size it should have now, keeping its top-right
+    /// corner where it is.
+    private func resizePanel() {
         guard let panel else { return }
-        PopoverPanelResize.setHeight(height, width: Self.panelWidth, of: panel)
+        let size = panelSize(for: panel)
+        PopoverPanelResize.resize(panel, width: size.width, height: size.height)
     }
 
     private func statusItemButtonScreenFrame() -> NSRect? {

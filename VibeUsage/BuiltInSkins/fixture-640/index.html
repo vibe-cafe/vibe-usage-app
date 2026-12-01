@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>fixture</title>
+<style>
+  html, body { margin: 0; height: 100%; }
+  body { box-sizing: border-box; padding: 20px; border: 4px solid #FF8A3C; background: #3F2410; color: #fff;
+         font: 13px -apple-system, sans-serif; }
+  h1 { margin: 0 0 12px; font-size: 22px; font-weight: 500; }
+</style>
+</head>
+<body>
+<h1>夹具 640 × 420</h1>
+<div id="period">—</div>
+<div id="cost">—</div>
+<script>
+// Test receipts go to the title: how many full snapshots arrived, whether
+// each is deep-frozen, is `vibeUsage.data` and replaces the previous one.
+let updates = 0, previous = null;
+const deepFrozen = value => !value || typeof value !== 'object'
+  || (Object.isFrozen(value) && Object.keys(value).every(key => deepFrozen(value[key])));
+vibeUsage.onUpdate(data => {
+  updates += 1;
+  document.getElementById('period').textContent = data.usage.period.id;
+  document.getElementById('cost').textContent = data.usage.total ? '$' + data.usage.total.costUsd.toFixed(2) : '—';
+  document.title = JSON.stringify({
+    updates, frozen: deepFrozen(data), current: data === vibeUsage.data, replaced: data !== previous,
+    period: data.usage.period.id, keys: Object.keys(data).sort().join(','),
+    version: vibeUsage.interfaceVersion, capabilities: vibeUsage.capabilities.join(','),
+  });
+  previous = data;
+});
+</script>
+</body>
+</html>

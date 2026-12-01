@@ -18,7 +18,10 @@ let package = Package(
             path: "VibeUsage",
             exclude: ["Info.plist"],
             resources: [
-                .process("Resources")
+                .process("Resources"),
+                // Copied as a tree: every skin keeps its own folder, so their
+                // `manifest.json` files never collide (`.process` flattens).
+                .copy("BuiltInSkins")
             ]
         ),
         .testTarget(
