@@ -129,6 +129,52 @@ final class SkinWebKitTests: XCTestCase {
         XCTAssertEqual(second["replaced"] as? Bool, true)
     }
 
+    /// #193: the shipped 「全部数据（开发参考）」 skin, loaded by the panel
+    /// through the real host, draws one row per field of the snapshot it was
+    /// pushed, with its value, in each of the six states.
+    func testAllDataSkinShowsEveryFieldOfEachState() async throws {
+        let states = try await AllDataStates.make()
+        let host = try SkinWebKitFixture.makeHost(in: directory)
+        let library = SkinLibrary(root: directory.appending(path: "Library"),
+                                  builtIns: BuiltInSkins.folders(includingFixtures: false), interface: .current)
+        let read = """
+            const rows = [...document.querySelectorAll('tr[data-path]')];
+            if (!rows.length) return null;
+            return JSON.stringify({
+              rows: rows.map(row => [row.dataset.path, JSON.parse(row.cells[1].textContent)]),
+              payload: { interfaceVersion: vibeUsage.interfaceVersion, capabilities: vibeUsage.capabilities,
+                         data: vibeUsage.data },
+            });
+            """
+        for entry in states.entries {
+            let panel = SkinPanel(appState: entry.state, library: library, host: host,
+                                  updateVersion: { entry.update }, appearance: { .dark })
+            await panel.refreshList()
+            panel.select(AllDataSkin.id)
+            panel.panelWillOpen()
+            let end = ContinuousClock.now + .seconds(12)
+            while panel.phase != .ready && ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(25)) }
+            XCTAssertEqual(panel.phase, .ready, entry.name)
+            let view = try XCTUnwrap(panel.surface?.view as? WKWebView)
+            var shown: String?
+            let drawn = ContinuousClock.now + .seconds(5)
+            while shown == nil && ContinuousClock.now < drawn {
+                shown = try await view.callAsyncJavaScript(read, contentWorld: .page) as? String
+                if shown == nil { try await Task.sleep(for: .milliseconds(25)) }
+            }
+            let json = try XCTUnwrap(shown, entry.name)
+            let page = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+            let rows = try AllDataSkin.rows(String(decoding: try JSONSerialization.data(withJSONObject: page["rows"] ?? []),
+                                                   as: UTF8.self))
+            let payload = try JSONSerialization.data(withJSONObject: page["payload"] ?? [:])
+            XCTAssertNil(AllDataSkin.mismatch(rows, payload), entry.name)
+            XCTAssertEqual(AllDataSkin.unmet(entry, in: rows), [], entry.name)
+            panel.panelDidClose()
+            panel.select(nil)
+        }
+        await states.finish()
+    }
+
     /// #195, the real heartbeat: it runs in a world of its own but on the
     /// page's one script thread. A page that answers keeps the panel past two
     /// beats; once its script loops forever, two beats go unanswered and the

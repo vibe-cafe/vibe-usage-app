@@ -60,17 +60,113 @@ final class StubSkinHost: SkinViewHost {
     func releaseIdleSurface() { releases += 1 }
 }
 
+/// A clock that moves only when a test moves it: the panel's push spacing
+/// and quota tick without waiting in real time.
+final class ManualClock: Clock, @unchecked Sendable {
+    struct Instant: InstantProtocol {
+        let offset: Duration
+        func advanced(by duration: Duration) -> Instant { Instant(offset: offset + duration) }
+        func duration(to other: Instant) -> Duration { other.offset - offset }
+        static func < (lhs: Instant, rhs: Instant) -> Bool { lhs.offset < rhs.offset }
+    }
+
+    private struct Sleeper {
+        let id: Int
+        let deadline: Instant
+        let continuation: CheckedContinuation<Void, any Error>
+    }
+
+    private let lock = NSLock()
+    private var current = Instant(offset: .zero)
+    private var sleepers: [Sleeper] = []
+    private var cancelledEarly: Set<Int> = []
+    private var nextID = 0
+
+    var now: Instant { locked { current } }
+    var minimumResolution: Duration { .zero }
+    /// Tasks waiting on this clock.
+    var sleeping: Int { locked { sleepers.count } }
+
+    func sleep(until deadline: Instant, tolerance: Duration?) async throws {
+        let id = locked {
+            nextID += 1
+            return nextID
+        }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                let outcome: Result<Void, any Error>? = locked {
+                    if cancelledEarly.remove(id) != nil { return .failure(CancellationError()) }
+                    if !(current < deadline) { return .success(()) }
+                    sleepers.append(Sleeper(id: id, deadline: deadline, continuation: continuation))
+                    return nil
+                }
+                if let outcome { continuation.resume(with: outcome) }
+            }
+        } onCancel: {
+            let sleeper: Sleeper? = locked {
+                guard let index = sleepers.firstIndex(where: { $0.id == id }) else {
+                    cancelledEarly.insert(id)
+                    return nil
+                }
+                return sleepers.remove(at: index)
+            }
+            sleeper?.continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    /// Moves time on and wakes every task due by then.
+    func advance(by duration: Duration) {
+        let due: [Sleeper] = locked {
+            current = current.advanced(by: duration)
+            let due = sleepers.filter { !(current < $0.deadline) }
+            sleepers.removeAll { !(current < $0.deadline) }
+            return due
+        }
+        due.forEach { $0.continuation.resume() }
+    }
+
+    private func locked<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+}
+
+private final class NoZCodeKeyStore: ZCodeAPIKeyStoring {
+    func load(for region: ZCodeQuotaRegion) throws -> String? { nil }
+    func store(_ value: String?, for region: ZCodeQuotaRegion) throws {}
+}
+
 @MainActor
 final class SkinPanelFixture {
     final class Reads {
         var usage = 0
         var activity = 0
+        /// Holds the activity answer until opened.
+        var activityGate: AsyncGate?
+        /// Holds the usage answer until opened.
+        var usageGate: AsyncGate?
+        /// The usage read fails (offline, a server error).
+        var usageFails = false
+    }
+
+    /// What the panel reads that a test moves: the instant, the system
+    /// appearance and Sparkle's offer.
+    final class Inputs {
+        /// Whole seconds, so instants and pace come out exact.
+        var now = Date(timeIntervalSinceReferenceDate: Date.timeIntervalSinceReferenceDate.rounded(.down))
+        var appearance = SkinData.Appearance.dark
+        var update: String?
     }
 
     let domain = TestPreferences.makeDomain("SkinPanel")
     let root = FileManager.default.temporaryDirectory.appending(path: "SkinPanel-\(UUID().uuidString)")
     let host = StubSkinHost()
     let reads = Reads()
+    let inputs = Inputs()
+    let clock = ManualClock()
+    /// Day changes go here only, never to the process's other tests.
+    let notifications = NotificationCenter()
     let state: AppState
     let panel: SkinPanel
     var defaults: UserDefaults { UserDefaults(suiteName: domain)! }
@@ -79,16 +175,25 @@ final class SkinPanelFixture {
     static let wide = "vibe-usage.fixture-640"
 
     init(style: InterfaceStyle = .modern, savedSkin: String? = nil, loadTimeout: Duration = .seconds(3),
-         heartbeat: Duration = .seconds(1)) {
+         heartbeat: Duration = .seconds(1), providers: [ProviderRateLimit.Provider] = []) {
         let preference = InterfaceStylePreference(domain: domain, rollout: .externalTest)
         preference.select(style)
-        if let savedSkin { UserDefaults(suiteName: domain)!.set(savedSkin, forKey: AppState.selectedSkinKey) }
+        let defaults = UserDefaults(suiteName: domain)!
+        if let savedSkin { defaults.set(savedSkin, forKey: AppState.selectedSkinKey) }
+        if !providers.isEmpty {
+            defaults.set(true, forKey: QuotaSelectionPreferences.initializedKey)
+            defaults.set(providers.map(\.rawValue), forKey: QuotaSelectionPreferences.selectedIDsKey)
+            defaults.set(providers.map(\.rawValue), forKey: QuotaSelectionPreferences.orderKey)
+        }
         let reads = reads
-        let now = Date()
+        let inputs = inputs
+        let now = inputs.now
         state = AppState(
             initialConfig: VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test"), loadConfig: { nil },
             usageFetcher: { _, _, _ in
                 reads.usage += 1
+                await reads.usageGate?.wait()
+                if reads.usageFails { throw URLError(.notConnectedToInternet) }
                 let row = UsageBucket(source: "codex", model: "gpt", project: "p", hostname: "mac",
                                       bucketStart: now.formatted(.iso8601), inputTokens: 10, outputTokens: 0,
                                       cacheCreation5mTokens: nil, cacheCreation1hTokens: nil, cachedInputTokens: 0,
@@ -97,15 +202,23 @@ final class SkinPanelFixture {
             },
             activityFetcher: { _, _, _, _, _ in
                 reads.activity += 1
+                await reads.activityGate?.wait()
                 return UsageActivity(activeSeconds: 60, workSeconds: 60, parallel: 1, series: [],
                                      firstBucketStart: "2020-01-01T00:00:00Z")
             },
-            quotaDefaults: UserDefaults(suiteName: domain)!, interfaceStyle: preference
+            quotaDefaults: defaults, zCodeAPIKeyStore: NoZCodeKeyStore(),
+            quotaProductDiscoverer: {
+                QuotaProductRegistry.catalog.map { QuotaProduct(provider: $0.0, availability: $0.1, isDetected: true) }
+            },
+            interfaceStyle: preference, notificationCenter: notifications
         )
+        state.usageNow = { inputs.now }
+        if !providers.isEmpty { state.initializeQuotaProducts() }
         panel = SkinPanel(
             appState: state,
             library: SkinLibrary(root: root, builtIns: BuiltInSkins.folders(includingFixtures: true), interface: .current),
-            host: host, appearance: { .dark }, loadTimeout: loadTimeout, heartbeat: heartbeat
+            host: host, updateVersion: { inputs.update }, appearance: { inputs.appearance },
+            loadTimeout: loadTimeout, heartbeat: heartbeat, pushClock: clock, notificationCenter: notifications
         )
     }
 
@@ -113,6 +226,30 @@ final class SkinPanelFixture {
         panel.panelDidClose()
         TestPreferences.remove(domain)
         try? FileManager.default.removeItem(at: root)
+    }
+
+    /// Lets woken tasks and observation callbacks run.
+    func settle() async {
+        try? await Task.sleep(for: .milliseconds(20))
+    }
+
+    /// Moves the push clock on, once every task waiting on it is in place.
+    func advance(_ duration: Duration) async {
+        await settle()
+        clock.advance(by: duration)
+        await settle()
+    }
+
+    /// Snapshot number `count`, once the 250 ms spacing has passed.
+    func push(_ count: Int, on surface: StubSkinSurface) async throws -> [String: Any] {
+        await advance(.milliseconds(250))
+        try await waitForDashboard { surface.delivered.count >= count }
+        #expect(surface.delivered.count == count)
+        return try surface.lastData()
+    }
+
+    func later(_ seconds: TimeInterval) {
+        inputs.now = inputs.now.addingTimeInterval(seconds)
     }
 
     /// Selects `id` and opens the panel until the page reported ready.
@@ -545,18 +682,23 @@ struct SkinPanelTests {
         let f = SkinPanelFixture()
         defer { f.clean() }
         let surface = try await f.showReady(SkinPanelFixture.narrow)
-        let first = ContinuousClock.now
         #expect(surface.delivered.count == 1)
 
         for mode in [QuotaDisplayMode.remaining, .used, .remaining] {
             f.state.interfaceStyle.quotaDisplayMode = mode
         }
+        await f.advance(.milliseconds(249))
+        #expect(surface.delivered.count == 1)
+        await f.advance(.milliseconds(1))
         try await waitForDashboard { surface.delivered.count == 2 }
-        #expect(ContinuousClock.now - first >= .milliseconds(240))
         let meta = try #require(try surface.lastData()["meta"] as? [String: Any])
         #expect(meta["quotaDisplayMode"] as? String == "remaining")
-        try await Task.sleep(for: .milliseconds(400))
+        await f.advance(.seconds(1))
         #expect(surface.delivered.count == 2)
+
+        // Quiet for longer than the spacing: the next change goes out at once.
+        f.state.syncStatus = .syncing
+        try await waitForDashboard { surface.delivered.count == 3 }
     }
 
     @Test func closingDropsAPendingPushAndReopeningPushesTheLatest() async throws {
@@ -587,7 +729,7 @@ struct SkinPanelTests {
         let surface = try await f.showReady(SkinPanelFixture.narrow)
         f.state.syncStatus = .syncing
         f.panel.dataDidChange()
-        try await waitForDashboard { surface.delivered.count == 2 }
+        _ = try await f.push(2, on: surface)
         f.panel.panelDidClose()
         f.panel.panelWillOpen()
         #expect(surface.delivered.count == 3)
@@ -606,5 +748,323 @@ struct SkinPanelTests {
         f.panel.dataDidChange()
         try await Task.sleep(for: .milliseconds(300))
         #expect(surface.delivered.count == 1)
+    }
+
+    // MARK: Blocks (#193)
+    //
+    // Each test moves the snapshot's instant on before its change: a block
+    // worked out again carries the new instant (`usage.period.end` of the
+    // rolling or today period is that instant), a kept one the old.
+
+    @Test func anActivityReadThatEndsPushesTheActivityAndKeepsTheUsage() async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        let gate = AsyncGate()
+        f.reads.activityGate = gate
+        f.state.timeRange = .today
+        await f.state.fetchUsageData()
+        #expect(f.state.isLoadingActivity)
+        let surface = try await f.showReady(SkinPanelFixture.narrow)
+        let first = try surface.lastData()
+        #expect(try Self.block(first, "activity")["loading"] as? Bool == true)
+        #expect(try Self.block(first, "activity")["available"] as? Bool == false)
+
+        f.later(60)
+        await gate.open()
+        let second = try await f.push(2, on: surface)
+        let activity = try Self.block(second, "activity")
+        #expect(activity["loading"] as? Bool == false && activity["available"] as? Bool == true)
+        #expect(activity["activeSeconds"] as? Int == 60)
+        try Self.expectKept("usage", from: first, in: second)
+        #expect(try Self.block(second, "meta")["generatedAt"] as? String == Self.iso(f.inputs.now))
+    }
+
+    /// A refresh of figures already shown that fails changes no value the
+    /// usage block reads but the count of finished reads; a later success
+    /// clears the error again. Each read is held until whatever its start
+    /// changed has gone out, as with a real network read.
+    @Test func aRefreshThatFailsOrSucceedsWhileShownPushesTheUsage() async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        await f.state.fetchUsageData()
+        let surface = try await f.showReady(SkinPanelFixture.narrow)
+        let first = try Self.block(try surface.lastData(), "usage")
+        #expect(first["figures"] as? String == "fresh" && first["error"] is NSNull)
+
+        func refresh(failing: Bool) async throws -> [String: Any] {
+            let gate = AsyncGate()
+            f.reads.usageGate = gate
+            f.reads.usageFails = failing
+            let read = Task { await f.state.fetchUsageData() }
+            await f.advance(.seconds(1))
+            let count = surface.delivered.count
+            f.later(60)
+            await gate.open()
+            await read.value
+            return try Self.block(try await f.push(count + 1, on: surface), "usage")
+        }
+
+        let failed = try await refresh(failing: true)
+        #expect(failed["error"] as? String == "readFailed")
+        #expect(failed["figures"] as? String == "fresh" && failed["total"] as? NSDictionary == first["total"] as? NSDictionary)
+
+        let refreshed = try await refresh(failing: false)
+        #expect(refreshed["error"] is NSNull && refreshed["figures"] as? String == "fresh")
+        #expect((refreshed["period"] as? [String: Any])?["end"] as? String == Self.iso(f.inputs.now))
+    }
+
+    /// One change touching two blocks goes out with both new, not one now
+    /// and the other a push later.
+    @Test func aChangeToTwoBlocksPushesBothAtOnce() async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        let surface = try await f.showReady(SkinPanelFixture.narrow)
+        #expect(try Self.period(try surface.lastData())["id"] as? String == "24h")
+        // Past the spacing, so the change goes out at once.
+        await f.advance(.seconds(1))
+        f.state.timeRange = .sevenDays
+        try await waitForDashboard { surface.delivered.count == 2 }
+        let data = try surface.lastData()
+        #expect(try Self.period(data)["id"] as? String == "7d")
+        #expect((try Self.block(data, "activity")["series"] as? [Any])?.count == 7)
+        await f.advance(.seconds(1))
+        #expect(surface.delivered.count == 2)
+    }
+
+    @Test func aQuotaReadStateChangePushesTheQuotaAndKeepsTheUsage() async throws {
+        let f = SkinPanelFixture(providers: [.claudeCode])
+        defer { f.clean() }
+        let surface = try await f.showReady(SkinPanelFixture.narrow)
+        let first = try surface.lastData()
+        #expect((try Self.quota(first)["read"] as? [String: Any])?["reason"] as? String == "notRead")
+
+        f.later(60)
+        f.state.rateLimits = [Self.claude(now: f.inputs.now, pausedInCN: true)]
+        let second = try await f.push(2, on: surface)
+        let read = try #require(try Self.quota(second)["read"] as? [String: Any])
+        #expect(read["state"] as? String == "paused" && read["reason"] as? String == "egressRegionUnsupported")
+        #expect(read["source"] as? String == "cache" && read["refreshing"] as? Bool == false)
+        try Self.expectKept("usage", from: first, in: second)
+
+        f.state.isClaudeRateLimitRefreshing = true
+        let third = try await f.push(3, on: surface)
+        #expect((try Self.quota(third)["read"] as? [String: Any])?["refreshing"] as? Bool == true)
+        try Self.expectKept("usage", from: first, in: third)
+    }
+
+    @Test func theQuotaPaceTickWorksOutTheQuotaAloneEvery30Seconds() async throws {
+        let f = SkinPanelFixture(providers: [.claudeCode])
+        defer { f.clean() }
+        f.state.rateLimits = [Self.claude(now: f.inputs.now)]
+        let surface = try await f.showReady(SkinPanelFixture.narrow)
+        let first = try surface.lastData()
+        #expect(try Self.meter(first)["expectedUtilization"] as? Double == 60)
+        let reads = (f.reads.usage, f.reads.activity)
+
+        f.later(30 * 60)
+        await f.advance(.seconds(29))
+        #expect(surface.delivered.count == 1)
+        await f.advance(.seconds(1))
+        try await waitForDashboard { surface.delivered.count == 2 }
+        let second = try surface.lastData()
+        // Half an hour later in a five-hour window that ends in two hours.
+        #expect(try Self.meter(second)["expectedUtilization"] as? Double == 70)
+        #expect(try Self.block(second, "meta")["generatedAt"] as? String == Self.iso(f.inputs.now))
+        try Self.expectKept("usage", from: first, in: second)
+        try Self.expectKept("activity", from: first, in: second)
+        #expect((f.reads.usage, f.reads.activity) == reads)
+
+        await f.advance(.seconds(30))
+        try await waitForDashboard { surface.delivered.count == 3 }
+    }
+
+    @Test func theUsedOrRemainingPreferencePushesMetaAndKeepsTheUsage() async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        let surface = try await f.showReady(SkinPanelFixture.narrow)
+        let first = try surface.lastData()
+        f.later(60)
+        f.state.interfaceStyle.quotaDisplayMode = .remaining
+        let second = try await f.push(2, on: surface)
+        #expect(try Self.block(second, "meta")["quotaDisplayMode"] as? String == "remaining")
+        try Self.expectKept("usage", from: first, in: second)
+    }
+
+    @Test func theSystemAppearancePushesMetaAndKeepsTheUsage() async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        let surface = try await f.showReady(SkinPanelFixture.narrow)
+        let first = try surface.lastData()
+        #expect(try Self.block(first, "meta")["appearance"] as? String == "dark")
+        f.later(60)
+        f.inputs.appearance = .light
+        f.panel.dataDidChange([.meta])
+        let second = try await f.push(2, on: surface)
+        #expect(try Self.block(second, "meta")["appearance"] as? String == "light")
+        try Self.expectKept("usage", from: first, in: second)
+    }
+
+    @Test func aSyncStateChangePushesTheSyncAndKeepsTheUsage() async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        let surface = try await f.showReady(SkinPanelFixture.narrow)
+        let first = try surface.lastData()
+        #expect(try Self.block(first, "sync")["state"] as? String == "idle")
+        f.later(60)
+        f.state.syncStatus = .syncing
+        let second = try await f.push(2, on: surface)
+        #expect(try Self.block(second, "sync")["state"] as? String == "syncing")
+        try Self.expectKept("usage", from: first, in: second)
+        f.state.syncStatus = .error("x")
+        let third = try await f.push(3, on: surface)
+        #expect(try Self.block(third, "sync")["state"] as? String == "failed")
+    }
+
+    /// Sparkle publishes a found update and its withdrawal (no update,
+    /// skipped, installed) alike; the app hands both on as the `app` block.
+    @Test func aFoundOrWithdrawnUpdatePushesTheAppBlockAndKeepsTheUsage() async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        let surface = try await f.showReady(SkinPanelFixture.narrow)
+        let first = try surface.lastData()
+        #expect(try Self.block(first, "app")["updateAvailable"] as? Bool == false)
+        f.later(60)
+        f.inputs.update = "0.10.0"
+        f.panel.dataDidChange([.app])
+        let found = try await f.push(2, on: surface)
+        #expect(try Self.block(found, "app")["updateAvailable"] as? Bool == true)
+        #expect(try Self.block(found, "app")["updateVersion"] as? String == "0.10.0")
+        try Self.expectKept("usage", from: first, in: found)
+
+        f.inputs.update = nil
+        f.panel.dataDidChange([.app])
+        let withdrawn = try await f.push(3, on: surface)
+        #expect(try Self.block(withdrawn, "app")["updateAvailable"] as? Bool == false)
+        #expect(try Self.block(withdrawn, "app")["updateVersion"] is NSNull)
+    }
+
+    @Test func crossingMidnightWorksOutTheUsageAndTheActivityAgain() async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        let midnight = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: Date()))!
+        f.inputs.now = midnight.addingTimeInterval(-30)
+        f.state.timeRange = .today
+        let surface = try await f.showReady(SkinPanelFixture.narrow)
+        let first = try surface.lastData()
+        let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: midnight)!
+        #expect(try Self.period(first)["start"] as? String == Self.iso(yesterday))
+
+        f.later(60)
+        f.notifications.post(name: .NSCalendarDayChanged, object: nil)
+        let second = try await f.push(2, on: surface)
+        #expect(try Self.period(second)["start"] as? String == Self.iso(midnight))
+        let series = try #require(try Self.block(second, "activity")["series"] as? [[String: Any]])
+        #expect(series.count == 1 && series.first?["start"] as? String == Self.iso(midnight))
+        try Self.expectKept("sync", from: first, in: second)
+    }
+
+    /// The new view's first snapshot holds nothing of the previous account,
+    /// whether the key or the server changed.
+    @Test func anAccountOrServerChangeStartsANewPageWithNothingOfTheOldAccount() async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        await f.state.fetchUsageData()
+        let old = try await f.showReady(SkinPanelFixture.narrow)
+        let usage = try Self.block(try old.lastData(), "usage")
+        #expect((usage["total"] as? [String: Any])?["costUsd"] as? Double == 1.5)
+
+        for config in [VibeUsageConfig(apiKey: "another", apiUrl: "https://example.test"),
+                       VibeUsageConfig(apiKey: "another", apiUrl: "https://elsewhere.test")] {
+            let count = f.host.surfaces.count
+            f.state.applyConfig(config)
+            try await waitForDashboard { f.host.surfaces.count == count + 1 && f.host.surfaces.last?.shown != nil }
+            let surface = try #require(f.host.surfaces.last)
+            surface.onPageEvent?(.ready)
+            let fresh = try Self.block(try surface.lastData(), "usage")
+            #expect(fresh["figures"] as? String == "none" && fresh["total"] is NSNull)
+            let tools = (fresh["options"] as? [String: Any])?["tools"] as? [Any]
+            #expect(tools?.isEmpty == true)
+        }
+        #expect(old.delivered.count == 1)
+    }
+
+    @Test func aHiddenPanelPushesNothingWhateverChangesAndKeepsNoTimer() async throws {
+        let f = SkinPanelFixture(providers: [.claudeCode])
+        defer { f.clean() }
+        let surface = try await f.showReady(SkinPanelFixture.narrow)
+        // A change still waiting for the spacing goes with the close.
+        f.state.syncStatus = .syncing
+        await f.settle()
+        f.panel.panelDidClose()
+        #expect(f.clock.sleeping == 0)
+
+        f.state.interfaceStyle.quotaDisplayMode = .remaining
+        f.state.rateLimits = [Self.claude(now: f.inputs.now)]
+        f.state.isClaudeRateLimitRefreshing = true
+        f.state.syncStatus = .error("x")
+        f.inputs.appearance = .light
+        f.panel.dataDidChange([.meta])
+        f.inputs.update = "0.10.0"
+        f.panel.dataDidChange([.app])
+        f.later(24 * 3_600)
+        f.notifications.post(name: .NSCalendarDayChanged, object: nil)
+        for _ in 0..<20 { await f.advance(.seconds(30)) }
+        #expect(surface.delivered.count == 1)
+        #expect(f.clock.sleeping == 0)
+
+        // Reopening pushes the latest of everything once.
+        f.panel.panelWillOpen()
+        #expect(surface.delivered.count == 2)
+        let data = try surface.lastData()
+        #expect(try Self.block(data, "meta")["quotaDisplayMode"] as? String == "remaining")
+        #expect(try Self.block(data, "meta")["appearance"] as? String == "light")
+        #expect(try Self.block(data, "app")["updateVersion"] as? String == "0.10.0")
+        #expect(try Self.block(data, "sync")["state"] as? String == "failed")
+        #expect((try Self.quota(data)["read"] as? [String: Any])?["refreshing"] as? Bool == true)
+        #expect(try Self.period(data)["end"] as? String == Self.iso(f.inputs.now))
+        await f.advance(.seconds(1))
+        #expect(surface.delivered.count == 2)
+    }
+
+    // MARK: Helpers
+
+    static func block(_ data: [String: Any], _ key: String) throws -> [String: Any] {
+        try #require(data[key] as? [String: Any])
+    }
+
+    static func period(_ data: [String: Any]) throws -> [String: Any] {
+        try #require(try block(data, "usage")["period"] as? [String: Any])
+    }
+
+    static func quota(_ data: [String: Any]) throws -> [String: Any] {
+        try #require((data["quota"] as? [[String: Any]])?.first)
+    }
+
+    static func meter(_ data: [String: Any]) throws -> [String: Any] {
+        try #require((try quota(data)["meters"] as? [[String: Any]])?.first)
+    }
+
+    /// The block went out as it was, not worked out again.
+    static func expectKept(_ key: String, from first: [String: Any], in later: [String: Any],
+                           sourceLocation: SourceLocation = #_sourceLocation) throws {
+        let before = try #require(first[key] as? NSDictionary, sourceLocation: sourceLocation)
+        let after = try #require(later[key] as? NSDictionary, sourceLocation: sourceLocation)
+        #expect(before == after, "\(key) was worked out again", sourceLocation: sourceLocation)
+    }
+
+    static func iso(_ date: Date) -> String {
+        ISO8601DateFormatter().string(from: date)
+    }
+
+    /// Claude with 36 % of its five-hour window used, two hours before it resets.
+    static func claude(now: Date, pausedInCN: Bool = false) -> ProviderRateLimit {
+        var claude = ProviderRateLimit(
+            provider: .claudeCode,
+            fiveHour: RateLimitWindow(utilization: 36, resetsAt: now.addingTimeInterval(2 * 3_600),
+                                      windowDuration: 5 * 3_600),
+            status: .ok, fetchedAt: now)
+        claude.source = pausedInCN ? .cache : .live
+        if pausedInCN { claude.liveFailure = .egressRegionUnsupported("CN") }
+        return claude
     }
 }

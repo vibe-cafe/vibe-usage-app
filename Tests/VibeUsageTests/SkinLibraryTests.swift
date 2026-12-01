@@ -429,13 +429,14 @@ struct SkinLibraryTests {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let folders = BuiltInSkins.folders(includingFixtures: true)
-        #expect(Set(folders.keys) == ["vibe-usage.minimal", "vibe-usage.fixture-360", "vibe-usage.fixture-640"])
-        #expect(Set(BuiltInSkins.folders(includingFixtures: false).keys) == ["vibe-usage.minimal"])
+        #expect(Set(folders.keys) == ["vibe-usage.minimal", "vibe-usage.all-data",
+                                      "vibe-usage.fixture-360", "vibe-usage.fixture-640"])
+        #expect(Set(BuiltInSkins.folders(includingFixtures: false).keys) == ["vibe-usage.minimal", "vibe-usage.all-data"])
 
         let library = SkinLibrary(root: root, builtIns: folders, interface: .current)
         let sizes = try await library.list().map { "\($0.id) \($0.width)x\($0.height)" }
-        #expect(Set(sizes) == ["vibe-usage.minimal 360x240", "vibe-usage.fixture-360 360x420",
-                               "vibe-usage.fixture-640 640x420"])
+        #expect(Set(sizes) == ["vibe-usage.minimal 360x240", "vibe-usage.all-data 520x620",
+                               "vibe-usage.fixture-360 360x420", "vibe-usage.fixture-640 640x420"])
         var entries = Set<Data>()
         for id in folders.keys {
             let package = try await library.load(id)
@@ -443,7 +444,7 @@ struct SkinLibraryTests {
             #expect(package.files["manifest.json"] != nil)
             entries.insert(entry)
         }
-        #expect(entries.count == 3)
+        #expect(entries.count == 4)
         #expect(!FileManager.default.fileExists(atPath: root.path))
     }
 }

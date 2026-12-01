@@ -259,22 +259,41 @@ extension AppState {
     /// the classic reads, so such a caller must turn the new rules on first.
     func skinData(appearance: SkinData.Appearance, updateVersion: String?) -> SkinData {
         let now = usageNow()
-        let filters = modernPanel.usageFilters(self.filters, enabled: quotaCardProviders)
-        return SkinData(
-            meta: .init(generatedAt: now, timezone: TimeZone.current.identifier, appearance: appearance,
-                        quotaDisplayMode: interfaceStyle.quotaDisplayMode, cnyPerUsd: Formatters.cnyPerUsd,
-                        appVersion: AppConfig.version),
-            app: .init(updateAvailable: updateVersion != nil, updateVersion: updateVersion),
-            account: .init(linked: isConfigured),
-            sync: .init(state: syncStatus == .syncing ? .syncing : (syncStatus.isError ? .failed : .idle),
-                        lastSuccessAt: lastSuccessfulSyncAt),
-            usage: skinUsage(filters: filters, now: now),
-            activity: skinActivity(filters: filters, now: now),
-            quota: skinQuota(now: now)
-        )
+        return SkinData(meta: skinMeta(at: now, appearance: appearance), app: skinApp(updateVersion: updateVersion),
+                        account: skinAccount(), sync: skinSync(), usage: skinUsage(at: now),
+                        activity: skinActivity(at: now), quota: skinQuota(at: now))
     }
 
-    private func skinUsage(filters: UsagePanelFilters, now: Date) -> SkinData.Usage {
+    // MARK: Blocks
+    //
+    // One per top-level key, so a caller can keep each block until something
+    // it shows changes (the panel's pushes, #193). Each reads only the state
+    // its block shows.
+
+    func skinMeta(at now: Date, appearance: SkinData.Appearance) -> SkinData.Meta {
+        SkinData.Meta(generatedAt: now, timezone: TimeZone.current.identifier, appearance: appearance,
+                      quotaDisplayMode: interfaceStyle.quotaDisplayMode, cnyPerUsd: Formatters.cnyPerUsd,
+                      appVersion: AppConfig.version)
+    }
+
+    func skinApp(updateVersion: String?) -> SkinData.App {
+        SkinData.App(updateAvailable: updateVersion != nil, updateVersion: updateVersion)
+    }
+
+    func skinAccount() -> SkinData.Account {
+        SkinData.Account(linked: isConfigured)
+    }
+
+    func skinSync() -> SkinData.Sync {
+        SkinData.Sync(state: syncStatus == .syncing ? .syncing : (syncStatus.isError ? .failed : .idle),
+                      lastSuccessAt: lastSuccessfulSyncAt)
+    }
+
+    func skinUsage(at now: Date) -> SkinData.Usage {
+        // Every read that ends counts, as for the new panel: a failed refresh
+        // of figures already shown changes no other value an observer sees.
+        _ = usageReadsFinished
+        let filters = modernPanel.usageFilters(self.filters, enabled: quotaCardProviders)
         let range = currentQueryRange
         let loading = isLoadingData || isUsageReadPending
         let current = usageDisplaySnapshot(filters: filters, now: now)
@@ -325,7 +344,8 @@ extension AppState {
         )
     }
 
-    private func skinActivity(filters: UsagePanelFilters, now: Date) -> SkinData.Activity {
+    func skinActivity(at now: Date) -> SkinData.Activity {
+        let filters = modernPanel.usageFilters(self.filters, enabled: quotaCardProviders)
         let period = UsagePlotGrid(dataRange: currentQueryRange, now: now, calendar: .current)
         // The new panel's activity slots; the period's own when usage has none.
         let grid = activityPlotGrid(filters: filters, now: now) ?? period
@@ -345,7 +365,7 @@ extension AppState {
         )
     }
 
-    private func skinQuota(now: Date) -> [SkinData.Quota] {
+    func skinQuota(at now: Date) -> [SkinData.Quota] {
         let detected = Set(quotaProducts.filter(\.isDetected).map(\.provider))
         return quotaPanelDisplay(now: now).subscriptions.map { subscription in
             let provider = subscription.provider

@@ -24,8 +24,9 @@ enum SkinFeature {
 /// Skins that ship inside the app, each in its own folder under
 /// `BuiltInSkins/` (copied as a tree, see Package.swift).
 enum BuiltInSkins {
-    /// Folder by skin id.
-    static let shipped = ["vibe-usage.minimal": "minimal"]
+    /// Folder by skin id: the draft minimal skin and 「全部数据（开发参考）」,
+    /// which reads every field of the interface (`fields.js`).
+    static let shipped = ["vibe-usage.minimal": "minimal", "vibe-usage.all-data": "all-data"]
     /// Test fixtures, equal height and different widths; listed in Debug builds only.
     static let fixtures = ["vibe-usage.fixture-360": "fixture-360", "vibe-usage.fixture-640": "fixture-640"]
 
@@ -117,11 +118,24 @@ extension SkinSurface: SkinPanelSurface {
 ///   skins off for this run; the saved choice stays for the next launch.
 /// - Every real open pushes the current snapshot once the page is ready;
 ///   while the panel shows, changes are pushed at most every 250 ms, the
-///   latest only. Closing drops a pending push. A push reads nothing.
+///   latest only. Closing drops a pending push and stops both push timers.
+///   A push reads nothing.
+/// - Each block of the snapshot (`Block`) is kept until something it shows
+///   changes, and only stale blocks are worked out again: the app state a
+///   block read (observed), the appearance (`meta`), Sparkle's offer
+///   (`app`), the 30-second quota pace (`quota`, never the usage) and a new
+///   calendar day (`usage`, `activity`). A real open or a newly loaded page
+///   works out every block.
 @MainActor
 @Observable
 final class SkinPanel {
     enum Phase: Equatable { case base, loading, ready }
+
+    /// The snapshot's top-level keys, each kept and worked out on its own.
+    enum Block: CaseIterable, Sendable {
+        case meta, app, account, sync, usage, activity, quota
+        static let all = Set(allCases)
+    }
 
     /// Every skin the 皮肤 page lists, by name.
     private(set) var skins: [SkinManifest] = []
@@ -153,6 +167,8 @@ final class SkinPanel {
     @ObservationIgnored private let appearance: @MainActor () -> SkinData.Appearance
     @ObservationIgnored private let pushInterval: Duration
     @ObservationIgnored private let tickInterval: Duration
+    /// Paces the pushes: the 250 ms spacing and the 30-second tick.
+    @ObservationIgnored private let pushClock: any Clock<Duration>
 
     /// Bumped whenever the view is destroyed; callbacks of an older view stop counting.
     @ObservationIgnored private var generation = 0
@@ -164,17 +180,24 @@ final class SkinPanel {
     @ObservationIgnored private var loadTimer: Task<Void, Never>?
     @ObservationIgnored private var beatTask: Task<Void, Never>?
     @ObservationIgnored private var preflight: Task<Void, Never>?
-    @ObservationIgnored private var pendingPush: Task<Void, Never>?
+    /// Runs for `pushInterval` after a push; a change meanwhile waits for its end.
+    @ObservationIgnored private var cooldown: Task<Void, Never>?
+    @ObservationIgnored private var pushOwed = false
     @ObservationIgnored private var tick: Task<Void, Never>?
-    @ObservationIgnored private var lastPush: ContinuousClock.Instant?
-    @ObservationIgnored private var watching = false
+    /// The last snapshot worked out for the current view.
+    @ObservationIgnored private var snapshot: SkinData?
+    /// Its blocks that changed since.
+    @ObservationIgnored private var stale = Block.all
+    /// Blocks whose app state is observed: its next change marks the block stale.
+    @ObservationIgnored private var watched: Set<Block> = []
     @ObservationIgnored private var kept: [AnyObject] = []
 
     init(appState: AppState, library: SkinLibrary, host: any SkinViewHost,
          updateVersion: @escaping @MainActor () -> String? = { nil },
          appearance: @escaping @MainActor () -> SkinData.Appearance = SkinPanel.systemAppearance,
          loadTimeout: Duration = .seconds(3), heartbeat: Duration = .seconds(1),
-         pushInterval: Duration = .milliseconds(250), tickInterval: Duration = .seconds(30)) {
+         pushInterval: Duration = .milliseconds(250), tickInterval: Duration = .seconds(30),
+         pushClock: any Clock<Duration> = ContinuousClock(), notificationCenter: NotificationCenter = .default) {
         self.appState = appState
         self.library = library
         self.host = host
@@ -183,9 +206,14 @@ final class SkinPanel {
         health = SkinHealth(rules: .init(loadTimeout: loadTimeout, beatInterval: heartbeat))
         self.pushInterval = pushInterval
         self.tickInterval = tickInterval
+        self.pushClock = pushClock
         unsupported = host.failure != nil
         observeHost()
         observeAccount()
+        // Today's and the day-based periods move at local midnight.
+        kept.append(notificationCenter.publisher(for: .NSCalendarDayChanged).sink { [weak self] _ in
+            Task { @MainActor in self?.dataDidChange([.usage, .activity]) }
+        })
     }
 
     /// The app's own panel: built-in skins, the shared host, Sparkle's offer
@@ -197,11 +225,12 @@ final class SkinPanel {
             host: SkinHost.shared,
             updateVersion: { updater.availableUpdate?.displayVersionString }
         )
+        // Found, skipped, installed or gone: Sparkle publishes each.
         panel.kept.append(updater.$availableUpdate.dropFirst().sink { [weak panel] _ in
-            Task { @MainActor in panel?.dataDidChange() }
+            Task { @MainActor in panel?.dataDidChange([.app]) }
         })
         panel.kept.append(NSApplication.shared.observe(\.effectiveAppearance) { [weak panel] _, _ in
-            Task { @MainActor in panel?.dataDidChange() }
+            Task { @MainActor in panel?.dataDidChange([.meta]) }
         })
         let workspace = NSWorkspace.shared.notificationCenter
         panel.kept.append(workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) {
@@ -290,7 +319,7 @@ final class SkinPanel {
         if surface == nil {
             showSelectedSkin()
         } else if phase == .ready {
-            pushNow()
+            pushAfresh()
             startBeats()
         }
     }
@@ -299,17 +328,16 @@ final class SkinPanel {
         isVisible = false
         record(.hidden)
         stopBeats()
-        pendingPush?.cancel()
-        pendingPush = nil
-        tick?.cancel()
-        tick = nil
+        stopPushing()
     }
 
-    /// Something a snapshot shows may have changed: the system appearance, a
-    /// found update, or (observed here) the app state.
-    func dataDidChange() {
+    /// Something these blocks show changed, such as what the panel cannot
+    /// observe itself: the system appearance (`meta`), Sparkle's offer
+    /// (`app`). Pushed while the panel shows, worked out again at the next
+    /// push either way.
+    func dataDidChange(_ blocks: Set<Block> = Block.all) {
+        stale.formUnion(blocks)
         schedulePush()
-        watchData()
     }
 
     func systemWillSleep() {
@@ -377,7 +405,7 @@ final class SkinPanel {
             // Loaded this time: an earlier timeout is no longer the skin's state.
             if let id = appState.selectedSkinID { problems[id] = nil }
             phase = .ready
-            if isVisible { pushNow() }
+            if isVisible { pushAfresh() }
             startBeats()
         case .failed:
             record(.loadFailed(generation: generation))
@@ -452,16 +480,13 @@ final class SkinPanel {
         loadTimer = nil
         stopBeats()
         _ = health.handle(.discarded, at: .now)
-        pendingPush?.cancel()
-        pendingPush = nil
-        tick?.cancel()
-        tick = nil
+        stopPushing()
         surface?.onPageEvent = nil
         // Off screen at once: a hidden panel may not redraw, and its page
         // must not keep running without the surface that can revoke it.
         surface?.view.removeFromSuperview()
         surface = nil
-        lastPush = nil
+        snapshot = nil
         phase = .base
     }
 
@@ -514,56 +539,120 @@ final class SkinPanel {
 
     // MARK: - Push
 
+    /// The snapshot at `usageNow()`: stale blocks worked out again, the rest
+    /// as last pushed. `generatedAt` is always now.
     private func payload() -> Data? {
-        try? SkinInterface.current.json(appState.skinData(appearance: appearance(), updateVersion: updateVersion()))
-    }
-
-    private func watchData() {
-        guard !watching, isVisible, phase == .ready else { return }
-        watching = true
-        withObservationTracking { _ = payload() } onChange: { [weak self] in
-            Task { @MainActor in
+        let now = appState.usageNow()
+        let last = snapshot
+        func block<Value>(_ block: Block, _ kept: Value?, _ build: () -> Value) -> Value {
+            if let kept, !stale.contains(block) { return kept }
+            // Still observed from an earlier build: one observation at a time.
+            guard watched.insert(block).inserted else { return build() }
+            return withObservationTracking(build) { [weak self] in
+                // An immutable reference: the weak capture's box must not be
+                // sent into the closures below (Swift 6.2 rejects that).
                 guard let self else { return }
-                self.watching = false
-                self.dataDidChange()
+                // Marked at once (the observed state is all main-actor), so
+                // every block one change touches is stale before the push,
+                // which waits until the change is done.
+                MainActor.assumeIsolated {
+                    self.watched.remove(block)
+                    self.stale.insert(block)
+                }
+                Task { @MainActor in self.schedulePush() }
             }
         }
+        var data = SkinData(
+            meta: block(.meta, last?.meta) { appState.skinMeta(at: now, appearance: appearance()) },
+            app: block(.app, last?.app) { appState.skinApp(updateVersion: updateVersion()) },
+            account: block(.account, last?.account) { appState.skinAccount() },
+            sync: block(.sync, last?.sync) { appState.skinSync() },
+            usage: block(.usage, last?.usage) { appState.skinUsage(at: now) },
+            activity: block(.activity, last?.activity) { appState.skinActivity(at: now) },
+            quota: block(.quota, last?.quota) { appState.skinQuota(at: now) }
+        )
+        data.meta.generatedAt = now
+        snapshot = data
+        stale = []
+        return try? SkinInterface.current.json(data)
     }
 
     private func schedulePush() {
-        guard isVisible, phase == .ready, pendingPush == nil else { return }
-        let wait = lastPush.map { pushInterval - (ContinuousClock.now - $0) } ?? .zero
-        guard wait > .zero else { return pushNow() }
-        let generation = generation
-        pendingPush = Task {
-            try? await Task.sleep(for: wait)
-            guard !Task.isCancelled, generation == self.generation else { return }
-            pendingPush = nil
-            pushNow()
-        }
+        // Nothing stale: an earlier push of the same change already went out.
+        guard isVisible, phase == .ready, !stale.isEmpty else { return }
+        if cooldown == nil { pushNow() } else { pushOwed = true }
+    }
+
+    /// A real open or a newly loaded page: every block worked out, pushed at once.
+    private func pushAfresh() {
+        stale = Block.all
+        pushNow()
     }
 
     private func pushNow() {
-        pendingPush?.cancel()
-        pendingPush = nil
+        pushOwed = false
         // A revoked view gets nothing more (the host's failure handler removes it).
         guard isVisible, phase == .ready, let surface, surface.isVerified, let payload = payload() else { return }
         surface.deliver(payload)
-        lastPush = .now
-        watchData()
+        startCooldown()
         startTick()
     }
 
-    /// Quota pace moves with the clock: the new panel reads it every 30 s too.
+    private func startCooldown() {
+        cooldown?.cancel()
+        cooldown = Self.after(pushInterval, on: pushClock) { [weak self] in
+            guard let self else { return }
+            cooldown = nil
+            if pushOwed { pushNow() }
+        }
+    }
+
+    /// Quota pace moves with the clock (the new panel reads it every 30 s
+    /// too): only the quota block is worked out again, never the usage.
     private func startTick() {
         guard tick == nil else { return }
-        tick = Task { [weak self, tickInterval] in
+        tick = Self.every(tickInterval, on: pushClock) { [weak self] in
+            self?.dataDidChange([.quota])
+            return self != nil
+        }
+    }
+
+    // Deadlines are fixed when a timer is set, not when its task first runs.
+
+    private static func after<C: Clock>(_ delay: Duration, on clock: C,
+                                        _ action: @escaping @MainActor @Sendable () -> Void) -> Task<Void, Never>
+        where C.Duration == Duration {
+        let deadline = clock.now.advanced(by: delay)
+        return Task { @MainActor in
+            try? await clock.sleep(until: deadline, tolerance: nil)
+            guard !Task.isCancelled else { return }
+            action()
+        }
+    }
+
+    /// Runs `action` every `interval` until it returns false or the task is cancelled.
+    private static func every<C: Clock>(_ interval: Duration, on clock: C,
+                                        _ action: @escaping @MainActor @Sendable () -> Bool) -> Task<Void, Never>
+        where C.Duration == Duration {
+        let first = clock.now.advanced(by: interval)
+        return Task { @MainActor in
+            var next = first
             while true {
-                try? await Task.sleep(for: tickInterval)
-                guard !Task.isCancelled, let self else { return }
-                self.schedulePush()
+                try? await clock.sleep(until: next, tolerance: nil)
+                guard !Task.isCancelled, action() else { return }
+                // From now, so a Mac that slept does not fire the missed ticks in a row.
+                next = clock.now.advanced(by: interval)
             }
         }
+    }
+
+    /// Hidden or destroyed: no pending push and no timer.
+    private func stopPushing() {
+        cooldown?.cancel()
+        cooldown = nil
+        pushOwed = false
+        tick?.cancel()
+        tick = nil
     }
 }
 
