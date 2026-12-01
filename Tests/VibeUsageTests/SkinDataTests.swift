@@ -266,7 +266,10 @@ struct SkinDataTests {
         var codex = ProviderRateLimit(provider: .codex, fiveHour: .init(utilization: 40), status: .ok, fetchedAt: f.now)
         codex.liveFailure = .egressRegionUnsupported("XSENTINELX")
         state.rateLimits = [codex]
+        #if DEBUG
+        // A device code only exists in a linking attempt; the preview hook is Debug-only.
         state.deviceLink.showForPreview(.awaitingApproval(userCode: "SENTINEL-DEVICE-CODE"))
+        #endif
 
         let data = f.data(state)
         let json = try SkinFixture.text(data)
