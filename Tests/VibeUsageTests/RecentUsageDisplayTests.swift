@@ -115,6 +115,57 @@ struct RecentUsageDisplayTests {
 
     // MARK: Activity requests and the style
 
+    @Test @MainActor
+    func skinOnClassicReadsASingleCustomDayByHour() async throws {
+        let suite = TestPreferences.makeDomain("SkinActivityGranularity")
+        defer { TestPreferences.remove(suite) }
+        var hourlyReads: [Bool] = []
+        let state = modernState(suite) { _, _, hourly in
+            hourlyReads.append(hourly)
+            return recordedMinutes(9)
+        }
+        state.interfaceStyle.select(.classic)
+        state.timeRange = .custom
+        state.customRangeFrom = state.customRangeTo
+        await state.fetchUsageData()
+        try await waitForDashboard { state.activity != nil }
+        #expect(hourlyReads == [false])
+
+        state.selectSkin("fixture")
+        #expect(state.interfaceStyle.current == .classic && state.timeRange == .custom)
+        #expect(state.activity == nil)
+        state.selectUsagePeriod(.custom)
+        try await waitForDashboard { state.activity != nil }
+        #expect(hourlyReads == [false, true])
+        #expect(state.activity?.isHourly == true)
+    }
+
+    @Test @MainActor
+    func skinOnClassicIgnoresProjectsAndRestoresThemOnTheNextClassicOpen() async throws {
+        let suite = TestPreferences.makeDomain("SkinActivityProjects")
+        defer { TestPreferences.remove(suite) }
+        var asked: [FilterState] = []
+        var usageReads = 0
+        let state = modernState(suite, activity: { _, filters, _ in
+            asked.append(filters)
+            return recordedMinutes(9)
+        }, usageReads: { usageReads += 1 })
+        state.interfaceStyle.select(.classic)
+        let manual = FilterState(sources: ["codex"], projects: ["A"], hostnames: ["mac"])
+        state.filters = manual
+        state.selectSkin("fixture")
+        await state.fetchUsageData()
+        try await waitForDashboard { state.activity != nil }
+        let effective = FilterState(sources: ["codex"], hostnames: ["mac"])
+        #expect(asked == [effective] && state.filters == manual)
+
+        state.selectSkin(nil)
+        #expect(state.activity == nil)
+        await state.panelWillOpen().value
+        try await waitForDashboard { state.activity != nil }
+        #expect(asked == [effective, manual] && usageReads == 1)
+    }
+
     @MainActor
     private func modernState(_ suite: String, activity: @escaping (UsageQueryRange, FilterState, Bool) async throws -> UsageActivity,
                              usageReads: @escaping () -> Void = {}) -> AppState {
