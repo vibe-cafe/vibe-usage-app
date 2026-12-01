@@ -1,0 +1,10 @@
+{
+  "id": "vibe-usage.fixture-640",
+  "name": "夹具 640",
+  "author": "Vibe Usage",
+  "version": "1",
+  "interfaceVersion": 1,
+  "entry": "index.html",
+  "width": 640,
+  "height": 420
+}

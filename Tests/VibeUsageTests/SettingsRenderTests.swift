@@ -179,9 +179,14 @@ struct SettingsRenderState: Sendable {
     var showTokens = false
     /// Opens the egress menu once laid out (modern; classic draws the system pop-up).
     var menuOpen = false
+    /// Web skins switched on (the 皮肤 page in the sidebar), in this state.
+    var skins: SkinsFixture?
     var apply: (@MainActor @Sendable (SettingsModel, AppState) -> Void)?
 
     enum CursorFixture: Sendable { case signedOut, waiting, signedIn, expired, failed }
+    /// The default panel chosen; the draft chosen with a fixture that timed
+    /// out; the host check failed.
+    enum SkinsFixture: Sendable { case listed, chosen, unsupported }
 
     static let all: [SettingsRenderState] = [
         // 通用 (138a, 139)
@@ -200,6 +205,10 @@ struct SettingsRenderState: Sendable {
         .init(name: "general-quota-remaining", page: .general, styleRow: true) { _, state in
             state.interfaceStyle.quotaDisplayMode = .remaining
         },
+        // 皮肤 (#192)
+        .init(name: "skins", page: .skins, skins: .listed),
+        .init(name: "skins-chosen", page: .skins, skins: .chosen),
+        .init(name: "skins-unsupported", page: .skins, skins: .unsupported),
         // 订阅配额 (138b, 138f, 140)
         .init(name: "quotas", page: .quotas, height: 560),
         .init(name: "quotas-zcode", page: .quotas, height: 600, expanded: [.zCode]),
@@ -345,6 +354,9 @@ final class SettingsRenderFixture {
     let model: SettingsModel
     let navigation: SettingsNavigation
     let updater: UpdaterViewModel
+    private let skinHost = StubSkinHost()
+    private let skinRoot = FileManager.default.temporaryDirectory.appending(path: "SettingsRenderSkins-\(UUID().uuidString)")
+    let skinPanel: SkinPanel?
 
     init(style: InterfaceStyle, state: SettingsRenderState, updatesEnabled: Bool = true) throws {
         self.state = state
@@ -396,15 +408,39 @@ final class SettingsRenderFixture {
         navigation.expandedProviders = state.expanded
         model = SettingsModel(appState: appState)
         model.apiKeyDisplay = "未配置"
+        if state.skins != nil {
+            let library = SkinLibrary(root: skinRoot, builtIns: BuiltInSkins.folders(includingFixtures: true),
+                                      interface: .current)
+            skinPanel = SkinPanel(appState: appState, library: library, host: skinHost,
+                                  appearance: { .dark }, loadTimeout: .milliseconds(1))
+        } else {
+            skinPanel = nil
+        }
         if state.warnings { appState.rateLimits = Self.warnings }
         if state.showTokens { appState.showTokensInMenuBar = true }
         state.apply?(model, appState)
     }
 
-    /// Async parts of a state: the CLI support check and a Cursor sign-in.
+    /// Async parts of a state: the CLI support check, a Cursor sign-in, the skins.
     func prepare() async {
         let login = appState.cursorLogin
         await login.checkCLISupport()
+        if let skinPanel {
+            await skinPanel.refreshList()
+            switch state.skins {
+            case .chosen:
+                skinPanel.select(BuiltInSkins.fixtures.keys.sorted().last)
+                skinPanel.panelWillOpen()
+                for _ in 0..<200 where skinPanel.problems.isEmpty { try? await Task.sleep(nanoseconds: 2_000_000) }
+                skinPanel.panelDidClose()
+                skinPanel.select("vibe-usage.minimal")
+            case .unsupported:
+                skinHost.failure = .ruleProbe
+                for _ in 0..<200 where !skinPanel.unsupported { try? await Task.sleep(nanoseconds: 2_000_000) }
+            case .listed, nil:
+                break
+            }
+        }
         switch state.cursor {
         case .waiting:
             cursorCLI.signInGate = { try? await Task.sleep(nanoseconds: 60_000_000_000) }
@@ -426,6 +462,7 @@ final class SettingsRenderFixture {
             .environment(model)
             .environmentObject(updater)
             .environment(\.settingsStaticPreview, true)
+            .environment(\.skinPanel, skinPanel)
     }
 
     func cleanUp() {
@@ -438,6 +475,7 @@ final class SettingsRenderFixture {
             }
         }
         TestPreferences.remove(suite)
+        try? FileManager.default.removeItem(at: skinRoot)
     }
 
     private static let warnings: [ProviderRateLimit] = [

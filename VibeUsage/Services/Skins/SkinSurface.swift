@@ -15,13 +15,23 @@ class SkinWebView: WKWebView {
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool { false }
 }
 
+/// What the skin's own entry page did: finished loading, failed, or lost its content process.
+enum SkinPageEvent: Equatable { case ready, failed, terminated }
+
 @MainActor
 final class SkinSurface: NSObject, WKNavigationDelegate, WKUIDelegate {
     let webView: WKWebView
     private let resources: SkinResources
     private var verification: Result<Void, SkinHostError>?
     var onProbeNavigation: ((Result<Void, SkinHostError>) -> Void)?
+    /// The skin page's navigation outcome and content-process exits, after preflight.
+    var onPageEvent: ((SkinPageEvent) -> Void)?
     var servedBlockedProbe: Bool { resources.servedBlockedProbe }
+    /// Passed preflight and not revoked since. Check before handing the page any data.
+    var isVerified: Bool {
+        if case .success = verification { return true }
+        return false
+    }
 
     static func disablePeerConnection(in prefs: WKPreferences) throws -> Selector {
         let setter = NSSelectorFromString("_setPeerConnectionEnabled:")
@@ -168,14 +178,23 @@ final class SkinSurface: NSObject, WKNavigationDelegate, WKUIDelegate {
                  decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) { decisionHandler(.deny) }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if webView.url == SkinResources.probe { onProbeNavigation?(.success(())) }
+        if webView.url == SkinResources.probe {
+            onProbeNavigation?(.success(()))
+        } else if let entry = resources.entry, webView.url == entry {
+            onPageEvent?(.ready)
+        }
     }
 
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { onProbeNavigation?(.failure(.webContent)) }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        onProbeNavigation?(.failure(.webContent))
+        onPageEvent?(.terminated)
+    }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         onProbeNavigation?(.failure(.navigation))
+        onPageEvent?(.failed)
     }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         onProbeNavigation?(.failure(.navigation))
+        onPageEvent?(.failed)
     }
 }

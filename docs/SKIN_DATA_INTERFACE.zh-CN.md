@@ -6,11 +6,25 @@
 |---|---|
 | `vibeUsage.interfaceVersion` | 接口版本，现在是 `1` |
 | `vibeUsage.capabilities` | 本 App 支持的字段组名和动作名。v1 的字段组是 `meta`、`app`、`account`、`sync`、`usage`、`activity`、`quota`；动作名随动作上线追加。按名字排序。用 `capabilities.includes(名字)` 判断；皮肤清单的 `requires` 也按这个列表核对 |
-| `vibeUsage.data` | 只读快照，结构见下文 |
+| `vibeUsage.data` | 只读快照，结构见下文；收到第一份推送之前是 `null` |
+| `vibeUsage.onUpdate(callback)` | 每收到一份新快照就调用一次 `callback(data)`，见「推送」 |
 
-推送、动作和小存储在同一个对象上，随对应功能上线另写。
+动作和小存储在同一个对象上，随对应功能上线另写。
 
 快照只包含面板上本来就有的数字，统一按新版面板的统计口径生成，和用户选的「新版 / 经典」无关。生成快照不会触发任何读取。代码在 `VibeUsage/Models/SkinData.swift`，测试在 `Tests/VibeUsageTests/SkinDataTests.swift`。
+
+## 推送
+
+- 页面加载完成后，App 推送第一份快照；之后每次打开面板，都会再推一份当时的快照。所以皮肤脚本开始运行时 `vibeUsage.data` 还是 `null`，请用 `onUpdate` 接收数据（已经有数据时也可以先画一次）。
+- 面板开着时，数据一变就推，最快每 250 毫秒一次，期间的多次变化只推最后那份。面板关着时不推，重新打开时推最新的。
+- 每次都是完整快照，不是增量：`callback` 收到的就是新的 `vibeUsage.data`，和上一份是不同的对象。快照整体冻结，不能修改。
+- 推送只是把 App 手上已有的数字交给页面，不会触发任何读取。
+- 一个 `callback` 抛错，不影响其他 `callback` 和后续推送。
+
+```js
+vibeUsage.onUpdate(render);
+if (vibeUsage.data) render(vibeUsage.data);
+```
 
 ## 通用约定
 

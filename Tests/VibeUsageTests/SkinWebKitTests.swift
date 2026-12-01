@@ -79,6 +79,67 @@ final class SkinWebKitTests: XCTestCase {
         try target.requireSilence()
     }
 
+    /// #192: a deselected skin's idle view is dropped, and the next idle
+    /// check verifies a fresh one that the next open then claims.
+    func testReleasedIdleSurfaceIsReplacedByAFreshCheck() async throws {
+        var creations = 0
+        let host = try SkinWebKitFixture.makeHost(in: directory) { _ in creations += 1 }
+        try await host.preflightWhenIdle()
+        XCTAssertEqual(creations, 1)
+        host.releaseIdleSurface()
+        try await host.preflightWhenIdle()
+        XCTAssertEqual(creations, 2)
+        _ = try await host.prepare()
+        XCTAssertEqual(creations, 2)
+    }
+
+    /// #192 end to end: the 360 fixture skin, loaded by the panel through the
+    /// real host, reads deep-frozen snapshots; every push is a full new
+    /// snapshot that becomes `vibeUsage.data`.
+    func testFixtureSkinReadsFrozenSnapshotsAndEachPushReplacesTheLast() async throws {
+        let domain = TestPreferences.makeDomain("SkinWebKitPanel")
+        defer { TestPreferences.remove(domain) }
+        let state = AppState(loadConfig: { nil }, quotaDefaults: UserDefaults(suiteName: domain)!,
+                             interfaceStyle: InterfaceStylePreference(domain: domain, rollout: .externalTest))
+        let host = try SkinWebKitFixture.makeHost(in: directory)
+        let library = SkinLibrary(root: directory.appending(path: "Library"),
+                                  builtIns: BuiltInSkins.folders(includingFixtures: true), interface: .current)
+        let panel = SkinPanel(appState: state, library: library, host: host, appearance: { .dark })
+        await panel.refreshList()
+        panel.select(BuiltInSkins.fixtures.keys.sorted().first)
+        panel.panelWillOpen()
+        defer { panel.panelDidClose() }
+        let end = ContinuousClock.now + .seconds(12)
+        while panel.phase != .ready && ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertEqual(panel.phase, .ready)
+        let view = try XCTUnwrap(panel.surface?.view as? WKWebView)
+
+        let first = try await Self.receipt(in: view, updates: 1)
+        XCTAssertEqual(first["frozen"] as? Bool, true)
+        XCTAssertEqual(first["current"] as? Bool, true)
+        XCTAssertEqual(first["keys"] as? String, "account,activity,app,meta,quota,sync,usage")
+        XCTAssertEqual(first["version"] as? Int, 1)
+        XCTAssertEqual(first["capabilities"] as? String, SkinInterface.current.capabilities.sorted().joined(separator: ","))
+
+        state.interfaceStyle.quotaDisplayMode = state.interfaceStyle.quotaDisplayMode == .used ? .remaining : .used
+        let second = try await Self.receipt(in: view, updates: 2)
+        XCTAssertEqual(second["frozen"] as? Bool, true)
+        XCTAssertEqual(second["current"] as? Bool, true)
+        XCTAssertEqual(second["replaced"] as? Bool, true)
+    }
+
+    /// The fixture skin's title: a JSON receipt of the latest update.
+    private static func receipt(in view: WKWebView, updates: Int) async throws -> [String: Any] {
+        let end = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < end {
+            if let title = view.title, let data = title.data(using: .utf8),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               json["updates"] as? Int == updates { return json }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        throw SkinWebKitFixture.FixtureError.title(view.title)
+    }
+
     private func expectFailure(_ expected: SkinHostError, deadline: Duration = .seconds(10),
                                configure: @escaping (WKWebViewConfiguration) -> Void) async throws {
         var attempts = 0

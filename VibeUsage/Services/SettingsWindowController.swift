@@ -18,6 +18,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     private var window: NSWindow?
     private weak var appState: AppState?
+    /// Set at launch while web skins are switched on: the 皮肤 page.
+    var skinPanel: SkinPanel?
     private var navigation = SettingsNavigation()
 
     private var theme: SettingsTheme {
@@ -57,6 +59,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             .environment(appState)
             .environment(navigation)
             .environment(SettingsModel(appState: appState))
+            .environment(\.skinPanel, skinPanel)
             .environmentObject(updaterViewModel)
 
         let hostingController = NSHostingController(rootView: settingsView)

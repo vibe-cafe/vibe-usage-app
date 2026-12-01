@@ -644,11 +644,51 @@ struct PopoverPanelResizeTests {
         PopoverPanelResize.setAnchorPoint(CGPoint(x: 1, y: 1), for: layer)
 
         for height in [CGFloat(516), 1_036, 400] {
-            PopoverPanelResize.setHeight(height, width: 520, of: panel)
+            PopoverPanelResize.resize(panel, width: 520, height: height)
             #expect(panel.frame.maxY == top)
             #expect(panel.frame.height == height)
             #expect(layer.anchorPoint == CGPoint(x: 1, y: 1))
             #expect(layer.frame == content.frame)
         }
+    }
+
+    /// Two skins of equal height and different widths (#192): the width
+    /// changes although the height does not, and the top-right corner, under
+    /// the menu-bar icon, stays put; leaving the skin restores 520.
+    @Test @MainActor
+    func aWidthChangeAtTheSameHeightKeepsTheTopRightCorner() throws {
+        _ = NSApplication.shared
+        let panel = PopoverPanel(
+            contentRect: NSRect(x: 800, y: 300, width: 360, height: 420),
+            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false
+        )
+        let content = try #require(panel.contentView)
+        content.wantsLayer = true
+        let layer = try #require(content.layer)
+        let corner = NSPoint(x: panel.frame.maxX, y: panel.frame.maxY)
+        PopoverPanelResize.setAnchorPoint(CGPoint(x: 1, y: 1), for: layer)
+
+        for (width, height) in [(CGFloat(640), CGFloat(420)), (360, 420), (520, 620)] {
+            PopoverPanelResize.resize(panel, width: width, height: height)
+            #expect(panel.frame.size == NSSize(width: width, height: height))
+            #expect(NSPoint(x: panel.frame.maxX, y: panel.frame.maxY) == corner)
+            #expect(layer.anchorPoint == CGPoint(x: 1, y: 1))
+        }
+    }
+
+    /// Which size the panel takes: a skin's own (height capped by the
+    /// screen), else the base style's.
+    @Test func targetSizeFollowsTheSkinElseTheBaseStyle() {
+        let skin = CGSize(width: 640, height: 420)
+        #expect(PopoverPanelSize.target(skin: skin, style: .classic, modernHeight: 500, maxHeight: 900)
+                == NSSize(width: 640, height: 420))
+        #expect(PopoverPanelSize.target(skin: skin, style: .modern, modernHeight: 500, maxHeight: 300)
+                == NSSize(width: 640, height: 300))
+        #expect(PopoverPanelSize.target(skin: nil, style: .classic, modernHeight: 500, maxHeight: 900)
+                == NSSize(width: 520, height: 620))
+        #expect(PopoverPanelSize.target(skin: nil, style: .modern, modernHeight: 500, maxHeight: 900)
+                == NSSize(width: 520, height: 500))
+        #expect(PopoverPanelSize.target(skin: nil, style: .modern, modernHeight: 1_200, maxHeight: 900)
+                == NSSize(width: 520, height: 900))
     }
 }

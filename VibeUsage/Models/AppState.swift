@@ -323,9 +323,25 @@ final class AppState {
         applyDefaultTimeRange(forModernInterface: usesModernUsageRules)
     }
 
+    /// The saved skin choice, in the app's preferences.
+    static let selectedSkinKey = "selectedSkinID"
+
+    /// With web skins switched on (`SkinFeature`), before `initialize()`: the
+    /// launch period then follows the new usage rules a saved skin brings.
+    func restoreSkinSelection() {
+        selectedSkinID = quotaDefaults.string(forKey: Self.selectedSkinKey)
+    }
+
     /// Selecting a skin preserves the base style and period. A report for a
-    /// different query must wait for the next normal read.
-    func selectSkin(_ id: String?) {
+    /// different query is dropped; while the panel shows, the reads an open
+    /// makes follow at once, otherwise they wait for the next open.
+    /// `remember: false` (a failed host check) leaves the saved choice for
+    /// the next launch.
+    func selectSkin(_ id: String?, remember: Bool = true) {
+        if remember {
+            if let id { quotaDefaults.set(id, forKey: Self.selectedSkinKey) }
+            else { quotaDefaults.removeObject(forKey: Self.selectedSkinKey) }
+        }
         let wasModern = usesModernUsageRules
         selectedSkinID = id
         guard wasModern != usesModernUsageRules else { return }
@@ -338,6 +354,7 @@ final class AppState {
         if activityFiltersChanged || (usesModernUsageRules && activityRange?.isSingleCustomDay == true) {
             discardActivity()
         }
+        if isPanelVisible { _ = readForOpenPanel() }
     }
 
     /// 「界面样式」: switch the style, then put the period on its default.
@@ -354,11 +371,13 @@ final class AppState {
         switchInterfaceStyle { interfaceStyle.acceptClassicReminder() }
     }
 
+    /// With a skin selected the usage rules do not depend on the base style,
+    /// so the switch keeps the period and reads nothing.
     private func switchInterfaceStyle(_ change: () -> Void) {
         let previous = interfaceStyle.current
         let wasModern = usesModernUsageRules
         change()
-        guard interfaceStyle.current != previous else { return }
+        guard interfaceStyle.current != previous, selectedSkinID == nil else { return }
         let range = timeRange
         applyDefaultTimeRangeForInterfaceStyle()
         if wasModern && !usesModernUsageRules { stopPrefetchForClassic() }
@@ -1463,7 +1482,7 @@ final class AppState {
     @discardableResult
     func panelWillOpen() -> Task<Void, Never> {
         modernPanel.panelDidOpen()
-        let usage = usesModernUsageRules ? openModernUsage() : Task { await fetchUsageDataIfNeeded() }
+        let usage = readForOpenPanel()
         // The coordinator applies a per-provider interval, so rapid
         // open/close stays cheap.
         let quotas = Task { await refreshSelectedRateLimitsIfNeeded() }
@@ -1472,6 +1491,11 @@ final class AppState {
             await usage?.value
             await quotas.value
         }
+    }
+
+    /// The usage and active-time reads an open makes (debounced as usual).
+    private func readForOpenPanel() -> Task<Void, Never>? {
+        usesModernUsageRules ? openModernUsage() : Task { await fetchUsageDataIfNeeded() }
     }
 
     /// The menu-bar panel opened or closed. Closing cancels in-flight refreshes

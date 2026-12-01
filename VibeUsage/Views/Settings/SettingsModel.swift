@@ -3,10 +3,12 @@ import ServiceManagement
 
 // MARK: - Pages and navigation
 
-/// The five sidebar pages, in the order the maintainer set on 2026-11-19
-/// (「常规、订阅配额、数据同步、数据目录（高级）、关于」, 常规 later renamed 通用).
+/// The sidebar pages, in the order the maintainer set on 2026-11-19
+/// (「常规、订阅配额、数据同步、数据目录（高级）、关于」, 常规 later renamed 通用),
+/// with 皮肤 after 通用 while web skins are switched on (#192).
 enum SettingsPage: String, CaseIterable, Identifiable {
     case general
+    case skins
     case quotas
     case sync
     case directories
@@ -14,9 +16,15 @@ enum SettingsPage: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    /// The sidebar: every page, 皮肤 only while web skins are switched on.
+    static func sidebar(skins: Bool) -> [SettingsPage] {
+        allCases.filter { $0 != .skins || skins }
+    }
+
     var title: String {
         switch self {
         case .general: "通用"
+        case .skins: "皮肤"
         case .quotas: "订阅配额"
         case .sync: "数据同步"
         case .directories: "数据目录"
@@ -27,6 +35,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     var systemImage: String {
         switch self {
         case .general: "menubar.rectangle"
+        case .skins: "paintbrush"
         case .quotas: "gauge.open.with.lines.needle.33percent"
         case .sync: "arrow.2.circlepath"
         case .directories: "folder"
