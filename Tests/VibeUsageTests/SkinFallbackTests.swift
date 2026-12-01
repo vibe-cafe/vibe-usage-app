@@ -56,6 +56,11 @@ import Testing
         #expect(key(43, ",", [.command, .shift], menuOpen: false, skin: true) == .pass)
         #expect(key(43, ",", [], menuOpen: false, skin: true) == .pass)
         #expect(key(12, "q", [.command], menuOpen: false, skin: true) == .pass)
+        // Caps Lock, the function key and keypad flags do not change it.
+        #expect(key(43, ",", [.command, .capsLock], menuOpen: false, skin: true) == .openSettings)
+        #expect(key(43, ",", [.command, .function, .numericPad], menuOpen: false, skin: true) == .openSettings)
+        #expect(key(43, ",", [.command, .option], menuOpen: false, skin: true) == .pass)
+        #expect(key(43, ",", [.command, .control, .capsLock], menuOpen: false, skin: true) == .pass)
     }
 
     private func key(_ code: UInt16, _ characters: String? = nil, _ modifiers: NSEvent.ModifierFlags = [],

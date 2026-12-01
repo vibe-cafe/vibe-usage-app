@@ -345,7 +345,9 @@ enum PanelKey: Equatable {
         if keyCode == escape {
             return filterMenuOpen && !skinShown ? .closeFilterMenu : .closePanel
         }
-        if skinShown, characters == ",", modifiers.intersection(.deviceIndependentFlagsMask) == .command {
+        // Only the four modifier keys count: Caps Lock, the function key or
+        // a keypad flag must not hand ⌘, back to the page.
+        if skinShown, characters == ",", modifiers.intersection([.command, .shift, .option, .control]) == .command {
             return .openSettings
         }
         return .pass
@@ -688,7 +690,11 @@ final class MenuBarController: NSObject {
     /// `handleClick`.
     private func showSkinMenu() {
         statusItem.menu = skinMenu.make()
+        // Tracks the menu until it closes; detached right after (and in
+        // `menuDidClose`), so a menu that did not open never stays attached
+        // and turns the next left click into a menu.
         statusItem.button?.performClick(nil)
+        statusItem.menu = nil
     }
 
     private func openSettings() {

@@ -462,6 +462,44 @@ struct SkinPanelTests {
         #expect(f.panel.phase == .loading)
     }
 
+    /// The 皮肤 page still checks a skin that fell back: clicking it again
+    /// is choosing it again, its reason and count cleared.
+    @Test func clickingTheCheckedSkinAgainClearsItsCountAndTriesAgain() async throws {
+        let f = SkinPanelFixture(loadTimeout: .milliseconds(40))
+        defer { f.clean() }
+        await f.panel.refreshList()
+        f.panel.select(SkinPanelFixture.narrow)
+        for attempt in 1...3 {
+            f.panel.panelWillOpen()
+            try await waitForDashboard { f.host.surfaces.count == attempt && f.panel.phase == .base }
+            if attempt < 3 { f.panel.panelDidClose() }
+        }
+        // Stopped, the panel still open on the base panel with the notice.
+        #expect(f.panel.showsFailureNotice && f.panel.problems[SkinPanelFixture.narrow] == "加载超时")
+        f.panel.select(SkinPanelFixture.narrow)
+        #expect(f.panel.problems[SkinPanelFixture.narrow] == nil && !f.panel.showsFailureNotice)
+        #expect(f.panel.phase == .loading)
+        try await waitForDashboard { f.host.surfaces.count == 4 && f.panel.phase == .base }
+        f.panel.panelDidClose()
+
+        // While closed it only clears the count: the next open tries again.
+        for _ in 1...2 {
+            let count = f.host.surfaces.count
+            f.panel.panelWillOpen()
+            try await waitForDashboard { f.host.surfaces.count == count + 1 && f.panel.phase == .base }
+            f.panel.panelDidClose()
+        }
+        f.panel.select(SkinPanelFixture.narrow)
+        #expect(f.panel.phase == .base && f.host.surfaces.count == 6)
+        f.panel.panelWillOpen()
+        #expect(f.panel.phase == .loading)
+
+        // A skin already on screen stays as it is.
+        let shown = try await f.showReady(SkinPanelFixture.wide)
+        f.panel.select(SkinPanelFixture.wide)
+        #expect(f.panel.surface === shown && f.panel.phase == .ready)
+    }
+
     @Test func aFailedHostCheckIsUndoneNeitherByRetryNorByChoosingAgain() async throws {
         let f = SkinPanelFixture()
         defer { f.clean() }

@@ -233,9 +233,16 @@ final class SkinPanel {
     // MARK: - Choice
 
     /// The 皮肤 page. `nil` is the default panel. Takes effect at once; while
-    /// the panel is closed the choice is only saved.
+    /// the panel is closed the choice is only saved. Choosing the selected
+    /// skin again (still checked after it fell back) clears its reason and
+    /// count and, while the panel shows, tries it again.
     func select(_ id: String?) {
-        guard id != appState.selectedSkinID, id == nil || !unsupported else { return }
+        guard id == nil || !unsupported else { return }
+        if let id, id == appState.selectedSkinID {
+            problems[id] = nil
+            return retry()
+        }
+        guard id != appState.selectedSkinID else { return }
         discardSurface()
         fellBack = false
         showsFailureNotice = false
@@ -253,14 +260,16 @@ final class SkinPanel {
     }
 
     /// 「重试」 on the base panel's notice: the selected skin again, at once,
-    /// as if chosen again (its count starts over). Nothing after a failed
-    /// host check, which turns skins off until the app restarts.
+    /// as if chosen again (its count starts over); a skin already on screen
+    /// stays. Nothing after a failed host check, which turns skins off until
+    /// the app restarts.
     func retry() {
-        guard let id = appState.selectedSkinID, !unsupported, surface == nil, loadTask == nil else { return }
+        guard let id = appState.selectedSkinID, !unsupported else { return }
         record(.chosen(skin: id))
+        guard surface == nil, loadTask == nil else { return }
         fellBack = false
         showsFailureNotice = false
-        showSelectedSkin()
+        if isVisible { showSelectedSkin() }
     }
 
     /// The skin's files changed on disk (the library's file watch reports
