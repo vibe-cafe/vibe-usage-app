@@ -290,6 +290,9 @@ extension AppState {
     }
 
     func skinUsage(at now: Date) -> SkinData.Usage {
+        // Every read that ends counts, as for the new panel: a failed refresh
+        // of figures already shown changes no other value an observer sees.
+        _ = usageReadsFinished
         let filters = modernPanel.usageFilters(self.filters, enabled: quotaCardProviders)
         let range = currentQueryRange
         let loading = isLoadingData || isUsageReadPending

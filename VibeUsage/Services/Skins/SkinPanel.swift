@@ -420,10 +420,14 @@ final class SkinPanel {
             // Still observed from an earlier build: one observation at a time.
             guard watched.insert(block).inserted else { return build() }
             return withObservationTracking(build) { [weak self] in
-                Task { @MainActor in
+                // Marked at once (the observed state is all main-actor), so
+                // every block one change touches is stale before the push,
+                // which waits until the change is done.
+                MainActor.assumeIsolated {
                     self?.watched.remove(block)
-                    self?.dataDidChange([block])
+                    self?.stale.insert(block)
                 }
+                Task { @MainActor in self?.schedulePush() }
             }
         }
         var data = SkinData(
@@ -442,7 +446,8 @@ final class SkinPanel {
     }
 
     private func schedulePush() {
-        guard isVisible, phase == .ready else { return }
+        // Nothing stale: an earlier push of the same change already went out.
+        guard isVisible, phase == .ready, !stale.isEmpty else { return }
         if cooldown == nil { pushNow() } else { pushOwed = true }
     }
 

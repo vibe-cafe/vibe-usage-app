@@ -134,6 +134,10 @@ final class SkinPanelFixture {
         var activity = 0
         /// Holds the activity answer until opened.
         var activityGate: AsyncGate?
+        /// Holds the usage answer until opened.
+        var usageGate: AsyncGate?
+        /// The usage read fails (offline, a server error).
+        var usageFails = false
     }
 
     /// What the panel reads that a test moves: the instant, the system
@@ -178,6 +182,8 @@ final class SkinPanelFixture {
             initialConfig: VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test"), loadConfig: { nil },
             usageFetcher: { _, _, _ in
                 reads.usage += 1
+                await reads.usageGate?.wait()
+                if reads.usageFails { throw URLError(.notConnectedToInternet) }
                 let row = UsageBucket(source: "codex", model: "gpt", project: "p", hostname: "mac",
                                       bucketStart: now.formatted(.iso8601), inputTokens: 10, outputTokens: 0,
                                       cacheCreation5mTokens: nil, cacheCreation1hTokens: nil, cachedInputTokens: 0,
@@ -580,6 +586,58 @@ struct SkinPanelTests {
         #expect(activity["activeSeconds"] as? Int == 60)
         try Self.expectKept("usage", from: first, in: second)
         #expect(try Self.block(second, "meta")["generatedAt"] as? String == Self.iso(f.inputs.now))
+    }
+
+    /// A refresh of figures already shown that fails changes no value the
+    /// usage block reads but the count of finished reads; a later success
+    /// clears the error again. Each read is held until whatever its start
+    /// changed has gone out, as with a real network read.
+    @Test func aRefreshThatFailsOrSucceedsWhileShownPushesTheUsage() async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        await f.state.fetchUsageData()
+        let surface = try await f.showReady(SkinPanelFixture.narrow)
+        let first = try Self.block(try surface.lastData(), "usage")
+        #expect(first["figures"] as? String == "fresh" && first["error"] is NSNull)
+
+        func refresh(failing: Bool) async throws -> [String: Any] {
+            let gate = AsyncGate()
+            f.reads.usageGate = gate
+            f.reads.usageFails = failing
+            let read = Task { await f.state.fetchUsageData() }
+            await f.advance(.seconds(1))
+            let count = surface.delivered.count
+            f.later(60)
+            await gate.open()
+            await read.value
+            return try Self.block(try await f.push(count + 1, on: surface), "usage")
+        }
+
+        let failed = try await refresh(failing: true)
+        #expect(failed["error"] as? String == "readFailed")
+        #expect(failed["figures"] as? String == "fresh" && failed["total"] as? NSDictionary == first["total"] as? NSDictionary)
+
+        let refreshed = try await refresh(failing: false)
+        #expect(refreshed["error"] is NSNull && refreshed["figures"] as? String == "fresh")
+        #expect((refreshed["period"] as? [String: Any])?["end"] as? String == Self.iso(f.inputs.now))
+    }
+
+    /// One change touching two blocks goes out with both new, not one now
+    /// and the other a push later.
+    @Test func aChangeToTwoBlocksPushesBothAtOnce() async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        let surface = try await f.showReady(SkinPanelFixture.narrow)
+        #expect(try Self.period(try surface.lastData())["id"] as? String == "24h")
+        // Past the spacing, so the change goes out at once.
+        await f.advance(.seconds(1))
+        f.state.timeRange = .sevenDays
+        try await waitForDashboard { surface.delivered.count == 2 }
+        let data = try surface.lastData()
+        #expect(try Self.period(data)["id"] as? String == "7d")
+        #expect((try Self.block(data, "activity")["series"] as? [Any])?.count == 7)
+        await f.advance(.seconds(1))
+        #expect(surface.delivered.count == 2)
     }
 
     @Test func aQuotaReadStateChangePushesTheQuotaAndKeepsTheUsage() async throws {
