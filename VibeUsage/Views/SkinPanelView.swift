@@ -5,19 +5,29 @@ import SwiftUI
 /// follows the system's light or dark appearance, and over it the skin's web
 /// view, hidden until its entry page has loaded so nothing flashes white.
 /// The page paints its own background once shown.
+///
+/// While a subscription's quota read is paused for a network reason, the
+/// bottom line is the app's own (`SkinPauseLine`): the web view gives up that
+/// height, so the panel keeps its size and the page's own bottom bar moves
+/// up, still clickable. The page cannot cover it.
 struct SkinPanelView: View {
     let skin: SkinPanel
+    @Environment(AppState.self) private var appState
 
     var body: some View {
-        ZStack {
-            Color(nsColor: .windowBackgroundColor)
-            if let surface = skin.surface {
-                SkinWebViewHost(view: surface.view)
-                    .opacity(skin.phase == .ready ? 1 : 0)
-                    .allowsHitTesting(skin.phase == .ready)
-                    // A new view is a new page: never reuse the old host.
-                    .id(ObjectIdentifier(surface))
+        let pause = QuotaStatusText.networkPauseLine(appState.rateLimits, enabled: appState.quotaCardProviders)
+        VStack(spacing: 0) {
+            ZStack {
+                Color(nsColor: .windowBackgroundColor)
+                if let surface = skin.surface {
+                    SkinWebViewHost(view: surface.view)
+                        .opacity(skin.phase == .ready ? 1 : 0)
+                        .allowsHitTesting(skin.phase == .ready)
+                        // A new view is a new page: never reuse the old host.
+                        .id(ObjectIdentifier(surface))
+                }
             }
+            if let pause { SkinPauseLine(text: pause) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -29,4 +39,105 @@ private struct SkinWebViewHost: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSView { view }
     func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+/// The skin panel's native bottom line while quota reads are paused (#195):
+/// the shared reason (the egress region appears only here, never in the
+/// skin's data) or 「已暂停读取 N 个订阅」. Centered like a Finder status
+/// bar, in the system's colors, which follow its appearance.
+struct SkinPauseLine: View {
+    static let height: CGFloat = 28
+    let text: String
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            Text(text)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(height: Self.height)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The base panel's first line after the selected skin failed (#195):
+/// 「皮肤出错，已切回默认面板」 and 「重试」. Content, like the style banners:
+/// the classic panel keeps its 620 pt and the rest moves down; the new panel
+/// grows by the line and the card spacing. The reason is on the 皮肤 page.
+struct SkinFailureNotice: View {
+    static let message = "皮肤出错，已切回默认面板"
+    static let retryTitle = "重试"
+    /// The new panel's line (its switch-back banner's height).
+    static let modernHeight: CGFloat = 36
+
+    let style: InterfaceStyle
+    let retry: () -> Void
+
+    var body: some View {
+        switch style {
+        case .classic: classic
+        case .modern: modern
+        }
+    }
+
+    /// The classic custom-date bar's container (`ClassicStyleReminderBanner`).
+    private var classic: some View {
+        HStack(spacing: 4) {
+            Text(Self.message)
+                .font(.system(size: 12))
+                .foregroundStyle(Color(white: 0.82))
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            Button(action: retry) {
+                Text(Self.retryTitle)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 10)
+                    .frame(height: 24)
+                    .background(Color.white)
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.leading, 11)
+        .padding(.trailing, 7)
+        .padding(.vertical, 7)
+        .background(Color(white: 0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 4))
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(white: 0.14), lineWidth: 1))
+    }
+
+    /// The switch-back banner's container, with the quota card's 「重试」 chip.
+    private var modern: some View {
+        HStack(spacing: 8) {
+            Text(Self.message)
+                .font(ModernTheme.text(13))
+                .foregroundStyle(ModernTheme.secondaryText)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            Button(action: retry) {
+                Text(Self.retryTitle)
+                    .font(ModernTheme.text(11, .medium))
+                    .foregroundStyle(ModernTheme.text)
+                    .padding(.horizontal, 11)
+                    .frame(height: 22)
+                    .background(Capsule().fill(ModernTheme.chip))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.leading, ModernTheme.textInset - ModernTheme.cardInset)
+        .padding(.trailing, 7)
+        .frame(height: Self.modernHeight)
+        .background(
+            RoundedRectangle(cornerRadius: ModernTheme.cardCornerRadius, style: .continuous)
+                .fill(ModernTheme.text.opacity(0.06))
+        )
+    }
 }

@@ -40,12 +40,16 @@ struct PanelRootView: View {
         if let skin, skin.phase != .base {
             SkinPanelView(skin: skin)
         } else {
-            switch appState.interfaceStyle.current {
-            case .classic:
-                PopoverView()
-            case .modern:
-                ModernPanelView(maxHeight: layout.maxHeight, onPreferredHeightChange: onModernHeightChange)
+            Group {
+                switch appState.interfaceStyle.current {
+                case .classic:
+                    PopoverView()
+                case .modern:
+                    ModernPanelView(maxHeight: layout.maxHeight, onPreferredHeightChange: onModernHeightChange)
+                }
             }
+            // For the notice after a skin fell back (`SkinFailureNotice`).
+            .environment(\.skinPanel, skin)
         }
     }
 }
@@ -58,6 +62,7 @@ struct PanelRootView: View {
 struct ModernPanelView: View {
     @Environment(AppState.self) private var appState
     @EnvironmentObject private var updaterViewModel: UpdaterViewModel
+    @Environment(\.skinPanel) private var skinPanel
     var maxHeight: CGFloat = .infinity
     var onPreferredHeightChange: (CGFloat) -> Void = { _ in }
 
@@ -137,6 +142,10 @@ struct ModernPanelView: View {
 
     private var cards: some View {
         VStack(spacing: ModernTheme.cardSpacing) {
+            // The selected skin failed (#195): first, above everything.
+            if let skinPanel, skinPanel.showsFailureNotice {
+                SkinFailureNotice(style: .modern) { skinPanel.retry() }
+            }
             // After the classic banner's 「切换新版」 (#113): first in the
             // scrolling middle, under the 概览 row (or the header with one
             // subscription). It counts in the content height, so the panel
