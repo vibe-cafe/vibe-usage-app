@@ -12,7 +12,7 @@ struct QuotaProductTests {
     }
 
     private func defaults() -> (UserDefaults, String) {
-        let suite = "QuotaProductTests.\(UUID().uuidString)"
+        let suite = TestPreferences.makeDomain("QuotaProductTests")
         return (UserDefaults(suiteName: suite)!, suite)
     }
 
@@ -35,7 +35,7 @@ struct QuotaProductTests {
     @Test
     func firstLaunchSelectsEveryDetectedReadyProduct() {
         let (defaults, suite) = defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
 
         let selection = QuotaSelectionPreferences.resolve(
             defaults: defaults,
@@ -51,7 +51,7 @@ struct QuotaProductTests {
     @Test
     func storedAntigravitySelectionIsKept() {
         let (defaults, suite) = defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         defaults.set(true, forKey: QuotaSelectionPreferences.initializedKey)
         defaults.set(["codex", "antigravity"], forKey: QuotaSelectionPreferences.selectedIDsKey)
 
@@ -66,7 +66,7 @@ struct QuotaProductTests {
     @Test
     func initializedEmptySelectionStaysEmpty() {
         let (defaults, suite) = defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         defaults.set(true, forKey: QuotaSelectionPreferences.initializedKey)
         defaults.set([], forKey: QuotaSelectionPreferences.selectedIDsKey)
 
@@ -81,7 +81,7 @@ struct QuotaProductTests {
     @Test
     func legacySelectionIsMigratedWithoutChangingTheChoice() {
         let (defaults, suite) = defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         defaults.set(false, forKey: "codexRateLimitEnabled")
         defaults.set(true, forKey: "claudeRateLimitEnabled")
 
@@ -96,7 +96,7 @@ struct QuotaProductTests {
     @Test
     func storedSelectionIsDeduplicatedAndKeepsEveryProduct() {
         let (defaults, suite) = defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         defaults.set(true, forKey: QuotaSelectionPreferences.initializedKey)
         defaults.set(
             ["kimi-code", "kimi-code", "codex", "claude-code"],
@@ -139,7 +139,7 @@ struct QuotaProductTests {
     @Test
     func formerCursorGrokSelectionMigratesToCursorWithoutEnablingGrok() {
         let (defaults, suite) = defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         defaults.set(true, forKey: QuotaSelectionPreferences.initializedKey)
         defaults.set(["cursor-grok"], forKey: QuotaSelectionPreferences.selectedIDsKey)
 
@@ -233,7 +233,7 @@ struct QuotaProductTests {
         let (defaults, suite) = defaults()
         defaults.set(true, forKey: QuotaSelectionPreferences.initializedKey)
         defaults.set([], forKey: QuotaSelectionPreferences.selectedIDsKey)
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         let appState = AppState(
             quotaDefaults: defaults,
             zCodeAPIKeyStore: MemoryZCodeKeyStore(),
@@ -253,7 +253,7 @@ struct QuotaProductTests {
     @Test @MainActor
     func manualSelectionRemainsAvailableForEveryCatalogProduct() {
         let (defaults, suite) = defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         defaults.set(true, forKey: QuotaSelectionPreferences.initializedKey)
         defaults.set(["codex", "claude-code"], forKey: QuotaSelectionPreferences.selectedIDsKey)
         let appState = AppState(
@@ -274,7 +274,7 @@ struct QuotaProductTests {
     @Test @MainActor
     func zCodeStatusReflectsExplicitAppOwnedKey() throws {
         let (defaults, suite) = defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         let keyStore = MemoryZCodeKeyStore()
         let appState = AppState(quotaDefaults: defaults, zCodeAPIKeyStore: keyStore)
         let product = QuotaProduct(provider: .zCode, availability: .ready, isDetected: true)
@@ -293,7 +293,7 @@ struct QuotaProductTests {
     @Test @MainActor
     func existingZAIKeyKeepsItsRegionWhileBigModelUsesASeparateSecret() async throws {
         let (defaults, suite) = defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         let keyStore = MemoryZCodeKeyStore()
         keyStore.values[.zAI] = "legacy-zai-key"
         keyStore.values[.bigModel] = "domestic-key"
@@ -329,7 +329,7 @@ extension QuotaProductTests {
     @Test
     func productOrderCoversTheCatalogAndDropsUnknownIds() {
         let (defaults, suite) = defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         defaults.set(["grok", "ghost-product", "codex"], forKey: QuotaSelectionPreferences.orderKey)
 
         let order = QuotaSelectionPreferences.resolveOrder(
@@ -348,7 +348,7 @@ extension QuotaProductTests {
     @Test
     func selectedTabFallsBackToTheFirstTabWhenItsProductIsGone() {
         let (defaults, suite) = defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         defaults.set("zcode", forKey: QuotaSelectionPreferences.selectedTabKey)
         #expect(QuotaSelectionPreferences.resolveSelectedTab(defaults: defaults, order: [.zCode, .grok]) == .zCode)
 
@@ -362,7 +362,7 @@ extension QuotaProductTests {
     @Test @MainActor
     func tabStripPutsEnabledProductsFirstInStoredOrder() {
         let (defaults, suite) = defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         defaults.set(true, forKey: QuotaSelectionPreferences.initializedKey)
         defaults.set(["grok", "codex"], forKey: QuotaSelectionPreferences.selectedIDsKey)
         defaults.set(
@@ -388,7 +388,7 @@ extension QuotaProductTests {
     @Test @MainActor
     func draggingATabPersistsItsNewOrder() {
         let (defaults, suite) = defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         defaults.set(true, forKey: QuotaSelectionPreferences.initializedKey)
         defaults.set(["codex", "claude-code", "grok"], forKey: QuotaSelectionPreferences.selectedIDsKey)
         let appState = AppState(
@@ -413,7 +413,7 @@ extension QuotaProductTests {
     @Test @MainActor
     func draggingADisabledTabCannotLiftItAboveEnabledProducts() {
         let (defaults, suite) = defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         defaults.set(true, forKey: QuotaSelectionPreferences.initializedKey)
         defaults.set(["codex"], forKey: QuotaSelectionPreferences.selectedIDsKey)
         let appState = AppState(
@@ -432,7 +432,7 @@ extension QuotaProductTests {
     @Test @MainActor
     func selectingATabPersistsAndNeverChangesMonitoring() {
         let (defaults, suite) = defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         defaults.set(true, forKey: QuotaSelectionPreferences.initializedKey)
         defaults.set(["codex"], forKey: QuotaSelectionPreferences.selectedIDsKey)
         let appState = AppState(
@@ -479,7 +479,7 @@ extension QuotaProductTests {
     @Test @MainActor
     func cardsExistOnlyForEnabledProducts() {
         let (defaults, suite) = defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         let appState = makeAppState(
             defaults: defaults,
             selected: ["grok", "codex"],
@@ -488,7 +488,7 @@ extension QuotaProductTests {
         #expect(appState.quotaCardProviders == [.grok, .codex])
 
         let (emptyDefaults, emptySuite) = self.defaults()
-        defer { emptyDefaults.removePersistentDomain(forName: emptySuite) }
+        defer { TestPreferences.remove(emptySuite) }
         let empty = makeAppState(defaults: emptyDefaults, selected: [])
         #expect(empty.quotaCardProviders.isEmpty)
         // The strip still lists the whole catalog, so nothing is unreachable.
@@ -501,7 +501,7 @@ extension QuotaProductTests {
     @Test @MainActor
     func tabsWarnOnlyForEnabledProductsWithoutUsableData() {
         let (defaults, suite) = defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         let appState = makeAppState(defaults: defaults, selected: ["codex", "opencode-go"])
 
         appState.rateLimits = [
@@ -529,7 +529,7 @@ extension QuotaProductTests {
     @Test @MainActor
     func draggingADisabledTabToTheEndKeepsItLastWithinItsGroup() {
         let (defaults, suite) = defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         defaults.set(true, forKey: QuotaSelectionPreferences.initializedKey)
         defaults.set(["codex", "claude-code"], forKey: QuotaSelectionPreferences.selectedIDsKey)
         let appState = AppState(

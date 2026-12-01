@@ -14,7 +14,7 @@ struct SettingsWindowTests {
     }
 
     private func defaults() -> (UserDefaults, String) {
-        let suite = "SettingsWindowTests.\(UUID().uuidString)"
+        let suite = TestPreferences.makeDomain("SettingsWindowTests")
         return (UserDefaults(suiteName: suite)!, suite)
     }
 
@@ -74,7 +74,7 @@ struct SettingsWindowTests {
     @Test @MainActor
     func firstOpenShowsGeneralAndLaterOpensReturnToTheLastPage() {
         let (defaults, suite) = defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
 
         let first = SettingsNavigation(defaults: defaults)
         #expect(first.page == .general)
@@ -87,7 +87,7 @@ struct SettingsWindowTests {
     @Test @MainActor
     func unknownStoredPageFallsBackToGeneral() {
         let (defaults, suite) = defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         defaults.set("someFuturePage", forKey: SettingsNavigation.lastPageKey)
 
         #expect(SettingsNavigation(defaults: defaults).page == .general)
@@ -96,7 +96,7 @@ struct SettingsWindowTests {
     @Test @MainActor
     func popoverSettingsKeepsTheLastPage() {
         let (defaults, suite) = defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         let navigation = SettingsNavigation(defaults: defaults)
         navigation.page = .about
 
@@ -124,7 +124,7 @@ struct SettingsWindowTests {
     @Test @MainActor
     func panelGearOpensQuotasWithoutFocusingARow() {
         let (defaults, suite) = defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         let navigation = SettingsNavigation(defaults: defaults)
 
         navigation.open(.quotas(focus: nil), zCodeKeyConfigured: false)
@@ -139,7 +139,7 @@ struct SettingsWindowTests {
     @Test @MainActor
     func greyTabFocusesItsRowAndOpensZCodeOnlyWhileTheKeyIsMissing() {
         let (defaults, suite) = defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         let navigation = SettingsNavigation(defaults: defaults)
 
         navigation.open(.quotas(focus: .zCode), zCodeKeyConfigured: false)
@@ -247,7 +247,7 @@ struct SettingsWindowTests {
     @Test @MainActor
     func resetClearsTheSidebarDotEvenAfterAFailure() {
         let (defaults, suite) = defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         let appState = AppState(quotaDefaults: defaults, zCodeAPIKeyStore: MemoryZCodeKeyStore())
         appState.isConfigured = true
         appState.syncStatus = .error("API Key 无效，请重新配置")
@@ -297,7 +297,7 @@ struct SettingsWindowTests {
     @Test @MainActor
     func settingsDropReordersThePanelsStoredOrder() {
         let (defaults, suite) = defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         defaults.set(true, forKey: QuotaSelectionPreferences.initializedKey)
         defaults.set(["codex", "claude-code", "cursor"], forKey: QuotaSelectionPreferences.selectedIDsKey)
         let appState = AppState(
@@ -341,7 +341,7 @@ struct SettingsWindowTests {
     @Test @MainActor
     func savingAZCodeKeyNeverTurnsTheSwitchOn() async {
         let (defaults, suite) = defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         defaults.set(true, forKey: QuotaSelectionPreferences.initializedKey)
         defaults.set(["codex"], forKey: QuotaSelectionPreferences.selectedIDsKey)
         let store = MemoryZCodeKeyStore()
@@ -369,7 +369,7 @@ struct SettingsWindowTests {
     @Test @MainActor
     func replacingShowsTheFieldAgainAndRemovingTurnsTheSwitchOff() {
         let (defaults, suite) = defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         defaults.set(true, forKey: QuotaSelectionPreferences.initializedKey)
         defaults.set(["codex", "zcode"], forKey: QuotaSelectionPreferences.selectedIDsKey)
         let store = MemoryZCodeKeyStore()

@@ -191,7 +191,9 @@ final class RuntimeDetectorTests: XCTestCase {
     }
 
     func testThePreferenceIsReadFromTheAppDefaults() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "RuntimeDetectorTests-\(UUID().uuidString)"))
+        let suite = TestPreferences.makeDomain("RuntimeDetectorTests")
+        defer { TestPreferences.remove(suite) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         XCTAssertFalse(RuntimeDetector.prefersSystemRuntime(defaults))
         defaults.set("bundled", forKey: RuntimeDetector.preferenceKey)
         XCTAssertFalse(RuntimeDetector.prefersSystemRuntime(defaults))

@@ -495,9 +495,9 @@ struct CursorLoginTests {
     func settingsOpensTheBlockOnlyWhenASignInIsMissing() {
         let login = login()
         login.noteCLISupportsSignIn()
-        let suite = "CursorLoginTests.\(UUID().uuidString)"
+        let suite = TestPreferences.makeDomain("CursorLoginTests")
         let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         let appState = AppState(quotaDefaults: defaults, cursorLogin: login)
         // Cursor's own login still reads: no push toward signing in.
         #expect(!appState.cursorSignInNeeded)
