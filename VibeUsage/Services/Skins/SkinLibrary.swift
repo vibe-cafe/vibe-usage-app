@@ -73,7 +73,9 @@ actor SkinLibrary {
         guard let current = try? load(manifest.id) else { return .needsDecision(package) }
         let currentDigest = current.digest
         if currentDigest == package.digest { return .duplicate(manifest) }
-        guard current.manifest.name == manifest.name, current.manifest.author == manifest.author,
+        // Ignored entries (a `.git`, a README) are outside the digest, and the swap would delete them.
+        guard !current.hasIgnoredEntries,
+              current.manifest.name == manifest.name, current.manifest.author == manifest.author,
               let receipt = try? readReceipt(at: installed), currentDigest == receipt.digest
         else { return .needsDecision(package) }
         try install(package, replacing: true)

@@ -146,6 +146,8 @@ struct SkinLibraryTests {
         let library = f.library
         _ = try await library.importSkin(at: f.source)
         let originalFolder = await library.folder(for: "sample")
+        // Finder's view state alone does not count as a local edit.
+        try Data([0]).write(to: originalFolder.appending(path: ".DS_Store"))
         try f.manifest(["version": "2"])
         guard case .upgraded = try await f.library.importSkin(at: f.source) else {
             Issue.record("Expected an upgrade after reopening the library")
@@ -185,6 +187,23 @@ struct SkinLibraryTests {
         }
         #expect(try await library.load("sample").manifest.author == "Fixture")
         #expect(try await library.load("sample").manifest.name == "测试皮肤")
+    }
+
+    @Test(arguments: [".git/HEAD", "README"])
+    func ignoredLocalEntriesNeedDecision(path: String) async throws {
+        let f = try Fixture()
+        let library = f.library
+        _ = try await library.importSkin(at: f.source)
+        let local = await library.folder(for: "sample").appending(path: path)
+        try f.fm.createDirectory(at: local.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("local".utf8).write(to: local)
+        try f.manifest(["version": "2"])
+        guard case .needsDecision = try await library.importSkin(at: f.source) else {
+            Issue.record("An upgrade must not silently delete files outside the digest")
+            return
+        }
+        #expect(try Data(contentsOf: local) == Data("local".utf8))
+        #expect(try await library.load("sample").manifest.version == "1")
     }
 
     @Test func builtInProtectionCopiesAndTemplates() async throws {
@@ -264,6 +283,56 @@ struct SkinLibraryTests {
         let unsupported = try f.zip(extra: ["launch.sh"])
         await #expect(throws: SkinImportError.unsupportedFile("launch.sh")) { try await library.importSkin(at: unsupported) }
         #expect(!f.fm.fileExists(atPath: f.libraryRoot.path))
+    }
+
+    @Test func folderAndZipAgreeOnSymlinks() async throws {
+        let f = try Fixture()
+        let library = f.library
+        try f.write(".git/hooks/pre-commit.sample", Data())
+        try f.fm.createSymbolicLink(atPath: f.source.appending(path: ".git/hooks/link").path,
+                                    withDestinationPath: "pre-commit.sample")
+        try f.fm.createSymbolicLink(atPath: f.source.appending(path: ".current").path, withDestinationPath: "pages")
+        let archive = f.root.appending(path: "Skin.zip")
+        // ditto stores symlinks as symlink entries, as Finder's 压缩 does.
+        try f.run("/usr/bin/ditto", ["-c", "-k", f.source.path, archive.path])
+        for source in [f.source, archive] {
+            _ = try await library.importSkin(at: source)
+            #expect(Set(try await library.load("sample").files.keys) == ["manifest.json", "pages/index.html"])
+            try await library.delete("sample")
+        }
+        try f.fm.createSymbolicLink(atPath: f.source.appending(path: "link.txt").path,
+                                    withDestinationPath: "pages/index.html")
+        try f.fm.removeItem(at: archive)
+        try f.run("/usr/bin/ditto", ["-c", "-k", f.source.path, archive.path])
+        for source in [f.source, archive] {
+            await #expect(throws: SkinImportError.unsupportedFile("link.txt")) { try await library.importSkin(at: source) }
+        }
+        #expect(try await library.list().isEmpty)
+    }
+
+    @Test func zipOverTwentyMiBIsRejected() async throws {
+        let f = try Fixture()
+        let library = f.library
+        // The ignored file never reaches the 5 MiB limit; only the archive size can reject it.
+        try f.write("LICENSE", Data(repeating: 0, count: 20 * 1024 * 1024))
+        let archive = try f.zip(stored: true)
+        await #expect(throws: SkinImportError.zipTooLarge) { try await library.importSkin(at: archive) }
+        #expect(!f.fm.fileExists(atPath: f.libraryRoot.path))
+    }
+
+    @Test func zipCentralDirectoryOver2000EntriesIsRejected() async throws {
+        let f = try Fixture()
+        let library = f.library
+        // The fixture contributes manifest.json, pages/ and pages/index.html; ignored entries count too.
+        let atLimit = try f.zip(extra: (0..<1997).map { ".git/objects/\($0)" })
+        guard case .installed = try await library.importSkin(at: atLimit) else {
+            Issue.record("Expected 2000 entries to install")
+            return
+        }
+        try await library.delete("sample")
+        let overLimit = try f.zip(extra: (0..<1998).map { ".git/objects/\($0)" })
+        await #expect(throws: SkinImportError.zipTooManyEntries) { try await library.importSkin(at: overLimit) }
+        #expect(try await library.list().isEmpty)
     }
 
     @Test func byteLimitUsesActualOutputAndFailedUpdatePreservesOldTree() async throws {

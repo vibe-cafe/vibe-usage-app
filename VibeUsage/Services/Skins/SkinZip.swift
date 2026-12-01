@@ -4,11 +4,16 @@ import zlib
 /// Reads the ZIP central directory. Only stored files and raw DEFLATE streams
 /// are extracted; archive paths are never passed to a filesystem extractor.
 struct SkinZip {
+    // Bound the archive itself, not only its output: the central directory is
+    // parsed before any file is extracted.
+    private static let maxArchiveBytes: UInt64 = 20 * 1024 * 1024
+    private static let maxEntries = 2000
     private let file: FileHandle
     private let length: Int
 
     static func read(_ file: FileHandle) throws -> SkinFiles {
         let length = try file.seekToEnd()
+        guard length <= maxArchiveBytes else { throw SkinImportError.zipTooLarge }
         guard let count = Int(exactly: length) else { throw SkinImportError.invalidZip }
         return try SkinZip(file: file, length: count).extract()
     }
@@ -34,10 +39,13 @@ struct SkinZip {
         let directory = tail.u32(end + 16)
         let directoryEnd = tailOffset + end
         guard directory + tail.u32(end + 12) == directoryEnd else { throw SkinImportError.invalidZip }
+        // Directories and ignored entries count too.
+        let entries = tail.u16(end + 10)
+        guard entries <= Self.maxEntries else { throw SkinImportError.zipTooManyEntries }
 
         var tree = SkinFiles()
         var offset = directory
-        for _ in 0..<tail.u16(end + 10) {
+        for _ in 0..<entries {
             guard offset + 46 <= directoryEnd else { throw SkinImportError.invalidZip }
             let header = try bytes(at: offset, count: 46)
             guard header.u32(0) == 0x02014b50, header.u16(34) == 0 else { throw SkinImportError.invalidZip }
@@ -46,6 +54,8 @@ struct SkinZip {
             guard offset <= directoryEnd, let name = String(data: nameBytes, encoding: .utf8) else {
                 throw SkinImportError.invalidZip
             }
+            // A folder import never opens an ignored subtree, so its entries skip the type checks too.
+            if try SkinFiles.isIgnored(name) { continue }
 
             let attributes = header.u32(38)
             let kind = mode_t(attributes >> 16) & S_IFMT

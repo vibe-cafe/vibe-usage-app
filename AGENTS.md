@@ -287,15 +287,21 @@ storage outside the slot and have file watchers reopen by path after a swap.
 Listing skips slots with unreadable or malformed receipts.
 
 For the same id, identical contents deduplicate. Upgrade in place if the local
-digest still matches the receipt and the name and author match the incoming
-manifest. Otherwise ask the user to decide. Saving a copy or creating from a
-template assigns a new id. Built-in ids are reserved.
+digest still matches the receipt, the installed package holds no ignored entry
+other than Finder's `.DS_Store` (the swap would delete a `.git` or README the
+digest does not cover), and the name and author match the incoming manifest.
+Otherwise ask the user to decide. Saving a copy or creating from a template
+assigns a new id. Built-in ids are reserved.
 
 Folder and ZIP imports skip `__MACOSX`, dot-prefixed files and directories, and
 regular files without an extension. These entries stay out of storage, the host
-snapshot and the limits of 200 files and 5 MiB. Other files must use an
-allowlisted extension, including `jpeg` and `mjs`. ZIP imports recognize a
-single wrapper directory after filtering.
+snapshot and the limits of 200 files and 5 MiB. A `__MACOSX` or dot-prefixed
+entry and its subtree skip the type checks as well, so a symlink inside `.git/`
+imports the same from a folder and from its ZIP. Other files must use an
+allowlisted extension, including `jpeg` and `mjs`. A ZIP file over 20 MiB, or
+with more than 2000 central-directory entries (directories and ignored entries
+included), is rejected before extraction. ZIP imports recognize a single
+wrapper directory after filtering.
 
 ### Data Flow
 1. Before every dashboard fetch, including the refresh after CLI sync, reload the shared config and keep the in-memory snapshot if the file cannot be read. `UsageServer` maps legacy production addresses in memory to `https://vibefriends.com` and preserves custom servers. `APIClient.fetchUsage(range:)` calls that server's `/api/usage` with Bearer token auth.

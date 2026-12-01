@@ -23,7 +23,7 @@ enum SkinImportError: Error, Equatable, LocalizedError {
     case missingManifest, invalidManifest, missingEntry(String)
     case tooLarge, tooManyFiles, unsupportedVersion(Int), missingCapability(String)
     case invalidPath(String), duplicatePath(String), unsupportedFile(String)
-    case invalidZip, reservedID, idMismatch
+    case invalidZip, zipTooLarge, zipTooManyEntries, reservedID, idMismatch
 
     var errorDescription: String? {
         switch self {
@@ -38,6 +38,8 @@ enum SkinImportError: Error, Equatable, LocalizedError {
         case .duplicatePath(let path): "重复的皮肤路径 " + path
         case .unsupportedFile(let path): "不支持的文件类型 " + path
         case .invalidZip: "zip 格式无效或不受支持"
+        case .zipTooLarge: "zip 超过 20 MB"
+        case .zipTooManyEntries: "zip 超过 2000 个条目"
         case .reservedID: "内置皮肤不能被替换或删除"
         case .idMismatch: "清单 id 与已安装皮肤不符"
         }
@@ -48,8 +50,10 @@ enum SkinImportError: Error, Equatable, LocalizedError {
 struct SkinPackage {
     let manifest: SkinManifest
     let files: [String: Data]
+    /// A folder also held entries outside `files` and the digest (Finder's `.DS_Store` aside).
+    let hasIgnoredEntries: Bool
 
-    fileprivate init(files: [String: Data], interface: SkinInterface) throws {
+    fileprivate init(files: [String: Data], interface: SkinInterface, hasIgnoredEntries: Bool = false) throws {
         guard let json = files["manifest.json"] else { throw SkinImportError.missingManifest }
         guard var manifest = try? JSONDecoder().decode(SkinManifest.self, from: json),
               [manifest.id, manifest.name, manifest.author, manifest.version].allSatisfy({ !$0.isEmpty }),
@@ -68,6 +72,7 @@ struct SkinPackage {
         }
         self.manifest = manifest
         self.files = files
+        self.hasIgnoredEntries = hasIgnoredEntries
     }
 
     var digest: Data {
@@ -122,7 +127,7 @@ struct SkinPackage {
     private static func readFolder(_ folder: FileHandle, interface: SkinInterface) throws -> SkinPackage {
         var tree = SkinFiles()
         try tree.readDirectory(folder, prefix: "")
-        return try SkinPackage(files: tree.files, interface: interface)
+        return try SkinPackage(files: tree.files, interface: interface, hasIgnoredEntries: tree.hasIgnoredEntries)
     }
 }
 
@@ -148,6 +153,8 @@ struct SkinFiles {
         "html", "css", "js", "mjs", "json", "svg", "png", "jpg", "jpeg", "webp", "gif", "woff", "woff2", "ttf", "otf", "txt", "md",
     ]
     private(set) var files: [String: Data] = [:]
+    /// Whether skipped entries exist that the digest does not cover.
+    private(set) var hasIgnoredEntries = false
     private struct Node {
         let path: String
         let directory: Bool
@@ -179,6 +186,13 @@ struct SkinFiles {
         name == "__MACOSX" || name.utf8.first == UInt8(ascii: ".")
     }
 
+    /// Dot-prefixed and `__MACOSX` entries are ignored with their subtrees before any type check.
+    static func isIgnored(_ raw: String) throws -> Bool {
+        try path(raw).utf8.split(separator: UInt8(ascii: "/")).contains {
+            ignoresComponent(String(decoding: $0, as: UTF8.self))
+        }
+    }
+
     /// Filters ignored entries before recording paths and counting files.
     mutating func register(_ raw: String, directory: Bool) throws -> String? {
         let path = try Self.path(raw)
@@ -189,7 +203,10 @@ struct SkinFiles {
             throw SkinImportError.invalidPath(raw)
         }
         let pathExtension = (path as NSString).pathExtension.lowercased()
-        if !directory && pathExtension.isEmpty { return nil }
+        if !directory && pathExtension.isEmpty {
+            hasIgnoredEntries = true
+            return nil
+        }
         guard path.utf8.count < PATH_MAX else { throw SkinImportError.invalidPath(raw) }
         roots.insert(first)
         var prefix = ""
@@ -247,7 +264,12 @@ struct SkinFiles {
             }
             let bytes = withUnsafeBytes(of: entry.pointee.d_name) { Array($0.prefix(Int(entry.pointee.d_namlen))) }
             guard let name = String(bytes: bytes, encoding: .utf8) else { throw SkinImportError.invalidPath(prefix) }
-            if Self.ignoresComponent(name) { continue }
+            if name == "." || name == ".." { continue }
+            if Self.ignoresComponent(name) {
+                // Finder's view state is not the author's work; an upgrade may drop it.
+                if name != ".DS_Store" { hasIgnoredEntries = true }
+                continue
+            }
             let raw = prefix + name
             switch Int32(entry.pointee.d_type) {
             case DT_DIR, DT_REG, DT_UNKNOWN: break
