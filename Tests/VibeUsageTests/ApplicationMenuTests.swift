@@ -9,7 +9,7 @@ final class ApplicationMenuTests: XCTestCase {
         let target = SettingsTarget()
         let menu = ApplicationMenu(settingsTarget: target).main
         let appMenu = try XCTUnwrap(menu.items.first?.submenu)
-        let index = try XCTUnwrap(appMenu.items.firstIndex { $0.title == "设置…" })
+        let index = try XCTUnwrap(appMenu.items.firstIndex { $0.title == "Settings…" })
         appMenu.performActionForItem(at: index)
         XCTAssertEqual(target.opens, 1)
 

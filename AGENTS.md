@@ -11,7 +11,8 @@ vibe-usage-app/                    # SwiftUI macOS menu bar app (SPM, Swift 6, m
 ├── VibeUsage/
 │   ├── Info.plist                 # Bundle metadata (versions, Sparkle SUFeedURL, SUPublicEDKey)
 │   ├── App/
-│   │   ├── VibeUsageApp.swift     # @main entry, AppDelegate lifecycle hooks
+│   │   ├── VibeUsageApp.swift     # @main AppKit entry (no SwiftUI scenes, #72), AppDelegate lifecycle hooks
+│   │   ├── ApplicationMenu.swift  # Hand-built main menu (Settings… ⌘, → SettingsWindowController, Edit actions via the responder chain)
 │   │   ├── AppResources.swift     # Bundle.appResources helper
 │   │   └── AppFonts.swift         # Registers the new panel's bundled fonts for this process
 │   ├── Models/
