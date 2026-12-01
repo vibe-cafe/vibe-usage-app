@@ -217,6 +217,32 @@ After the import succeeds, delete the transfer copy or move it into a durable,
 encrypted backup. Keep at least one recoverable backup so a lost release Mac
 does not require another signing-key rotation.
 
+## Skin lockdown regression
+
+Before every stable and every preview release, run the skin lockdown regression
+on the release Mac, in a GUI login, on the candidate: the `main` commit that
+`build-app.sh` will build for this release.
+
+```bash
+./scripts/skin-lockdown-regression.sh
+```
+
+With the Release build it takes a few minutes. A small window and a few brief
+context menus appear while it runs; leave them alone.
+
+It prints the commit and macOS version first and ends with
+`皮肤封网回归结果：…`. Post those three lines as a comment on the version-bump
+PR. If the commit line ends with `（有未提交改动）`, the run does not count:
+clean the checkout and run it again. Only `通过` passes; the script exits
+non-zero otherwise. `封堵失败` (lockdown failure), `环境无效` (invalid
+environment) and `该能力没有阳性` (a capability with no positive control) all
+block the release until resolved; the unverified items it lists never count as
+passed. `本系统不适用` (not applicable on this system) is not a failure: it is
+reported only when the bare control view has no such API on this macOS (today
+only WebTransport), and it leaves that sample out of the required count. The skin feature switch stays off until this regression has passed on
+the candidate (#186). CI runs the same command
+(`.github/workflows/skin-lockdown.yml`), which does not replace this run.
+
 ## Production release
 
 Publish the first channel-capable build as a **stable** release. All normal

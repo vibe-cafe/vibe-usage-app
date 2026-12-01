@@ -1,0 +1,49 @@
+name: Skin lockdown
+
+# The skin lockdown regression (#191) on real WebKit. It must pass on a release candidate before the
+# skin feature switch may be turned on. Required for PRs that touch the skin host; also weekly, so a
+# runner image's new WebKit is caught without a PR. A failed scheduled run notifies as usual.
+on:
+  pull_request:
+    paths:
+      - 'VibeUsage/Services/Skins/**'
+      - 'Tests/VibeUsageTests/SkinLockdown*.swift'
+      - 'scripts/skin-lockdown-regression.sh'
+      - '.github/workflows/skin-lockdown.yml'
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  regression:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Every GitHub-hosted macOS image that still exists, each with its newest Xcode (macOS 14 is gone).
+        include:
+          - os: macos-26
+            developer-dir: /Applications/Xcode_26.6.app/Contents/Developer
+          - os: macos-15
+            developer-dir: /Applications/Xcode_26.3.app/Contents/Developer
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: ${{ matrix.developer-dir }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Show toolchain versions
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+
+      - name: Skin lockdown regression
+        run: ./scripts/skin-lockdown-regression.sh

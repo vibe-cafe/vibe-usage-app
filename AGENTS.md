@@ -7,6 +7,7 @@ AI agent guidance for the vibe-usage-app repository.
 ```
 vibe-usage-app/                    # SwiftUI macOS menu bar app (SPM, Swift 6, macOS 14+)
 ├── .github/workflows/ci.yml       # CI: version check, offline CLI gate test, launcher copy check, bundled-Node launcher run, debug/release build, swift test (no signing)
+├── .github/workflows/skin-lockdown.yml # Skin lockdown regression: PRs touching the skin host, weekly, by hand
 ├── Package.swift                  # SPM manifest (Sparkle dependency)
 ├── VibeUsage/
 │   ├── Info.plist                 # Bundle metadata (versions, Sparkle SUFeedURL, SUPublicEDKey)
@@ -85,6 +86,7 @@ vibe-usage-app/                    # SwiftUI macOS menu bar app (SPM, Swift 6, m
 │       └── cli-bootstrap.mjs      # CLI launcher — byte-for-byte copy of vibe-usage-windows src-tauri/resources/
 ├── scripts/
 │   ├── measure-skin-memory.swift  # Standalone AppKit fixture, visible / just hidden / hidden for one hour, RSS and phys_footprint
+│   ├── skin-lockdown-regression.sh # The one command for the skin lockdown regression (CI, release Mac, developers)
 │   ├── build-app.sh               # Build + sign + notarize pipeline; supports --universal / --arch; bundles + checks Node
 │   ├── bundled-node.env           # Pinned Node.js version + both darwin tar.xz SHA256s
 │   ├── fetch-node.sh              # Download, double-verify, (lipo) the pinned Node into one executable
@@ -97,7 +99,8 @@ vibe-usage-app/                    # SwiftUI macOS menu bar app (SPM, Swift 6, m
 │   ├── SkinWebKitTests.swift      # Opt-in WebKit controls, per-view isolation, local fixture rendering, the fixture skin reading pushed snapshots
 │   ├── SkinLibraryTests.swift     # Folder and ZIP imports, loads and library operations using temporary fixtures; built-in skins keep their folders
 │   ├── SkinPanelTests.swift       # Skin panel with a stand-in host and view: switch, saved choice, view lifecycle, fallbacks, push pacing, no reads
-│   └── SkinDataTests.swift        # Skin data v1: figures rules, activity, rankings, quota, privacy sentinels, golden paths, both base styles, no reads
+│   ├── SkinDataTests.swift        # Skin data v1: figures rules, activity, rankings, quota, privacy sentinels, golden paths, both base styles, no reads
+│   └── SkinLockdown*.swift        # Lockdown regression: samples and verdicts, fixture, listeners and both groups, tests
 └── dist/                          # Build output (gitignored)
     ├── Vibe Usage.app             # Contents/Helpers/node = bundled Node
     ├── VibeUsage.dmg
@@ -114,6 +117,8 @@ swift build -c release                   # Release build
 swift test                               # Unit tests (opt-in acceptance tests skip by default)
 VIBE_USAGE_TEST_SKIN_WEBKIT=1 swift test --disable-sandbox --filter SkinWebKitTests   # GUI login with working WebContent
 VIBE_USAGE_SKINS=1 swift run             # Debug build with web skins switched on (皮肤 page, built-in draft and fixture skins)
+./scripts/skin-lockdown-regression.sh    # Skin lockdown regression, Release build, GUI login; extra arguments go to swift test
+VIBE_USAGE_TEST_SKIN_LINK_PREVIEW_BY_HAND=1 swift test -c release --filter SkinLockdownRegressionTests/testLinkPreviewByHand   # Force click both links within 30 s
 xcrun swiftc -swift-version 6 -parse-as-library VibeUsage/Services/Skins/Skin{Host,LoopbackPort,Resources,Surface}.swift scripts/measure-skin-memory.swift -o .build/measure-skin-memory
 .build/measure-skin-memory               # GUI login; --smoke uses a one-second hidden sample
 VIBE_USAGE_RENDER_PANEL=1 swift test --filter PanelSnapshotTests   # Off-screen PNGs of the new panel, one per design id, in .build/screenshots/panel/
@@ -134,6 +139,8 @@ node --test scripts/check-cli.test.mjs   # Offline CLI contract-gate tests
 ```
 
 CI (`.github/workflows/ci.yml`) runs `check-version.sh`, the offline `test-appcast-channels.py` release gates, `check-cli.test.mjs`, `check-cli-bootstrap.sh --github <ref>` (normally `main` of vibe-usage-windows; a PR that waits on a Windows launcher change may point it at that branch and must set it back before merging), fetches the pinned universal Node, ad-hoc signs it with hardened runtime + `scripts/node.entitlements` and runs the launcher's `--version` with it, then debug/release `swift build` and `swift test` on `macos-26` with Xcode 26.6 for every PR and push to `main`; opt-in acceptance tests remain skipped, with no Developer ID signing or release. Its shallow checkout has no tags, so `check-version.sh` only checks AppConfig/Info.plist version consistency and an integer build number; comparison against all stable and preview `v*` tags is left to the release machine.
+
+`.github/workflows/skin-lockdown.yml` is the only scheduled workflow: it runs `scripts/skin-lockdown-regression.sh` on `macos-26` with Xcode 26.6 and on `macos-15` with Xcode 26.3 (GitHub has no macOS 14 image any more) for PRs that touch `VibeUsage/Services/Skins/`, the regression's files or the workflow, every Monday, and by hand; neither job may continue on error.
 
 ## Network Privacy Principle (highest rule, decided 2026-11-24)
 
@@ -267,6 +274,13 @@ The factory disables WebRTC with the private preference and checks its getter on
 - Quota lists `QuotaPanelDisplay.subscriptions` (every enabled one, Settings order), with typed read states and reasons (never a region or message), model meters apart and pay-as-you-go spend in `extraUsage`.
 - Model names pass through `DiagnosticRedactor` (a server-unresolved id may be a path or address); `***` stands for every fully masked name, so a model filter given `***` (the actions ticket) must select every display name that masks to it. Project and computer names are real.
 - Precondition: the new rules hold only while `usesModernUsageRules` is on. On the classic base without a selected skin (a future preview window), the read error, the activity filters and a single day's granularity follow the classic reads; such a caller (#198) must turn the new rules on first.
+
+### Skin lockdown regression (#191)
+
+The skin feature switch stays off until this regression passes on the release candidate (#186 gate). `scripts/skin-lockdown-regression.sh` is the one command for CI, the release Mac and developers; it runs on macOS 15 and 26 (GitHub) and on the release Mac itself: it runs `SkinLockdownRegressionTests/testLockdownRegression` with `swift test -c release` in a GUI login, and exits non-zero unless the output contains the line 「皮肤封网回归结果：通过」 (so a filter that matches nothing cannot pass). The locked group is the product factory (`SkinHost` with a temporary rule store and its default view); the control is a bare `WKWebView` the test builds (non-persistent store, no CSP, rules, proxy, mask or navigation delegate, pop-ups accepted). Both load the same fixture package (`LockdownFixture`), with their own listeners. The product has no switch that turns the lockdown off, and neither the product nor the test adds an ATS exception: the test process reaches numeric loopback without one, and the app's existing `NSAllowsLocalNetworking` is unrelated.
+
+- **Samples** (`LockdownSample.all`): the 29 with a positive control in the 2026-12-01 experiment (round one 14, extra resources 9, clicks and navigation 6; workspace report 《网页皮肤封网验证》), inline script with `eval`, an unknown scheme handed to the system (`NSWorkspace` openers are replaced for the run, counted and never forwarded), the right-click menus of a link and of selected text (visible items after the view's `willOpenMenu`, by WebKit identifier: download, search, share; each click counts only when the page saw its `contextmenu` event on that element), and the link-preview readback. CI cannot force click, so the run reads the preference back; before the skin switch is turned on (#201), run `testLinkPreviewByHand` once by hand on a Mac with a Force Touch trackpad (it counts the locked side as reached only on the page's force-press event). Link prefetch, the ServiceWorker install fetch and active ICE (not run: it can raise the local-network prompt) are listed as unverified and never count as passed.
+- **Verdict** (`LockdownJudgment`): each sample needs the control to arrive, the locked page to reach the same code, and zero arrivals at the locked target. Before any sample the run proves a Release build, a GUI session, a content process that runs script, and every IPv4, IPv6 and UDP listener counting exactly one knock of its own. A page loads only once the test window is on screen, and a window that is not visible before or after a page makes the run 环境无效. A static resource counts as reached only on evidence that the engine issued it: the CSP report of its URL or its element's load or error event (the font's status after `document.fonts.load`; the video is loaded and the background's style forced; CSS @import, CSS url() and SVG image rely on the CSP report and the visible window). Each page is watched for 3 s after its `done` receipt (the menu page until both menus close), then its view is stopped and released; counts are read a second after the last page, from listeners that stayed open. The report lists 封堵失败 (any locked arrival, or the product's own preflight refused a view), 环境无效 and 该能力没有阳性 separately; any of the three fails the run. A fourth class, 本系统不适用, is not a failure: a sample is not applicable only when the bare control's own feature probe finds its API missing on this system (`typeof … === 'undefined'`; today only WebTransport, which the WebKit of macOS 15 lacks), never because nothing arrived (an existing API without an arrival stays 该能力没有阳性), and a locked arrival still fails it. Such samples are listed apart and leave the required count, so the result reads, for example, 「通过（通过 34 / 34 项适用，1 项本系统不适用）」.
 
 ### Skin panel (#192)
 
@@ -670,6 +684,10 @@ Release the server's snapshot from `vibe-cafe`:
 ```bash
 node apps/web/scripts/generate-model-display-names.mjs   # fetch models.dev, review the diff
 ```
+
+### 2a. Skin lockdown regression
+
+On the release Mac, on the `main` commit that `build-app.sh` will build, run `./scripts/skin-lockdown-regression.sh` before every stable and preview release, and record the SHA, the macOS version and the result line as a comment on the version-bump PR (see `docs/RELEASING.md`). A run that prints 「（有未提交改动）」 does not count; 封堵失败, 环境无效 and 该能力没有阳性 are all failures.
 
 ### 3. Build + Sign + Notarize
 
