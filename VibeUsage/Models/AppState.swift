@@ -485,6 +485,7 @@ final class AppState {
     }
     // MARK: - Services (initialized after launch)
     private var syncScheduler: SyncScheduler?
+    private let scheduledSyncInterval: TimeInterval
     private var rateLimitCoordinator: RateLimitCoordinator?
     private var isPanelVisible = false
 
@@ -522,7 +523,8 @@ final class AppState {
         },
         cursorLogin: CursorLogin? = nil,
         interfaceStyle: InterfaceStylePreference = .shared,
-        deviceLinkService: DeviceLinkService = .live
+        deviceLinkService: DeviceLinkService = .live,
+        syncInterval: TimeInterval = AppState.syncInterval
     ) {
         self.interfaceStyle = interfaceStyle
         self.deviceLinkService = deviceLinkService
@@ -535,6 +537,7 @@ final class AppState {
         self.zCodeAPIKeyStore = zCodeAPIKeyStore
         self.quotaProductDiscoverer = quotaProductDiscoverer
         self.cursorLogin = cursorLogin ?? .shared
+        self.scheduledSyncInterval = syncInterval
         modernPanel.onSubscriptionSelection = { [weak self] in
             guard let self, self.interfaceStyle.current == .modern else { return }
             self.reloadActivityIfFiltersChanged()
@@ -695,10 +698,13 @@ final class AppState {
         }
         config = latest
         isConfigured = latest?.apiKey != nil
-        // A reset drops the launch sync that has not started yet, and the
-        // last sync time goes with the account.
-        if latest == nil {
+        if !isConfigured {
+            syncScheduler?.stop()
+            syncScheduler = nil
             launchSyncTask?.cancel()
+        }
+        // The last successful sync time goes with an explicit reset.
+        if latest == nil {
             lastSuccessfulSyncAt = nil
             quotaDefaults.removeObject(forKey: Self.lastSuccessfulSyncKey)
         }
@@ -720,7 +726,7 @@ final class AppState {
     // MARK: - Sync
 
     func triggerSync(_ trigger: SyncRecord.Trigger = .manual) async {
-        guard syncStatus != .syncing else { return }
+        guard isConfigured, syncStatus != .syncing else { return }
         syncStatus = .syncing
         // Any sync, manual ones too, waits for a login launch's proxy. A reset
         // or relink in the meantime drops this one.
@@ -1495,7 +1501,7 @@ final class AppState {
     private var launchSyncTask: Task<Void, Never>?
 
     private func startScheduler() {
-        syncScheduler = SyncScheduler(interval: Self.syncInterval) { [weak self] in
+        syncScheduler = SyncScheduler(interval: scheduledSyncInterval) { [weak self] in
             await self?.triggerSync(.scheduled)
         }
         syncScheduler?.start()
