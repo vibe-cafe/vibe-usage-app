@@ -944,13 +944,18 @@ struct ProviderIcon: View {
 extension QuotaDisplayMode {
     func classicPercentText(used: Double) -> String {
         let value = percent(used: used)
-        if value < 0.05 { return "0%" }
+        // Never round a quota that is not used up to 「100%」 used or 「0%」 left.
+        if value <= 0 { return "0%" }
+        if value < 0.05 { return self == .remaining ? "<0.1%" : "0%" }
         if value < 1 { return String(format: "%.1f%%", value) }
+        if self == .used, value >= 99.5, value < 100 { return ">99%" }
         return "\(Int(value.rounded()))%"
     }
 
+    /// Breakdown parts split the used amount, so they always show it, in the
+    /// classic precision.
     func classicBreakdownPercentText(used: Double) -> String {
-        let percent = "\(ModernQuotaFormat.percent(used, mode: .used))%"
+        let percent = QuotaDisplayMode.used.classicPercentText(used: used)
         return self == .used ? percent : "已使用 \(percent)"
     }
 }

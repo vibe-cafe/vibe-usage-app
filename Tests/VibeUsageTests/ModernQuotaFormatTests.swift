@@ -198,6 +198,10 @@ struct ModernQuotaFormatTests {
         #expect(first.buttonPercent == (mode == .used ? 100 : 0))
         #expect(mode.classicPercentText(used: 23) == (mode == .used ? "23%" : "77%"))
         #expect(mode.classicPercentText(used: 100) == (mode == .used ? "100%" : "0%"))
+        // Not used up: never 「100%」 used or 「0%」 left; breakdowns keep one decimal.
+        #expect(mode.classicPercentText(used: 99.7) == (mode == .used ? ">99%" : "0.3%"))
+        #expect(mode.classicPercentText(used: 99.97) == (mode == .used ? ">99%" : "<0.1%"))
+        #expect(mode.classicBreakdownPercentText(used: 0.36) == (mode == .used ? "0.4%" : "已使用 0.4%"))
     }
 
     @Test func labelColumnWidensOnlyForNamedAllowances() {
