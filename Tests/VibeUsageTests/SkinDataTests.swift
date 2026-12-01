@@ -364,7 +364,7 @@ struct SkinDataTests {
 // MARK: - Fixture
 
 @MainActor
-private final class SkinFixture {
+final class SkinFixture {
     typealias Provider = ProviderRateLimit.Provider
 
     static let apiKey = "vbu_SENTINELKEY0123456789abcdef"
@@ -590,7 +590,7 @@ private final class NoZCodeKeys: ZCodeAPIKeyStoring {
 
 /// The v1 fields by path (`[]` walks every element). Keys may be added later;
 /// these must keep their type, unit and explicit null.
-private enum SkinGolden {
+enum SkinGolden {
     indirect enum Shape: Sendable {
         case string, bool, instant, object
         /// Whole number from zero (Token, seconds).
