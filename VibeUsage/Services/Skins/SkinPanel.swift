@@ -549,14 +549,17 @@ final class SkinPanel {
             // Still observed from an earlier build: one observation at a time.
             guard watched.insert(block).inserted else { return build() }
             return withObservationTracking(build) { [weak self] in
+                // An immutable reference: the weak capture's box must not be
+                // sent into the closures below (Swift 6.2 rejects that).
+                guard let self else { return }
                 // Marked at once (the observed state is all main-actor), so
                 // every block one change touches is stale before the push,
                 // which waits until the change is done.
                 MainActor.assumeIsolated {
-                    self?.watched.remove(block)
-                    self?.stale.insert(block)
+                    self.watched.remove(block)
+                    self.stale.insert(block)
                 }
-                Task { @MainActor in self?.schedulePush() }
+                Task { @MainActor in self.schedulePush() }
             }
         }
         var data = SkinData(
