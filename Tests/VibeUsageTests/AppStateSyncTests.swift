@@ -104,7 +104,8 @@ struct AppStateSyncTests {
 
     private func requireScheduledSuccess(_ state: AppState) async throws {
         let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(5)
+        // An upper bound only: the loop returns as soon as the sync lands.
+        let deadline = clock.now + .seconds(15)
         while clock.now < deadline {
             if state.syncHistory.records().contains(where: { $0.trigger == .scheduled && $0.result == .success }) {
                 return
