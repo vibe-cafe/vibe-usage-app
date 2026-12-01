@@ -19,7 +19,7 @@ class SkinWebView: WKWebView {
 final class SkinSurface: NSObject, WKNavigationDelegate, WKUIDelegate {
     let webView: WKWebView
     private let resources: SkinResources
-    private var isVerified = false
+    private var verification: Result<Void, SkinHostError>?
     var onProbeNavigation: ((Result<Void, SkinHostError>) -> Void)?
     var servedBlockedProbe: Bool { resources.servedBlockedProbe }
 
@@ -45,7 +45,14 @@ final class SkinSurface: NSObject, WKNavigationDelegate, WKUIDelegate {
         config.allowsAirPlayForMediaPlayback = false
         config.allowsInlinePredictions = false
         config.mediaTypesRequiringUserActionForPlayback = .all
-        if #available(macOS 15, *) { config.writingToolsBehavior = .none }
+        // Some SDKs hide the WebKit property when the deployment target is macOS 14.
+        let writingTools = "writingToolsBehavior"
+        let getterForWritingTools = NSSelectorFromString(writingTools)
+        let supportsWritingTools = config.responds(to: NSSelectorFromString("setWritingToolsBehavior:"))
+            && config.responds(to: getterForWritingTools)
+        if #available(macOS 15, *), supportsWritingTools {
+            config.setValue(NSWritingToolsBehavior.none.rawValue, forKey: writingTools)
+        }
         let store = WKWebsiteDataStore.nonPersistent()
         var proxy = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: proxyPort)!))
         proxy.allowFailover = false
@@ -80,7 +87,11 @@ final class SkinSurface: NSObject, WKNavigationDelegate, WKUIDelegate {
               !actual.preferences.javaScriptCanOpenWindowsAutomatically, !actual.preferences.isElementFullscreenEnabled,
               !actual.preferences.isFraudulentWebsiteWarningEnabled, !actual.allowsAirPlayForMediaPlayback,
               !actual.allowsInlinePredictions else { throw SkinHostError.configuration }
-        if #available(macOS 15, *), actual.writingToolsBehavior != .none { throw SkinHostError.configuration }
+        if #available(macOS 15, *), supportsWritingTools {
+            guard actual.responds(to: getterForWritingTools),
+                  (actual.value(forKey: writingTools) as? NSNumber)?.intValue == NSWritingToolsBehavior.none.rawValue
+            else { throw SkinHostError.configuration }
+        }
     }
 
     static func installPageMask(in content: WKUserContentController) {
@@ -102,17 +113,25 @@ final class SkinSurface: NSObject, WKNavigationDelegate, WKUIDelegate {
         })();
         """
 
-    func enableSkinContent() throws {
+    func enableSkinContent() throws(SkinHostError) {
+        if let verification { return try verification.get() }
         guard webView.configuration.userContentController.userScripts.contains(where: {
             $0.injectionTime == .atDocumentStart && !$0.isForMainFrameOnly && $0.source == Self.mask
         }) else { throw SkinHostError.configuration }
         resources.discard()
-        isVerified = true
+        verification = .success(())
+    }
+
+    func revoke(_ reason: SkinHostError) {
+        verification = .failure(reason)
+        resources.discard()
+        webView.stopLoading()
     }
 
     @discardableResult
     func load(entry: String, files: [String: SkinResource]) throws -> WKNavigation {
-        guard isVerified else { throw SkinHostError.configuration }
+        guard let verification else { throw SkinHostError.configuration }
+        try verification.get()
         let url = try resources.install(entry: entry, files: files)
         guard let navigation = webView.load(URLRequest(url: url)) else { throw SkinHostError.entry }
         return navigation

@@ -39,7 +39,7 @@ final class SkinWebKitTests: XCTestCase {
         if FileManager.default.fileExists(atPath: directory.path) { try FileManager.default.removeItem(at: directory) }
     }
 
-    func testIdleAndConcurrentOpensShareOneProbeAndRenderLocalResources() async throws {
+    func testIdleAndConcurrentOpensDeliverTwoViewsAndRenderLocalResources() async throws {
         var creations = 0
         let host = try SkinWebKitFixture.makeHost(in: directory) { _ in creations += 1 }
         async let idle: Void = host.preflightWhenIdle()
@@ -47,7 +47,7 @@ final class SkinWebKitTests: XCTestCase {
         async let preview = host.prepare()
         let (_, surface, another) = try await (idle, open, preview)
         XCTAssertFalse(another.webView === surface.webView)
-        XCTAssertEqual(creations, 3) // One probe, one panel, one preview.
+        XCTAssertEqual(creations, 2)
         let target = try SkinLoopbackPort(listening: true)
         let script = """
             <img id="image" src="image.png"><script>
@@ -110,12 +110,12 @@ final class SkinWebKitTests: XCTestCase {
         let masked = try await view.callAsyncJavaScript("return window.RTCPeerConnection === undefined;",
                                                         arguments: [:], contentWorld: .page)
         XCTAssertEqual(masked as? Bool, true)
-        let script = SkinHost.engineFrames + """
+        let script = SkinProbe.engineFrames + """
 
             return {main: typeof window.RTCPeerConnection === 'function',
                     child: !!child && typeof child.RTCPeerConnection === 'function'};
             """
-        let reply = try await view.callAsyncJavaScript(script, contentWorld: SkinHost.engineWorld)
+        let reply = try await view.callAsyncJavaScript(script, contentWorld: SkinProbe.engineWorld)
         let frames = try XCTUnwrap(reply as? [String: Bool])
         XCTAssertEqual(frames["main"], true, "The isolated world cannot see the native constructor in the main frame")
         XCTAssertEqual(frames["child"], true, "The isolated world cannot see it in the real about:blank child")
@@ -154,9 +154,35 @@ final class SkinWebKitTests: XCTestCase {
             if creations == 2 { config.websiteDataStore.proxyConfigurations = [] }
         }
         try await host.preflightWhenIdle()
+        _ = try await host.prepare()
+        XCTAssertEqual(creations, 1)
         for _ in 0..<2 {
             do { _ = try await host.prepare(); XCTFail("Delivered a surface after a failed readback") }
             catch { XCTAssertEqual(error as? SkinHostError, .proxy) }
+        }
+        XCTAssertEqual(creations, 2)
+    }
+
+    func testPreviewWithoutRulesRevokesRunningPanel() async throws {
+        var creations = 0
+        let host = try SkinWebKitFixture.makeHost(in: directory) { config in
+            creations += 1
+            if creations == 2 { config.userContentController.removeAllContentRuleLists() }
+        }
+        try await host.preflightWhenIdle()
+        let panel = try await host.prepare()
+        let files = ["index.html": SkinResource(mimeType: "text/html", data: Data("<title>Panel</title>".utf8))]
+        try panel.load(entry: "index.html", files: files)
+        try await SkinWebKitFixture.waitForTitle("Panel", in: panel.webView)
+        XCTAssertNil(host.failure)
+
+        for _ in 0..<2 {
+            do { _ = try await host.prepare(); XCTFail("Delivered a preview without verified rules") }
+            catch { XCTAssertEqual(error as? SkinHostError, .ruleProbe) }
+        }
+        XCTAssertEqual(host.failure, .ruleProbe)
+        XCTAssertThrowsError(try panel.load(entry: "index.html", files: files)) {
+            XCTAssertEqual($0 as? SkinHostError, .ruleProbe)
         }
         XCTAssertEqual(creations, 2)
     }
@@ -177,14 +203,22 @@ final class SkinWebKitTests: XCTestCase {
         let host = try SkinWebKitFixture.makeHost(in: directory)
         let surface = try await host.prepare()
         let entry = SkinResource(mimeType: "text/html", data: Data("<title>Entry</title>".utf8))
-        try surface.load(entry: "index.html", files: ["index.html": entry, "other.html": entry])
+        let other = SkinResource(mimeType: "text/html", data: Data("<title>Other</title>".utf8))
+        try surface.load(entry: "index.html", files: ["index.html": entry, "other.html": other])
         let view = surface.webView
         try await SkinWebKitFixture.waitForTitle("Entry", in: view)
         let url = try XCTUnwrap(view.url)
+        let otherURL = url.deletingLastPathComponent().appendingPathComponent("other.html")
+        _ = try XCTUnwrap(view.load(URLRequest(url: otherURL)))
+        let end = ContinuousClock.now + .seconds(3)
+        while view.isLoading && ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(view.isLoading)
+        XCTAssertEqual(view.title, "Entry")
+        XCTAssertEqual(view.url, url)
+
         let observer = Observer(surface)
         view.navigationDelegate = observer
-        for target in [url.deletingLastPathComponent().appendingPathComponent("other.html"),
-                       URL(string: "mailto:fixture@example.invalid")!, URL(string: "data:text/plain,fixture")!] {
+        for target in [URL(string: "mailto:fixture@example.invalid")!, URL(string: "data:text/plain,fixture")!] {
             view.load(URLRequest(url: target))
             let deadline = ContinuousClock.now + .seconds(3)
             while observer.decisions[target] == nil && ContinuousClock.now < deadline {
@@ -198,7 +232,7 @@ final class SkinWebKitTests: XCTestCase {
     func testRemovingOnlyTheMaskFailsInPageWorld() async throws {
         let host = try SkinWebKitFixture.makeHost(in: directory) { $0.userContentController.removeAllUserScripts() }
         do { _ = try await host.prepare(); XCTFail("The unmasked probe passed the page check") }
-        catch SkinHostError.pageEntry(let entry) { XCTAssertTrue(SkinHost.pageEntries.contains(entry)) }
+        catch SkinHostError.pageEntry(let entry) { XCTAssertTrue(SkinProbe.pageEntries.contains(entry)) }
     }
 
     func testMissingPageMaskDisablesHost() async throws {
@@ -212,7 +246,7 @@ final class SkinWebKitTests: XCTestCase {
     func testPeerVisibleOnlyInIsolatedWorldDisablesHost() async throws {
         try await expectFailure(.engineMain) {
             $0.userContentController.addUserScript(WKUserScript(source: "window.RTCPeerConnection = function() {};",
-                injectionTime: .atDocumentStart, forMainFrameOnly: true, in: SkinHost.engineWorld))
+                injectionTime: .atDocumentStart, forMainFrameOnly: true, in: SkinProbe.engineWorld))
         }
     }
 
@@ -220,7 +254,7 @@ final class SkinWebKitTests: XCTestCase {
         try await expectFailure(.engineChild) {
             // Leave the real iframe detached, so it never gets a browsing context.
             $0.userContentController.addUserScript(WKUserScript(source: "document.body.appendChild = () => {};",
-                injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: SkinHost.engineWorld))
+                injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: SkinProbe.engineWorld))
         }
     }
 
@@ -239,6 +273,26 @@ final class SkinWebKitTests: XCTestCase {
             guard prefs.responds(to: selector) else { return XCTFail("Expected the peer setter for this control") }
             typealias Setter = @convention(c) (AnyObject, Selector, ObjCBool) -> Void
             unsafeBitCast(prefs.method(for: selector), to: Setter.self)(prefs, selector, true)
+        }
+    }
+
+    func testWritingToolsReadbackWhenSupported() async throws {
+        var changed = false
+        let host = try SkinWebKitFixture.makeHost(in: directory) { config in
+            let key = "writingToolsBehavior"
+            if #available(macOS 15, *), config.responds(to: NSSelectorFromString(key)),
+               config.responds(to: NSSelectorFromString("setWritingToolsBehavior:")) {
+                XCTAssertEqual((config.value(forKey: key) as? NSNumber)?.intValue, NSWritingToolsBehavior.none.rawValue)
+                config.setValue(NSWritingToolsBehavior.limited.rawValue, forKey: key)
+                changed = true
+            }
+        }
+        do {
+            _ = try await host.prepare()
+            XCTAssertFalse(changed, "Delivered a view with writing tools enabled")
+        } catch {
+            XCTAssertTrue(changed)
+            XCTAssertEqual(error as? SkinHostError, .configuration)
         }
     }
 

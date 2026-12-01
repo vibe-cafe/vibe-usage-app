@@ -1,3 +1,4 @@
+import Observation
 import WebKit
 
 enum SkinHostError: Error, Equatable {
@@ -6,8 +7,8 @@ enum SkinHostError: Error, Equatable {
     case controlResource, ruleProbe, requestReceipt, connectionReceived, timeout, entry
 }
 
-/// Idle preflight and panel/preview creation share one verdict, never a website data store.
 @MainActor
+@Observable
 final class SkinHost {
     static let shared = SkinHost(store: { .default() })
     private static let deadProxy = Result { try SkinLoopbackPort(listening: false) }
@@ -15,12 +16,14 @@ final class SkinHost {
     private let store: () -> WKContentRuleListStore?
     private let makeView: (WKWebViewConfiguration) -> SkinWebView
     private let deadline: Duration
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-    private var result: Result<WKContentRuleList, SkinHostError>?
-    private var timer: Task<Void, Never>?
-    private var observation: Task<Void, Never>?
-    private var witness: SkinLoopbackPort?
-    private var candidate: SkinSurface?
+    private(set) var failure: SkinHostError?
+    private let surfaces = NSHashTable<SkinSurface>.weakObjects()
+    @ObservationIgnored private var rules: WKContentRuleList?
+    @ObservationIgnored private var first = FirstSurface.pending
+
+    private enum FirstSurface {
+        case pending, checking(Task<Void, Error>), ready(SkinSurface), claimed
+    }
 
     init(store: @escaping () -> WKContentRuleListStore?,
          deadline: Duration = .seconds(10),
@@ -30,65 +33,106 @@ final class SkinHost {
         self.makeView = makeView
     }
 
-    private func waitForProbe() async {
-        guard result == nil else { return }
-        await withCheckedContinuation { continuation in
-            waiters.append(continuation)
-            if waiters.count == 1 { start() }
-        }
-    }
-
     func preflightWhenIdle() async throws {
-        await waitForProbe()
-        _ = try result!.get()
+        if let failure { throw failure }
+        switch first {
+        case .pending:
+            let check = Task { first = .ready(try await verifyNewSurface()) }
+            first = .checking(check)
+            try await check.value
+        case .checking(let check):
+            try await check.value
+        case .ready, .claimed:
+            break
+        }
+        if let failure { throw failure }
     }
 
     func prepare() async throws -> SkinSurface {
-        await waitForProbe()
-        // finish publishes the verdict before resuming any waiter.
-        let rules = try result!.get()
-        do {
-            let surface = try makeSurface(using: rules)
-            try surface.enableSkinContent()
+        try await preflightWhenIdle()
+        if let failure { throw failure }
+        if case .ready(let surface) = first {
+            first = .claimed
             return surface
-        } catch {
-            let reason = error as? SkinHostError ?? .configuration
-            result = .failure(reason)
-            throw reason
         }
+        return try await verifyNewSurface()
     }
 
-    private func makeSurface(using rules: WKContentRuleList) throws -> SkinSurface {
-        try SkinSurface(proxyPort: Self.deadProxy.get().port, rules: rules, makeView: makeView)
+    private func verifyNewSurface() async throws -> SkinSurface {
+        if let failure { throw failure }
+        let surface: SkinSurface = try await withCheckedThrowingContinuation { reply in
+            let probe = SkinProbe(deadline: deadline) { outcome in
+                if let failure = self.failure { return reply.resume(throwing: failure) }
+                do throws(SkinHostError) {
+                    let surface = try outcome.get()
+                    try surface.enableSkinContent()
+                    self.surfaces.add(surface)
+                    reply.resume(returning: surface)
+                } catch {
+                    for surface in self.surfaces.allObjects { surface.revoke(error) }
+                    self.first = .claimed
+                    self.failure = error
+                    reply.resume(throwing: error)
+                }
+            }
+            loadRules { [weak probe] result in
+                probe?.start {
+                    let rules = try result.get()
+                    return try SkinSurface(proxyPort: Self.deadProxy.get().port, rules: rules, makeView: self.makeView)
+                }
+            }
+        }
+        if let failure { throw failure }
+        return surface
     }
 
-    private func start() {
+    private func loadRules(_ receive: @escaping (Result<WKContentRuleList, SkinHostError>) -> Void) {
+        if let rules { return receive(.success(rules)) }
+        guard let store = store() else { return receive(.failure(.rules)) }
+        let patterns = ["^http:", "^https:", "^ws:", "^wss:", "^ftp:", "^file:", "^vuskin://bundle/probe/blocked\\.txt$"]
+        let entries = patterns.map { ["trigger": ["url-filter": $0], "action": ["type": "block"]] }
+        do {
+            let json = String(decoding: try JSONEncoder().encode(entries), as: UTF8.self)
+            store.compileContentRuleList(forIdentifier: "SkinOffline-v1", encodedContentRuleList: json) { list, error in
+                guard let list, error == nil else { return receive(.failure(.rules)) }
+                self.rules = list
+                receive(.success(list))
+            }
+        } catch { receive(.failure(.rules)) }
+    }
+}
+
+/// Each probe owns one view, one deadline and one independent loopback witness.
+@MainActor
+final class SkinProbe {
+    private var completion: ((Result<SkinSurface, SkinHostError>) -> Void)?
+    private var timer: Task<Void, Never>?
+    private var observation: Task<Void, Never>?
+    private var witness: SkinLoopbackPort?
+    private var candidate: SkinSurface?
+
+    init(deadline: Duration, completion: @escaping (Result<SkinSurface, SkinHostError>) -> Void) {
+        self.completion = completion
         timer = Task {
             try? await Task.sleep(for: deadline)
             if !Task.isCancelled { finish(.failure(.timeout)) }
         }
-        guard let store = store() else { return finish(.failure(.rules)) }
-        let patterns = ["^http:", "^https:", "^ws:", "^wss:", "^ftp:", "^file:", "^vuskin://bundle/probe/blocked\\.txt$"]
-        let rules = patterns.map { ["trigger": ["url-filter": $0], "action": ["type": "block"]] }
+    }
+
+    func start(makeSurface: () throws -> SkinSurface) {
+        guard completion != nil else { return }
         do {
-            let json = String(decoding: try JSONEncoder().encode(rules), as: UTF8.self)
-            store.compileContentRuleList(forIdentifier: "SkinOffline-v1", encodedContentRuleList: json) { [weak self] list, error in
-                guard let self, result == nil else { return }
-                guard let list, error == nil else { return finish(.failure(.rules)) }
-                do {
-                    witness = try SkinLoopbackPort(listening: true)
-                    let surface = try makeSurface(using: list)
-                    candidate = surface
-                    surface.onProbeNavigation = { [weak self] event in
-                        switch event {
-                        case .success: self?.checkEngine(rules: list)
-                        case .failure(let reason): self?.finish(.failure(reason))
-                        }
-                    }
-                    if surface.webView.load(URLRequest(url: SkinResources.probe)) == nil { finish(.failure(.navigation)) }
-                } catch { finish(.failure(error as? SkinHostError ?? .configuration)) }
+            let surface = try makeSurface()
+            candidate = surface
+            witness = try SkinLoopbackPort(listening: true)
+            surface.onProbeNavigation = { [weak self] event in
+                switch event {
+                case .success: self?.checkEngine()
+                case .failure(let reason): self?.finish(.failure(reason))
+                }
             }
-        } catch { finish(.failure(.rules)) }
+            if surface.webView.load(URLRequest(url: SkinResources.probe)) == nil { finish(.failure(.navigation)) }
+        } catch { finish(.failure(error as? SkinHostError ?? .configuration)) }
     }
 
     static let engineWorld = WKContentWorld.world(name: "SkinHost.EngineCheck")
@@ -104,18 +148,18 @@ final class SkinHost {
         } catch {} // An inaccessible child supplies no affirmative engine receipt.
         """
 
-    private func checkEngine(rules: WKContentRuleList) {
+    private func checkEngine() {
         let script = Self.engineFrames + """
 
             const absent = win => win.RTCPeerConnection === undefined && win.webkitRTCPeerConnection === undefined;
             return {main: absent(window), child: !!child && absent(child)};
             """
         candidate?.webView.callAsyncJavaScript(script, arguments: [:], in: nil, in: Self.engineWorld) { [weak self] reply in
-            guard let self, result == nil else { return }
+            guard let self, completion != nil else { return }
             let values = (try? reply.get()) as? [String: Bool]
             do throws(SkinHostError) { try Self.validateEngine(values ?? [:]) }
             catch { return finish(.failure(error)) }
-            checkPage(rules: rules)
+            checkPage()
         }
     }
 
@@ -127,7 +171,7 @@ final class SkinHost {
     static let pageEntries = ["RTCPeerConnection", "webkitRTCPeerConnection", "WebTransport",
                               "sendBeacon", "serviceWorker", "mediaDevices", "register"]
 
-    private func checkPage(rules: WKContentRuleList) {
+    private func checkPage() {
         guard let port = witness?.port else { return finish(.failure(.loopback)) }
         let script = """
             const receipts = {};
@@ -148,12 +192,12 @@ final class SkinHost {
             """
         let target = "http://127.0.0.1:\(port)/probe"
         candidate?.webView.callAsyncJavaScript(script, arguments: ["target": target], in: nil, in: .page) { [weak self] reply in
-            guard let self, result == nil else { return }
+            guard let self, completion != nil else { return }
             guard candidate?.servedBlockedProbe == false else { return finish(.failure(.ruleProbe)) }
             guard let values = (try? reply.get()) as? [String: Bool] else { return finish(.failure(.requestReceipt)) }
             do throws(SkinHostError) { try Self.validatePage(values) }
             catch { return finish(.failure(error)) }
-            observeSilence(rules: rules)
+            observeSilence()
         }
     }
 
@@ -164,21 +208,21 @@ final class SkinHost {
         guard receipts["request"] == true else { throw .requestReceipt }
     }
 
-    private func observeSilence(rules: WKContentRuleList) {
+    private func observeSilence() {
         observation = Task {
             // Listening starts before navigation. Keep listening for a full second AFTER the page replied.
             try? await Task.sleep(for: .seconds(1))
-            guard !Task.isCancelled, let witness else { return }
+            guard !Task.isCancelled, let witness, let candidate else { return }
             do {
                 try witness.requireSilence()
-                finish(.success(rules))
+                finish(.success(candidate))
             } catch { finish(.failure(error as? SkinHostError ?? .loopback)) }
         }
     }
 
-    private func finish(_ outcome: Result<WKContentRuleList, SkinHostError>) {
-        guard result == nil else { return }
-        result = outcome
+    private func finish(_ outcome: Result<SkinSurface, SkinHostError>) {
+        guard let completion else { return }
+        self.completion = nil
         timer?.cancel()
         observation?.cancel()
         candidate?.onProbeNavigation = nil
@@ -187,7 +231,6 @@ final class SkinHost {
         }
         candidate = nil
         witness = nil
-        for waiter in waiters { waiter.resume() }
-        waiters.removeAll()
+        completion(outcome)
     }
 }

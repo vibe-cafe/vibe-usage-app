@@ -24,12 +24,12 @@ final class SkinHostTests: XCTestCase {
 
     func testEveryEngineAndPageReceiptMustBePresentAndAffirmative() throws {
         let engine = ["main": true, "child": true]
-        try SkinHost.validateEngine(engine)
+        try SkinProbe.validateEngine(engine)
         for (key, reason) in [("main", SkinHostError.engineMain), ("child", .engineChild)] {
             for value: Bool? in [nil, false] {
                 var damaged = engine
                 damaged[key] = value
-                XCTAssertThrowsError(try SkinHost.validateEngine(damaged)) { XCTAssertEqual($0 as? SkinHostError, reason) }
+                XCTAssertThrowsError(try SkinProbe.validateEngine(damaged)) { XCTAssertEqual($0 as? SkinHostError, reason) }
             }
         }
         let entries = ["RTCPeerConnection", "webkitRTCPeerConnection", "WebTransport", "sendBeacon",
@@ -39,12 +39,12 @@ final class SkinHostTests: XCTestCase {
         reasons["rule"] = .ruleProbe
         reasons["request"] = .requestReceipt
         let page = reasons.mapValues { _ in true }
-        try SkinHost.validatePage(page)
+        try SkinProbe.validatePage(page)
         for (key, reason) in reasons {
             for value: Bool? in [nil, false] {
                 var damaged = page
                 damaged[key] = value
-                XCTAssertThrowsError(try SkinHost.validatePage(damaged)) { XCTAssertEqual($0 as? SkinHostError, reason) }
+                XCTAssertThrowsError(try SkinProbe.validatePage(damaged)) { XCTAssertEqual($0 as? SkinHostError, reason) }
             }
         }
     }
@@ -83,6 +83,7 @@ final class SkinHostTests: XCTestCase {
             catch { XCTAssertEqual(error as? SkinHostError, .rules) }
         }
         XCTAssertEqual(attempts, 1)
+        XCTAssertEqual(host.failure, .rules)
     }
 
     func testListenerCountsAConnectionWithoutAnHTTPRequest() async throws {
