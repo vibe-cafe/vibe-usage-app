@@ -3,6 +3,11 @@ import Foundation
 enum AppConfig {
     static let version = "0.9.2"
     static let interfaceStyleReleased = true
+    /// The classic panel's 「Vibe Usage 有新版皮肤了」 banner. Paused 2026-12-01
+    /// (maintainer): upgraded users are no longer nudged toward the new panel.
+    /// The pending state is kept, so turning this back on shows it to users
+    /// who never answered it.
+    static let showsNewStyleReminder = false
 
     #if VIBE_USAGE_EXTERNAL_TEST
     static let displayName = "Vibe Usage Test"
