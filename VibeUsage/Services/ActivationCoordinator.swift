@@ -1,5 +1,15 @@
 import AppKit
 
+enum DashboardOpenRequest {
+    case activation, reopen
+
+    func canPresent(showInDock: Bool, policy: NSApplication.ActivationPolicy, unobstructed: Bool) -> Bool {
+        // A pinned Dock icon (or opening the bundle again in Finder) can send
+        // a reopen even when the app normally runs as an accessory.
+        unobstructed && (self == .reopen || (showInDock && policy == .regular))
+    }
+}
+
 /// Centralizes `NSApplication.activationPolicy` and Dock presentation
 /// management across the menu-bar popup and the Settings window.
 ///
@@ -69,12 +79,11 @@ final class ActivationCoordinator {
         onUpdateModalVisibilityChange?(visible)
     }
 
-    var canPresentDashboardForAppActivation: Bool {
-        let showInDock = UserDefaults.standard.object(forKey: "showInDock") as? Bool ?? true
-        return showInDock && !settingsVisible && !updateModalVisible
+    func canPresentDashboard(for request: DashboardOpenRequest) -> Bool {
+        request.canPresent(showInDock: showInDock, policy: NSApp.activationPolicy(), unobstructed: dashboardIsUnobstructed)
     }
 
-    var canDismissDashboardForAppDeactivation: Bool {
+    var dashboardIsUnobstructed: Bool {
         !settingsVisible && !updateModalVisible
     }
 
@@ -87,8 +96,11 @@ final class ActivationCoordinator {
         reconcile()
     }
 
+    private var showInDock: Bool {
+        UserDefaults.standard.object(forKey: "showInDock") as? Bool ?? true
+    }
+
     private func reconcile() {
-        let showInDock = UserDefaults.standard.object(forKey: "showInDock") as? Bool ?? true
         let policy: NSApplication.ActivationPolicy = (showInDock || settingsVisible) ? .regular : .accessory
         guard policy != appliedPolicy else { return }
         appliedPolicy = policy

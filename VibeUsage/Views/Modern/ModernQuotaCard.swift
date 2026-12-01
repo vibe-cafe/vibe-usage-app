@@ -903,10 +903,11 @@ struct ModernRule: View {
 /// The ring's reading spinner (132m): a 22 pt faint circle with a bright
 /// quarter, thinner than the small spinners.
 struct ModernRingSpinner: View {
+    @Environment(AppState.self) private var appState
     @State private var start = Date()
 
     var body: some View {
-        TimelineView(.animation) { context in
+        TimelineView(appState.panelSpinnerSchedule) { context in
             let turns = context.date.timeIntervalSince(start) / 0.9
             ZStack {
                 Circle().stroke(ModernTheme.text.opacity(0.14), lineWidth: 1.5)

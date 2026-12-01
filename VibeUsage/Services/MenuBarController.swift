@@ -6,6 +6,24 @@ import Observation
 /// Kept separate from AppKit coordinate conversion so edge and multi-display
 /// behavior can be covered without creating a real status item in tests.
 enum MenuBarPanelGeometry {
+    typealias Screen = (frame: NSRect, visibleFrame: NSRect)
+
+    static func placement(
+        buttonFrame: NSRect?, screens: [Screen], pointer: NSPoint
+    ) -> (anchor: NSRect, visibleFrame: NSRect)? {
+        if let buttonFrame, !buttonFrame.isEmpty {
+            let center = NSPoint(x: buttonFrame.midX, y: buttonFrame.midY)
+            if let screen = screens.first(where: { $0.frame.contains(center) }) {
+                return (buttonFrame, screen.visibleFrame)
+            }
+        }
+        // A reopen need not have a menu-bar button to click. Place the panel
+        // just below the top right of the display where the user is working.
+        guard let screen = screens.first(where: { $0.frame.contains(pointer) }) ?? screens.first else { return nil }
+        let visible = screen.visibleFrame
+        return (NSRect(x: visible.maxX, y: visible.maxY, width: 0, height: 0), visible)
+    }
+
     static func topLeftPoint(
         anchorFrame: NSRect,
         panelSize: NSSize,
@@ -509,9 +527,8 @@ final class MenuBarController: NSObject {
         openPanel()
     }
 
-    func presentPanelForAppActivation() {
-        guard ActivationCoordinator.shared.canPresentDashboardForAppActivation else { return }
-        guard NSApp.activationPolicy() == .regular else { return }
+    func presentPanel(for request: DashboardOpenRequest) {
+        guard ActivationCoordinator.shared.canPresentDashboard(for: request) else { return }
         presentPanel()
     }
 
@@ -520,7 +537,7 @@ final class MenuBarController: NSObject {
     /// `applicationWillResignActive`, which also fires for our own window and
     /// policy transitions (closing Settings, for one).
     func dismissPanelForAppDeactivation() {
-        guard ActivationCoordinator.shared.canDismissDashboardForAppDeactivation else { return }
+        guard ActivationCoordinator.shared.dashboardIsUnobstructed else { return }
         closePanel()
     }
 
@@ -621,14 +638,11 @@ final class MenuBarController: NSObject {
     }
 
     private func positionPanel(_ panel: PopoverPanel) {
-        guard let buttonWindow = statusItem.button?.window,
-              let buttonFrame = statusItemButtonScreenFrame()
-        else { return }
-
-        let screen = NSScreen.screens.first(where: { $0.frame.contains(
-            NSPoint(x: buttonFrame.midX, y: buttonFrame.midY)
-        ) }) ?? buttonWindow.screen ?? NSScreen.main
-        guard let screen else { return }
+        guard let placement = MenuBarPanelGeometry.placement(
+            buttonFrame: statusItemButtonScreenFrame(),
+            screens: NSScreen.screens.map { ($0.frame, $0.visibleFrame) },
+            pointer: NSEvent.mouseLocation
+        ) else { return }
 
         // Use constants because the first SwiftUI layout pass can temporarily
         // report a zero or stale panel size. Clamp both axes to the selected
@@ -637,8 +651,8 @@ final class MenuBarController: NSObject {
         // stays under the icon and anything taller scrolls inside it. The
         // limit is kept in either style, so a switch while open is capped too.
         modernLayout.maxHeight = MenuBarPanelGeometry.maxHeight(
-            anchorFrame: buttonFrame,
-            visibleFrame: screen.visibleFrame,
+            anchorFrame: placement.anchor,
+            visibleFrame: placement.visibleFrame,
             topGap: Self.panelTopGap,
             bottomInset: Self.panelEdgeInset
         )
@@ -650,9 +664,9 @@ final class MenuBarController: NSObject {
             height = min(modernPreferredHeight ?? panel.frame.height, modernLayout.maxHeight)
         }
         let topLeft = MenuBarPanelGeometry.topLeftPoint(
-            anchorFrame: buttonFrame,
+            anchorFrame: placement.anchor,
             panelSize: NSSize(width: Self.panelWidth, height: height),
-            visibleFrame: screen.visibleFrame,
+            visibleFrame: placement.visibleFrame,
             topGap: Self.panelTopGap,
             edgeInset: Self.panelEdgeInset
         )
@@ -694,9 +708,7 @@ final class MenuBarController: NSObject {
         // every popover to the left edge of that screen. Convert the button's
         // own bounds through its window to obtain the actual icon rectangle.
         let buttonFrameInWindow = button.convert(button.bounds, to: nil)
-        let buttonFrame = buttonWindow.convertToScreen(buttonFrameInWindow)
-        guard buttonFrame.width > 0, buttonFrame.height > 0 else { return nil }
-        return buttonFrame
+        return buttonWindow.convertToScreen(buttonFrameInWindow)
     }
 
     // MARK: - Animation

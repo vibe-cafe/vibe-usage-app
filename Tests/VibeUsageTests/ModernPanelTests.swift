@@ -70,6 +70,27 @@ struct ModernPanelTests {
 
     // MARK: Footer label
 
+    @Test @MainActor
+    func closingDuringSyncStopsSpinnerFramesUntilReopen() async {
+        let domain = TestPreferences.makeDomain("PanelSpinner")
+        defer { TestPreferences.remove(domain) }
+        let state = AppState(loadConfig: { nil }, quotaDefaults: UserDefaults(suiteName: domain)!,
+                             interfaceStyle: InterfaceStylePreference(domain: domain, rollout: .externalTest))
+        state.syncStatus = .syncing
+
+        func schedulesAnotherFrame() -> Bool {
+            var frames = state.panelSpinnerSchedule.entries(from: Date(), mode: .normal)
+            return frames.next() != nil
+        }
+        await state.panelWillOpen().value
+        #expect(schedulesAnotherFrame())
+        state.rateLimitPanelVisibilityChanged(visible: false)
+        #expect(!schedulesAnotherFrame())
+        #expect(state.syncStatus == .syncing)
+        await state.panelWillOpen().value
+        #expect(schedulesAnotherFrame())
+    }
+
     @Test func syncLabelStates() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         #expect(ModernSyncLabel.make(status: .syncing, lastSuccess: nil, now: now) == .syncing)

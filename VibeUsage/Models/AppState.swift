@@ -487,6 +487,13 @@ final class AppState {
     private var syncScheduler: SyncScheduler?
     private var rateLimitCoordinator: RateLimitCoordinator?
     private var isPanelVisible = false
+
+    /// The host stays attached after orderOut. A loading indicator can still
+    /// exist there while a sync or dashboard read runs in the background.
+    var panelSpinnerSchedule: AnimationTimelineSchedule {
+        .animation(paused: !isPanelVisible)
+    }
+
     private var config: VibeUsageConfig?
     private let loadConfig: () -> VibeUsageConfig?
     var usageServer: UsageServer { UsageServer(config?.apiUrl) }
