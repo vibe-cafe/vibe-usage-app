@@ -17,6 +17,7 @@ NS = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
 ET.register_namespace("sparkle", NS[1:-1])
 RELEASES = "https://github.com/vibe-cafe/vibe-usage-app/releases/download"
 BRIDGE_SIGNATURE = "S/YNKAMivfdgf1Tb3TSIa1pjlGzxT3rTX7IPhO1IObALGH+CSv0Xw9tNZefKdbj9UfjIyK/YmcEoqa4OgElwCw=="
+TEST_PUBLIC_KEY = base64.b64encode(bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")).decode()
 
 
 def feed(path, builds):
@@ -39,7 +40,30 @@ def feed(path, builds):
     ET.ElementTree(root).write(path)
 
 
+def write_archive(path, executable, node, plist=None):
+    contents = "Vibe Usage.app/Contents"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.write(executable, f"{contents}/MacOS/VibeUsage")
+        archive.write(node, f"{contents}/Helpers/node")
+        if plist is not None:
+            archive.writestr(f"{contents}/Info.plist", plist)
+
+
 class AppcastTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        root = Path(temp.name)
+        cls.arm64 = root / "arm64"
+        cls.x86_64 = root / "x86_64"
+        cls.universal = root / "universal"
+        for binary in (cls.arm64, cls.x86_64):
+            subprocess.run(["clang", "-arch", binary.name, "-mmacosx-version-min=14.0",
+                            "-x", "c", "-", "-o", binary], input="int main(void) { return 0; }\n",
+                           text=True, check=True)
+        subprocess.run(["lipo", "-create", cls.arm64, cls.x86_64, "-output", cls.universal], check=True)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -113,6 +137,40 @@ class AppcastTests(unittest.TestCase):
         feed(self.stable, [(48, None), (47, None), (40, None)])
         self.assertIn("48", self.validate("stable").stderr)
 
+    def test_zip_requires_universal_app_and_node(self):
+        command = [sys.executable, str(SCRIPTS / "validate-appcast.py"), "--check-archive", str(self.archive)]
+        write_archive(self.archive, self.universal, self.universal)
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        for binary, missing in [(self.arm64, "x86_64"), (self.x86_64, "arm64")]:
+            for app, node, entry in [(binary, self.universal, "MacOS/VibeUsage"),
+                                     (self.universal, binary, "Helpers/node")]:
+                with self.subTest(entry=entry, architecture=binary.name):
+                    write_archive(self.archive, app, node)
+                    result = subprocess.run(command, capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"{entry} is missing {missing}", result.stderr)
+
+    def test_generator_rejects_thin_zip_before_signing_or_writing(self):
+        dist = self.prepare_release()
+        stable = dist / self.stable.name
+        preview = dist / self.preview.name
+        shutil.copyfile(self.stable, stable)
+        shutil.copyfile(self.preview, preview)
+
+        # The fixture has no Sparkle tools, so the architecture error must come first.
+        for mode, executable, node, entry in [
+            ("--stable", self.arm64, self.universal, "MacOS/VibeUsage"),
+            ("--preview", self.universal, self.arm64, "Helpers/node"),
+        ]:
+            with self.subTest(mode=mode):
+                result = self.generate(51, mode, executable=executable, node=node)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"{entry} is missing x86_64", result.stderr)
+                self.assertEqual(stable.read_bytes(), self.stable.read_bytes())
+                self.assertEqual(preview.read_bytes(), self.preview.read_bytes())
+
     def test_version_gate_sees_withdrawn_tag_on_other_branch(self):
         # A withdrawn preview no longer appears in either feed.
         plist = self.root / "VibeUsage/Info.plist"
@@ -144,6 +202,30 @@ class AppcastTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("v1.1-preview", result.stderr)
 
+    def prepare_release(self):
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        for name in ["generate-appcast.sh", "check-version.sh", "validate-appcast.py", "rewrite-appcast-enclosures.py"]:
+            shutil.copy2(SCRIPTS / name, scripts)
+        dist = self.root / "dist"
+        dist.mkdir()
+        (self.root / "VibeUsage/Models").mkdir(parents=True)
+        return dist
+
+    def generate(self, build, mode, *, executable=None, node=None):
+        version = f"1.{build}"
+        plist = plistlib.dumps(dict(
+            CFBundleIdentifier="test.channel.fixture", CFBundlePackageType="APPL", CFBundleExecutable="VibeUsage",
+            CFBundleVersion=str(build), CFBundleShortVersionString=version, SUPublicEDKey=TEST_PUBLIC_KEY,
+            SUFeedURL="https://example.invalid/appcast.xml", LSMinimumSystemVersion="14.0",
+        ))
+        (self.root / "VibeUsage/Info.plist").write_bytes(plist)
+        (self.root / "VibeUsage/Models/AppConfig.swift").write_text(f'static let version = "{version}"\n')
+        write_archive(self.root / "dist/VibeUsage.zip", executable or self.universal, node or self.universal, plist)
+        return subprocess.run([self.root / "scripts/generate-appcast.sh", mode], cwd=self.root,
+                              env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(self.root),
+                                   "CFFIXED_USER_HOME": str(self.root)}, capture_output=True, text=True)
+
     def test_signed_release_sequence(self):
         if SPARKLE_BIN is None:
             self.skipTest("pass --sparkle-bin to include the real Sparkle generator and signer")
@@ -153,53 +235,27 @@ class AppcastTests(unittest.TestCase):
         bin_dir.mkdir(parents=True)
         key = self.root / "fixture-key"
         key.write_bytes(base64.b64encode(bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")))
-        public = base64.b64encode(bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")).decode()
         for name in ["generate_appcast", "sign_update"]:
             tool = SPARKLE_BIN / name
             self.assertTrue(tool.is_file(), f"Build the Swift package first or pass --sparkle-bin; missing {tool}")
             wrapper = bin_dir / name
             wrapper.write_text(f'#!/bin/sh\nexec {shlex.quote(str(tool))} --ed-key-file {shlex.quote(str(key))} "$@"\n')
             wrapper.chmod(0o755)
-        scripts = self.root / "scripts"
-        scripts.mkdir()
-        for name in ["generate-appcast.sh", "check-version.sh", "validate-appcast.py", "rewrite-appcast-enclosures.py"]:
-            shutil.copy2(SCRIPTS / name, scripts)
-        dist = self.root / "dist"
-        dist.mkdir()
-        app = self.root / "VibeUsage"
-        (app / "Models").mkdir(parents=True)
+        dist = self.prepare_release()
         stable = dist / self.stable.name
         preview = dist / self.preview.name
         feed(stable, [(47, None), (40, None)])
 
-        def generate(build, mode):
-            version = f"1.{build}"
-            plist = plistlib.dumps(dict(
-                CFBundleIdentifier="test.channel.fixture", CFBundlePackageType="APPL", CFBundleExecutable="Fixture",
-                CFBundleVersion=str(build), CFBundleShortVersionString=version, SUPublicEDKey=public,
-                SUFeedURL="https://example.invalid/appcast.xml", LSMinimumSystemVersion="14.0",
-            ))
-            (app / "Info.plist").write_bytes(plist)
-            (app / "Models/AppConfig.swift").write_text(f'static let version = "{version}"\n')
-            with zipfile.ZipFile(dist / "VibeUsage.zip", "w") as archive:
-                archive.writestr("Fixture.app/Contents/Info.plist", plist)
-                executable = zipfile.ZipInfo("Fixture.app/Contents/MacOS/Fixture")
-                executable.external_attr = 0o100755 << 16
-                archive.writestr(executable, "#!/bin/sh\nexit 0\n")
-            return subprocess.run([scripts / "generate-appcast.sh", mode], cwd=self.root,
-                                  env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "CFFIXED_USER_HOME": str(self.root)},
-                                  capture_output=True, text=True)
-
-        first = generate(49, "--stable")
+        first = self.generate(49, "--stable")
         self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
         baseline = stable.read_bytes()
         self.assertEqual(baseline, preview.read_bytes())
-        beta = generate(50, "--preview")
+        beta = self.generate(50, "--preview")
         self.assertEqual(beta.returncode, 0, beta.stdout + beta.stderr)
         published = preview.read_bytes()
         self.assertNotEqual(published, baseline)
         self.assertEqual(stable.read_bytes(), baseline)
-        reused = generate(50, "--stable")
+        reused = self.generate(50, "--stable")
         self.assertNotEqual(reused.returncode, 0)
         self.assertEqual((stable.read_bytes(), preview.read_bytes()), (baseline, published))
         # A failed clobber deletes only the preview attachment. Restore its
@@ -209,7 +265,7 @@ class AppcastTests(unittest.TestCase):
         self.assertEqual(preview.read_bytes(), published)
         preview.write_bytes(baseline)
         self.assertEqual(stable.read_bytes(), baseline)
-        final = generate(51, "--stable")
+        final = self.generate(51, "--stable")
         self.assertEqual(final.returncode, 0, final.stdout + final.stderr)
         self.assertEqual(stable.read_bytes(), preview.read_bytes())
         self.assertEqual(ET.parse(preview).findtext("./channel/item/" + NS + "version"), "51")
