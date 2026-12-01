@@ -39,10 +39,11 @@ extension EnvironmentValues {
 
 /// How the card writes numbers and times. Formatting only.
 enum ModernQuotaFormat {
-    /// Remaining percent without the sign: 「12」, and 「<1」 for a sliver that
-    /// is not used up (rounding it to 「0」 would read as 已用完).
-    static func percent(_ value: Double) -> String {
+    /// Quota percent without the percent sign. 「<1」 remaining and 「>99」 used
+    /// distinguish a nearly exhausted allowance from one that is used up.
+    static func percent(_ value: Double, mode: QuotaDisplayMode) -> String {
         if value > 0 && value < 1 { return "<1" }
+        if mode == .used && value >= 99.5 && value < 100 { return ">99" }
         return "\(Int(value.rounded()))"
     }
 
@@ -96,11 +97,11 @@ enum ModernQuotaFormat {
     static func tooltip(for meter: QuotaPanelMeter, provider: ProviderRateLimit.Provider) -> ModernQuotaTooltip? {
         guard meter.remaining != nil else { return nil }
         var lines: [ModernQuotaTooltip.Line] = []
-        if let used = meter.usedPercent { lines.append(.init(label: "已使用", value: "\(percent(used))%")) }
+        if let used = meter.usedPercent { lines.append(.init(label: "已使用", value: "\(percent(used, mode: .used))%")) }
         if let elapsed = meter.elapsed { lines.append(.init(label: "已过去", value: duration(elapsed))) }
         if let left = meter.timeUntilReset { lines.append(.init(label: "离重置", value: duration(left))) }
         for part in meter.breakdown {
-            lines.append(.init(label: part.label, value: "\(percent(part.utilization))%"))
+            lines.append(.init(label: part.label, value: "\(percent(part.utilization, mode: .used))%"))
         }
         guard !lines.isEmpty else { return nil }
         let title = meter.windowDuration.map { "\(window($0))窗口" } ?? meter.label
@@ -431,10 +432,10 @@ struct ModernOverviewRow: View {
         return HStack(alignment: .firstTextBaseline, spacing: 8) {
             ForEach(chips, id: \.id) { chip in
                 if chip.isColumn {
-                    ModernMeterChip(label: chip.label, value: chip.percent, tone: chip.tone)
+                    ModernMeterChip(label: chip.label, value: chip.percent, mode: row.mode, tone: chip.tone)
                         .frame(width: 50, alignment: .trailing)
                 } else {
-                    ModernMeterChip(label: chip.label, value: chip.percent, tone: chip.tone)
+                    ModernMeterChip(label: chip.label, value: chip.percent, mode: row.mode, tone: chip.tone)
                         .fixedSize()
                 }
             }
@@ -500,6 +501,7 @@ extension ProviderRateLimit.Provider {
 struct ModernMeterChip: View {
     let label: String
     let value: Double
+    let mode: QuotaDisplayMode
     var tone: QuotaPaceTone = .neutral
 
     var body: some View {
@@ -508,7 +510,7 @@ struct ModernMeterChip: View {
                 .font(ModernTheme.mono(11))
                 .foregroundStyle(ModernTheme.secondaryText)
                 .padding(.trailing, 4)
-            Text(ModernQuotaFormat.percent(value))
+            Text(ModernQuotaFormat.percent(value, mode: mode))
                 .font(ModernTheme.mono(13, .medium))
                 .tracking(-0.26)
                 .foregroundStyle(ModernTheme.toned(tone))
@@ -627,7 +629,7 @@ struct ModernQuotaDetail: View {
         } else if let center = subscription.ringCenter, let percent = center.percent(in: subscription.mode) {
             VStack(spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
-                    Text(ModernQuotaFormat.percent(percent))
+                    Text(ModernQuotaFormat.percent(percent, mode: subscription.mode))
                         .font(ModernTheme.mono(44, .light))
                         .tracking(-2.64)
                         .foregroundStyle(ModernTheme.toned(center.tone))
@@ -838,7 +840,7 @@ struct ModernAllowanceRow: View {
                 .frame(width: labelWidth, alignment: .leading)
             if let percent = meter.percent(in: mode) {
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
-                    Text(ModernQuotaFormat.percent(percent))
+                    Text(ModernQuotaFormat.percent(percent, mode: mode))
                         .font(ModernTheme.mono(13, .medium))
                         .tracking(-0.26)
                         .foregroundStyle(ModernTheme.text)

@@ -10,12 +10,19 @@ struct ModernQuotaFormatTests {
     private let hours: TimeInterval = 3_600
 
     @Test func aSliverLeftIsNeverWrittenAsZero() {
-        #expect(ModernQuotaFormat.percent(0) == "0")
-        #expect(ModernQuotaFormat.percent(0.4) == "<1")
-        #expect(ModernQuotaFormat.percent(0.99) == "<1")
-        #expect(ModernQuotaFormat.percent(1) == "1")
-        #expect(ModernQuotaFormat.percent(12.4) == "12")
-        #expect(ModernQuotaFormat.percent(99.6) == "100")
+        #expect(ModernQuotaFormat.percent(0, mode: .remaining) == "0")
+        #expect(ModernQuotaFormat.percent(0.4, mode: .remaining) == "<1")
+        #expect(ModernQuotaFormat.percent(0.99, mode: .remaining) == "<1")
+        #expect(ModernQuotaFormat.percent(1, mode: .remaining) == "1")
+        #expect(ModernQuotaFormat.percent(12.4, mode: .remaining) == "12")
+        #expect(ModernQuotaFormat.percent(99.6, mode: .remaining) == "100")
+    }
+
+    @Test func aNearlyExhaustedAllowanceIsNeverWrittenAsFullyUsed() {
+        #expect(ModernQuotaFormat.percent(99.49, mode: .used) == "99")
+        #expect(ModernQuotaFormat.percent(99.5, mode: .used) == ">99")
+        #expect(ModernQuotaFormat.percent(99.99, mode: .used) == ">99")
+        #expect(ModernQuotaFormat.percent(100, mode: .used) == "100")
     }
 
     @Test func onlyTheOverviewRowShortensAntigravity() {
@@ -105,6 +112,24 @@ struct ModernQuotaFormatTests {
         let expired = try month(at: "2026-11-02T00:00:00Z")
         #expect(expired.message == "已重置，等下次读取")
         #expect(ModernQuotaFormat.tooltip(for: expired, provider: .cursor) == nil)
+    }
+
+    @Test(arguments: QuotaDisplayMode.allCases)
+    func tooltipBreakdownsKeepTheirUsedPercentInBothStyles(mode: QuotaDisplayMode) throws {
+        let parts: [RateLimitMeter.Part] = [
+            .init(label: "Cursor models", utilization: 40),
+            .init(label: "Third-party models", utilization: 20),
+        ]
+        let cursor = ProviderRateLimit(provider: .cursor, meters: [
+            .init(id: "plan", label: "Month", window: .init(utilization: 60), breakdown: parts),
+        ], status: .ok)
+        let display = QuotaPanelDisplay(snapshots: [cursor], enabled: [.cursor], selected: nil, now: now, mode: mode)
+        let meter = try #require(display.detail?.rows.first)
+        let tooltip = try #require(ModernQuotaFormat.tooltip(for: meter, provider: .cursor))
+        #expect(mode.classicPercentText(used: 60) == (mode == .used ? "60%" : "40%"))
+        #expect(tooltip.lines.map(\.value) == ["60%", "40%", "20%"])
+        #expect(parts.map { mode.classicBreakdownPercentText(used: $0.utilization) }
+                == (mode == .used ? ["40%", "20%"] : ["已使用 40%", "已使用 20%"]))
     }
 
     private func overviewRow(_ snapshot: ProviderRateLimit, models: [RateLimitMeter] = []) throws -> QuotaSubscriptionDisplay {

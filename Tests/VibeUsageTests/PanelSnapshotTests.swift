@@ -191,6 +191,8 @@ struct PanelSnapshotTests {
                                               recent: .init()))
         defer { fixture.tearDown() }
         try await fixture.prepare()
+        let codex = try #require(fixture.state.rateLimits.firstIndex { $0.provider == .codex })
+        fixture.state.rateLimits[codex].fiveHour?.utilization = 99.5
         for style in [InterfaceStyle.modern, .classic] {
             fixture.state.interfaceStyle.select(style)
             for mode in QuotaDisplayMode.allCases {

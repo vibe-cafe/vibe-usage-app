@@ -2,7 +2,8 @@ import SwiftUI
 
 /// 通用: what the app shows in the menu bar, how it starts, and — while the
 /// choice is offered (`InterfaceStylePreference.canSelect`) — which interface
-/// style the panel and this window use.
+/// style the panel and this window use. The 订阅额度显示 row sets the quota
+/// display mode for both panel styles.
 struct SettingsGeneralPage: View {
     @Environment(AppState.self) private var appState
     @Environment(SettingsModel.self) private var model

@@ -562,12 +562,6 @@ private struct QuotaRow: View {
     let mode: QuotaDisplayMode
     let onHover: (Bool) -> Void
 
-    /// Codex reports a true rolling window → we can show the secondary
-    /// "% time elapsed" bar. Claude's payload only has an absolute reset
-    /// instant (no window length), so `elapsedPercent` is nil; for it we
-    /// drop the bar entirely and spell out the reset time as plain text.
-    private var hasElapsed: Bool { window.elapsedPercent != nil }
-
     private var quotaBar: some View {
         ProgressBar(value: mode.percent(used: window.utilization), fill: ProgressBar.color(for: window.utilization))
             .frame(height: 6)
@@ -583,12 +577,12 @@ private struct QuotaRow: View {
                 .frame(width: 42, alignment: .leading)
                 .help(label)
 
-            if hasElapsed {
-                // Codex: token bar + elapsed-time bar.
+            if let elapsed = window.elapsedPercent {
+                // Keep the quota and time bars on the same used or remaining scale.
                 VStack(alignment: .leading, spacing: 2) {
                     quotaBar
                     ProgressBar(
-                        value: window.elapsedPercent ?? 0,
+                        value: mode.percent(used: elapsed),
                         fill: Color(white: 0.42),
                         background: Color(white: 0.14)
                     )
@@ -853,7 +847,7 @@ private struct TooltipView: View {
                 row(
                     dotColor: Color(white: 0.3),
                     label: part.label,
-                    value: mode.classicPercentText(used: part.utilization),
+                    value: mode.classicBreakdownPercentText(used: part.utilization),
                     valueColor: Color(white: 0.82),
                     valueWeight: .regular
                 )
@@ -953,6 +947,11 @@ extension QuotaDisplayMode {
         if value < 0.05 { return "0%" }
         if value < 1 { return String(format: "%.1f%%", value) }
         return "\(Int(value.rounded()))%"
+    }
+
+    func classicBreakdownPercentText(used: Double) -> String {
+        let percent = "\(ModernQuotaFormat.percent(used, mode: .used))%"
+        return self == .used ? percent : "已使用 \(percent)"
     }
 }
 

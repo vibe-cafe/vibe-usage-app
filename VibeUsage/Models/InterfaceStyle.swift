@@ -112,7 +112,7 @@ final class InterfaceStylePreference {
         case .forced(let style):
             defaults = nil
             current = style
-            quotaDisplayMode = style == .classic ? .used : .remaining
+            quotaDisplayMode = .used
             switchesInMemory = true
             return
         #endif
@@ -125,15 +125,7 @@ final class InterfaceStylePreference {
         let domainName = domain ?? Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
         let stored = defaults.persistentDomain(forName: domainName) ?? [:]
         let isUpgrade = rollout == .released && !Self.legacyKeys.isDisjoint(with: stored.keys)
-        if let raw = stored[Self.quotaModeKey] as? String, let mode = QuotaDisplayMode(rawValue: raw) {
-            quotaDisplayMode = mode
-        } else {
-            // 0.9.1/0.9.2 kept the chosen style, but not the install origin.
-            // Initialize once, before startup can write legacy keys on a fresh install.
-            let mode: QuotaDisplayMode = isUpgrade ? .used : .remaining
-            quotaDisplayMode = mode
-            defaults.set(mode.rawValue, forKey: Self.quotaModeKey)
-        }
+        quotaDisplayMode = (stored[Self.quotaModeKey] as? String).flatMap(QuotaDisplayMode.init(rawValue:)) ?? .used
         if let value = stored[Self.key] as? String, let style = InterfaceStyle(rawValue: value) {
             current = style
             classicReminderPending = stored[Self.classicReminderKey] as? Bool ?? false

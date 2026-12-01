@@ -19,13 +19,21 @@ struct InterfaceStyleTests {
             let first = InterfaceStylePreference(domain: domain, rollout: .released)
             #expect(first.current == .modern)
             #expect(first.canSelect)
-            #expect(first.quotaDisplayMode == .remaining)
+            #expect(first.quotaDisplayMode == .used)
 
             defaults.set(true, forKey: "showCostInMenuBar")
             defaults.set(true, forKey: "quotaSelectionInitialized")
             let next = InterfaceStylePreference(domain: domain, rollout: .released)
             #expect(next.current == .modern)
-            #expect(next.quotaDisplayMode == .remaining)
+            #expect(next.quotaDisplayMode == .used)
+        }
+    }
+
+    @Test
+    func unrecognizedQuotaDisplayModeFallsBackToUsed() {
+        withPreferences { domain, defaults in
+            defaults.set("unknown", forKey: "quotaDisplayMode")
+            #expect(InterfaceStylePreference(domain: domain, rollout: .released).quotaDisplayMode == .used)
         }
     }
 
@@ -81,8 +89,12 @@ struct InterfaceStyleTests {
             let preference = InterfaceStylePreference(domain: domain, rollout: .externalTest)
             #expect(preference.current == .modern)
             #expect(preference.canSelect)
+            #expect(preference.quotaDisplayMode == .used)
+            preference.quotaDisplayMode = .remaining
             preference.select(.classic)
-            #expect(InterfaceStylePreference(domain: domain, rollout: .externalTest).current == .classic)
+            let next = InterfaceStylePreference(domain: domain, rollout: .externalTest)
+            #expect(next.current == .classic)
+            #expect(next.quotaDisplayMode == .remaining)
         }
     }
 
@@ -137,6 +149,7 @@ struct InterfaceStyleTests {
             let preview = InterfaceStylePreference(domain: domain, rollout: forced)
             #expect(preview.current.rawValue == raw)
             #expect(preview.canSelect)
+            #expect(preview.quotaDisplayMode == .used)
             preview.select(opposite)
             #expect(preview.current == opposite)
             #expect(InterfaceStylePreference(domain: domain, rollout: .released).current == opposite)
