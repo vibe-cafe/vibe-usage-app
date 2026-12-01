@@ -77,7 +77,7 @@ final class AppState {
     let interfaceStyle: InterfaceStylePreference
 
     /// Navigation of the new panel (概览 or one subscription, hero, expanded).
-    let modernPanel = ModernPanelState()
+    let modernPanel: ModernPanelState
 
     /// The panel's 「登录并链接数据」 sign-in, shared by the classic and the new
     /// panel so it survives closing the panel and switching the style.
@@ -534,6 +534,7 @@ final class AppState {
         self.usageFetcher = usageFetcher
         self.activityFetcher = activityFetcher
         self.quotaDefaults = quotaDefaults
+        self.modernPanel = ModernPanelState(defaults: quotaDefaults)
         self.zCodeAPIKeyStore = zCodeAPIKeyStore
         self.quotaProductDiscoverer = quotaProductDiscoverer
         self.cursorLogin = cursorLogin ?? .shared
