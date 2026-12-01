@@ -1,13 +1,32 @@
-"""Check the candidate against the published seeds and print its new ZIP signature."""
+"""Check the release ZIP or validate the candidate and print its new ZIP signature."""
 import base64
 from pathlib import Path
+import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import xml.etree.ElementTree as ET
+from zipfile import BadZipFile, ZipFile
 
 
 NS = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
 RELEASES = "https://github.com/vibe-cafe/vibe-usage-app/releases"
 BRIDGE_SIGNATURE = "S/YNKAMivfdgf1Tb3TSIa1pjlGzxT3rTX7IPhO1IObALGH+CSv0Xw9tNZefKdbj9UfjIyK/YmcEoqa4OgElwCw=="
+
+
+def check_archive(path):
+    contents = "Vibe Usage.app/Contents"
+    with ZipFile(path) as archive, TemporaryDirectory() as temp:
+        for entry in (f"{contents}/MacOS/VibeUsage", f"{contents}/Helpers/node"):
+            try:
+                binary = archive.extract(entry, temp)
+            except KeyError:
+                raise ValueError(f"VibeUsage.zip is missing {entry}") from None
+            result = subprocess.run(["lipo", "-archs", binary], capture_output=True, text=True)
+            if result.returncode != 0:
+                raise ValueError(f"Cannot read the architectures of {entry} in VibeUsage.zip with lipo")
+            missing = sorted({"arm64", "x86_64"} - set(result.stdout.split()))
+            if missing:
+                raise ValueError(f"{entry} is missing {', '.join(missing)} in VibeUsage.zip (rebuild with --universal)")
 
 
 def read_feed(path, preview, *, seed=False):
@@ -88,9 +107,13 @@ def validate(mode, stable_path, preview_path, candidate_path, zip_path, build, v
 
 if __name__ == "__main__":
     try:
-        mode, stable, preview, candidate, archive, number, version, tag = sys.argv[1:]
-        if mode not in ("stable", "preview"):
-            raise ValueError("mode must be stable or preview")
-        print(validate(mode, stable, preview, candidate, archive, int(number), version, tag))
-    except (ET.ParseError, OSError, ValueError) as error:
+        if sys.argv[1:2] == ["--check-archive"]:
+            _, archive = sys.argv[1:]
+            check_archive(archive)
+        else:
+            mode, stable, preview, candidate, archive, number, version, tag = sys.argv[1:]
+            if mode not in ("stable", "preview"):
+                raise ValueError("mode must be stable or preview")
+            print(validate(mode, stable, preview, candidate, archive, int(number), version, tag))
+    except (BadZipFile, ET.ParseError, OSError, ValueError) as error:
         sys.exit(f"ERROR: {error}")

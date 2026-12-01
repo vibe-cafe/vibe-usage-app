@@ -596,6 +596,8 @@ Produces in `dist/`:
 
 Follow [the release guide](docs/RELEASING.md#production-release) to save both live feeds before generation. Publish the channel-capable stable release first. For this initial release only, the stable v0.8.1 seed is sufficient. The v0.9.0 prerelease feed contains unmarked build 48 and cannot seed either channel.
 
+Both modes require `arm64` and `x86_64` in the app executable and bundled Node inside the new ZIP before Sparkle signs it or writes a feed.
+
 - Stable: `./scripts/generate-appcast.sh --stable` extends the stable seed and writes the same verified bytes to both feeds. Stage the DMG, ZIP and **both** XML files in a draft before publishing it as latest.
 - Preview: `./scripts/generate-appcast.sh --preview` extends the preview seed with one tagged item. Publish its DMG, ZIP and preview snapshot as a prerelease with `--latest=false`. Verify all three assets. Recheck the stable tag and both seeds before replacing only its preview attachment.
 - Compare public reads through both latest URLs to the expected bytes and verify the tagged ZIP. On a failed clobber restore the saved attachment immediately. To withdraw, restore the previous preview from the same baseline, or serve stable bytes under the preview name. Keep all tags and build numbers. Installed previews need a higher build for repairs.

@@ -26,8 +26,9 @@ bin="$PROJECT_DIR/.build/artifacts/sparkle/Sparkle/bin"
 
 stage=$(mktemp -d "$dist/.appcast.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
-cp "$seed" "$stage/appcast.xml"
 ln "$dist/VibeUsage.zip" "$stage/VibeUsage.zip"
+python3 "$SCRIPT_DIR/validate-appcast.py" --check-archive "$stage/VibeUsage.zip"
+cp "$seed" "$stage/appcast.xml"
 "$bin/generate_appcast" --download-url-prefix "$releases/download/$tag/" \
     --minimum-update-version 25 "$@" "$stage"
 python3 "$SCRIPT_DIR/rewrite-appcast-enclosures.py" "$stage/appcast.xml" "$releases"
