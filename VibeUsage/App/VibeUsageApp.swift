@@ -1,15 +1,12 @@
-import SwiftUI
 import AppKit
 
 @main
-struct VibeUsageApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-
-    var body: some Scene {
-        // AppDelegate owns the menu bar status item and popover panel.
-        // The Settings scene placeholder satisfies the App protocol; Settings itself
-        // is still presented through SettingsWindowController.
-        Settings { EmptyView() }
+enum VibeUsageApp {
+    @MainActor static func main() {
+        let application = NSApplication.shared
+        let delegate = AppDelegate()
+        application.delegate = delegate
+        withExtendedLifetime(delegate) { application.run() }
     }
 }
 
@@ -25,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         launchedAsLoginItem = LoginLaunch.isLoginItemLaunch()
         // Before any view: the new panel's typefaces.
         AppFonts.registerAppFonts()
+        ApplicationMenu(settingsTarget: self).install(in: NSApp)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -39,9 +37,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if DEBUG
         // Local UI checks and preview builds: open Settings right after launch.
         if ProcessInfo.processInfo.environment["VIBE_USAGE_SETTINGS_UI_TEST"] == "1" {
-            SettingsWindowController.shared.show(appState: appState, updaterViewModel: updaterViewModel)
+            showSettings()
         }
         #endif
+    }
+
+    @objc func showSettings(_ sender: Any? = nil) {
+        SettingsWindowController.shared.show(appState: appState, updaterViewModel: updaterViewModel)
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
