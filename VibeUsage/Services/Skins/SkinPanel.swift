@@ -50,7 +50,9 @@ protocol SkinPanelSurface: AnyObject {
     var view: NSView { get }
     var isVerified: Bool { get }
     var onPageEvent: ((SkinPageEvent) -> Void)? { get set }
-    /// Installs the data bridge and starts loading the package's entry page.
+    /// The page's action calls from its current entry document (`SkinSurface.receive`).
+    var onAction: ((Any) -> SkinActionReceipt)? { get set }
+    /// Installs the data bridge and the action channel and starts loading the package's entry page.
     func show(_ package: SkinPackage) throws
     /// Hands the page one full snapshot (`SkinInterface.json`).
     func deliver(_ payload: Data)
@@ -74,6 +76,7 @@ extension SkinSurface: SkinPanelSurface {
 
     func show(_ package: SkinPackage) throws {
         webView.configuration.userContentController.addUserScript(SkinBridge.script())
+        installActionChannel()
         try load(entry: package.manifest.entry, files: SkinBridge.resources(package.files))
     }
 
@@ -102,6 +105,13 @@ extension SkinSurface: SkinPanelSurface {
 /// - Every real open pushes the current snapshot once the page is ready;
 ///   while the panel shows, changes are pushed at most every 250 ms, the
 ///   latest only. Closing drops a pending push. A push reads nothing.
+/// - Actions (#194): the current page's calls, checked by the surface (view,
+///   main frame, entry, document). `resizeHeight` and `useDefaultPanel` may
+///   come at any time; an action that reaches outside the panel needs the
+///   page shown and loaded and a press the app saw in the view within a
+///   second (`SkinActivations`, `SkinInputMonitor`), once per action. A new
+///   document, closing the panel or destroying the view voids every press
+///   and a height not yet applied.
 @MainActor
 @Observable
 final class SkinPanel {
@@ -119,12 +129,24 @@ final class SkinPanel {
     /// Why a skin last fell back, by id (the 皮肤 page shows it under the skin).
     private(set) var problems: [String: String] = [:]
 
-    /// The panel's size while a skin owns it; nil for the base panel.
+    /// The height the page asked for (`resizeHeight`) for as long as its view
+    /// lives; nil keeps the manifest's.
+    private(set) var pageHeight: CGFloat?
+
+    /// The panel's size while a skin owns it; nil for the base panel. The
+    /// panel caps the height at the screen's.
     var size: CGSize? {
-        guard phase != .base, let id = appState.selectedSkinID,
-              let manifest = skins.first(where: { $0.id == id }) else { return nil }
-        return CGSize(width: manifest.width, height: manifest.height)
+        guard phase != .base, let manifest = selectedManifest else { return nil }
+        return CGSize(width: CGFloat(manifest.width), height: pageHeight ?? CGFloat(manifest.height))
     }
+
+    private var selectedManifest: SkinManifest? {
+        guard let id = appState.selectedSkinID else { return nil }
+        return skins.first(where: { $0.id == id })
+    }
+
+    /// `resizeHeight` never makes the panel shorter than this.
+    static let minimumHeight: CGFloat = 200
 
     @ObservationIgnored private let appState: AppState
     @ObservationIgnored private let library: SkinLibrary
@@ -134,6 +156,9 @@ final class SkinPanel {
     @ObservationIgnored private let loadTimeout: Duration
     @ObservationIgnored private let pushInterval: Duration
     @ObservationIgnored private let tickInterval: Duration
+    @ObservationIgnored private let inputSource: any SkinInputSource
+    @ObservationIgnored private let openURL: @MainActor (URL) -> Void
+    @ObservationIgnored private let now: @MainActor () -> ContinuousClock.Instant
 
     /// Bumped whenever the view is destroyed; callbacks of an older view stop counting.
     @ObservationIgnored private var generation = 0
@@ -148,12 +173,22 @@ final class SkinPanel {
     @ObservationIgnored private var lastPush: ContinuousClock.Instant?
     @ObservationIgnored private var watching = false
     @ObservationIgnored private var kept: [AnyObject] = []
+    /// The page's document has committed but not finished loading.
+    @ObservationIgnored private var pageLoading = false
+    @ObservationIgnored private var activations = SkinActivations()
+    /// The latest `resizeHeight` not applied yet: on the next turn while the
+    /// panel shows, else at the next open.
+    @ObservationIgnored private var pendingHeight: CGFloat?
+    @ObservationIgnored private var heightTask: Task<Void, Never>?
 
     init(appState: AppState, library: SkinLibrary, host: any SkinViewHost,
          updateVersion: @escaping @MainActor () -> String? = { nil },
          appearance: @escaping @MainActor () -> SkinData.Appearance = SkinPanel.systemAppearance,
          loadTimeout: Duration = .seconds(3), pushInterval: Duration = .milliseconds(250),
-         tickInterval: Duration = .seconds(30)) {
+         tickInterval: Duration = .seconds(30),
+         inputSource: any SkinInputSource = SkinInputMonitor(),
+         openURL: @escaping @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) },
+         now: @escaping @MainActor () -> ContinuousClock.Instant = { .now }) {
         self.appState = appState
         self.library = library
         self.host = host
@@ -162,6 +197,9 @@ final class SkinPanel {
         self.loadTimeout = loadTimeout
         self.pushInterval = pushInterval
         self.tickInterval = tickInterval
+        self.inputSource = inputSource
+        self.openURL = openURL
+        self.now = now
         unsupported = host.failure != nil
         observeHost()
         observeAccount()
@@ -228,17 +266,24 @@ final class SkinPanel {
         fellBack = false
         if surface == nil {
             showSelectedSkin()
-        } else if phase == .ready {
-            pushNow()
+        } else {
+            // Before the panel is placed, so it opens at the page's height.
+            applyPendingHeight()
+            if phase == .ready {
+                pushNow()
+                watchInput()
+            }
         }
     }
 
+    /// The panel starts closing: no earlier press or queued height carries over.
     func panelDidClose() {
         isVisible = false
         pendingPush?.cancel()
         pendingPush = nil
         tick?.cancel()
         tick = nil
+        dropPageRequests()
     }
 
     /// Something a snapshot shows may have changed: the system appearance, a
@@ -281,19 +326,29 @@ final class SkinPanel {
 
     private func attach(_ surface: any SkinPanelSurface, generation: Int) {
         surface.onPageEvent = { [weak self] event in self?.pageEvent(event, generation: generation) }
+        surface.onAction = { [weak self] body in self?.perform(body, generation: generation) ?? .rejected(.unavailable) }
         self.surface = surface
     }
 
     private func pageEvent(_ event: SkinPageEvent, generation: Int) {
         guard generation == self.generation, surface != nil else { return }
         switch event {
+        case .loading:
+            // A new document (the first, or the page's own reload): nothing
+            // the previous one was granted or asked for carries over.
+            pageLoading = true
+            dropPageRequests()
         case .ready:
             loadTimer?.cancel()
             loadTimer = nil
+            pageLoading = false
             // Loaded this time: an earlier timeout is no longer the skin's state.
             if let id = appState.selectedSkinID { problems[id] = nil }
             phase = .ready
-            if isVisible { pushNow() }
+            if isVisible {
+                pushNow()
+                watchInput()
+            }
         case .failed:
             if phase == .loading { fallBack() }
         case .terminated:
@@ -328,11 +383,15 @@ final class SkinPanel {
         tick?.cancel()
         tick = nil
         surface?.onPageEvent = nil
+        surface?.onAction = nil
         // Off screen at once: a hidden panel may not redraw, and its page
         // must not keep running without the surface that can revoke it.
         surface?.view.removeFromSuperview()
         surface = nil
         lastPush = nil
+        pageLoading = false
+        dropPageRequests()
+        pageHeight = nil
         phase = .base
     }
 
@@ -381,6 +440,80 @@ final class SkinPanel {
         guard surface != nil || loadTask != nil else { return }
         discardSurface()
         if isVisible { showSelectedSkin() }
+    }
+
+    // MARK: - Actions
+
+    /// One call from the current page (the surface checked where it came from).
+    private func perform(_ body: Any, generation: Int) -> SkinActionReceipt {
+        guard generation == self.generation, surface != nil else { return .rejected(.unavailable) }
+        let action: SkinAction
+        switch SkinAction.parse(body) {
+        case .success(let parsed): action = parsed
+        case .failure(let reason): return .rejected(reason)
+        }
+        let instant = now()
+        if action.name.reachesOutside {
+            guard isVisible else { return .rejected(.unavailable) }
+            guard phase == .ready, !pageLoading, activations.allows(action.name, at: instant) else {
+                return .rejected(.needsUserActivation)
+            }
+        }
+        switch action {
+        case .resizeHeight(let height):
+            requestHeight(height)
+        case .useDefaultPanel:
+            // This open only; the choice stays (unlike 「恢复默认面板」, #195).
+            guard isVisible else { return .rejected(.unavailable) }
+            fallBack()
+        case .openWeb(let page):
+            guard let url = appState.usageServer.url(for: page.path) else { return .rejected(.unavailable) }
+            activations.use(.openWeb)
+            openURL(url)
+        }
+        return .ok
+    }
+
+    private func watchInput() {
+        guard let view = surface?.view else { return }
+        inputSource.watch(view) { [weak self] input in self?.userDid(input) }
+    }
+
+    /// A press counts only while the page is shown and loaded.
+    private func userDid(_ input: SkinUserInput) {
+        guard isVisible, phase == .ready, !pageLoading else { return }
+        switch input {
+        case .pressed: activations.press(at: now())
+        case .held: activations.hold(at: now())
+        }
+    }
+
+    /// At least `minimumHeight`; a burst of requests becomes one resize.
+    private func requestHeight(_ height: CGFloat) {
+        pendingHeight = max(Self.minimumHeight, height.rounded())
+        guard isVisible, heightTask == nil else { return }
+        let generation = generation
+        heightTask = Task { [weak self] in
+            guard let self, !Task.isCancelled, generation == self.generation else { return }
+            heightTask = nil
+            applyPendingHeight()
+        }
+    }
+
+    private func applyPendingHeight() {
+        guard let height = pendingHeight, let manifest = selectedManifest else { return }
+        pendingHeight = nil
+        if height != pageHeight ?? CGFloat(manifest.height) { pageHeight = height }
+    }
+
+    /// Closing, a new document or a destroyed view: earlier presses and a
+    /// height not applied yet are void.
+    private func dropPageRequests() {
+        inputSource.stop()
+        activations.reset()
+        heightTask?.cancel()
+        heightTask = nil
+        pendingHeight = nil
     }
 
     // MARK: - Push

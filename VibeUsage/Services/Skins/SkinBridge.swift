@@ -3,22 +3,36 @@ import WebKit
 
 /// The page side of the skin data interface (docs/SKIN_DATA_INTERFACE.zh-CN.md):
 /// `window.vibeUsage` with the interface version, the capabilities, the latest
-/// snapshot (`data`, deep-frozen, `null` until the first push) and
-/// `onUpdate(callback)`, called with every full snapshot. Installed at
-/// document start in the page world, before any skin script runs; the object
-/// and its delivery function are non-writable and non-configurable, so a page
-/// cannot redirect a push. A page can only ever lie to itself.
+/// snapshot (`data`, deep-frozen, `null` until the first push),
+/// `onUpdate(callback)`, called with every full snapshot, and
+/// `action(name, args)`, which posts `{name, args}` to the `channel` message
+/// handler and resolves to the app's frozen receipt. While update callbacks
+/// run, an action that reaches outside the panel is refused here without
+/// asking the app (#194). Installed at document start in the page world,
+/// before any skin script runs; the object and its delivery function are
+/// non-writable and non-configurable, so a page cannot redirect a push. A
+/// page can only ever lie to itself: the app checks every action again.
 enum SkinBridge {
     /// Hands one `SkinInterface.json` payload (a JSON string) to the page.
     static let deliver = "window.__vibeUsageDeliver(payload);"
+    /// The action message handler (`WKScriptMessageHandlerWithReply`, page world).
+    static let channel = "vibeUsageAction"
 
     @MainActor
     static func script(_ interface: SkinInterface = .current) -> WKUserScript {
-        let capabilities = (try? JSONSerialization.data(withJSONObject: interface.capabilities.sorted()))
-            .map { String(decoding: $0, as: UTF8.self) } ?? "[]"
+        let capabilities = json(interface.capabilities.sorted())
+        let outside = json(SkinAction.Name.allCases.filter(\.reachesOutside).map(\.rawValue))
         let source = """
             (() => {
               const freeze = Object.freeze, keys = Object.keys, parse = JSON.parse, later = setTimeout;
+              const handlers = window.webkit && window.webkit.messageHandlers;
+              const channel = handlers && handlers.\(channel);
+              const post = channel && channel.postMessage.bind(channel);
+              const outside = freeze(\(outside));
+              let updating = 0;
+              const receipt = reply => freeze(reply && reply.ok === true ? {ok: true}
+                : {ok: false, reason: reply && typeof reply.reason === 'string' ? reply.reason : 'unavailable'});
+              const refused = reason => Promise.resolve(receipt({ok: false, reason}));
               const deepFreeze = value => {
                 if (value !== null && typeof value === 'object') {
                   const names = keys(value);
@@ -34,19 +48,36 @@ enum SkinBridge {
                 capabilities: freeze(\(capabilities)),
                 get data() { return data; },
                 onUpdate(callback) { if (typeof callback === 'function') listeners.push(callback); },
+                action(name, args) {
+                  if (updating > 0) {
+                    for (let i = 0; i < outside.length; i++) if (outside[i] === name) return refused('needsUserActivation');
+                  }
+                  if (!post) return refused('unavailable');
+                  let sent;
+                  try { sent = post({name, args: args === undefined ? null : args}); }
+                  catch { return refused('invalidArgs'); } // Not something a message can carry.
+                  return sent.then(receipt, () => receipt(null));
+                },
               });
               Object.defineProperty(window, 'vibeUsage', { value: api, enumerable: true });
               Object.defineProperty(window, '__vibeUsageDeliver', { value(payload) {
                 data = deepFreeze(parse(payload).data);
                 const current = listeners.slice();
-                for (let i = 0; i < current.length; i++) {
-                  // One failing callback neither stops the others nor the push.
-                  try { current[i](data); } catch (error) { later(() => { throw error; }); }
-                }
+                updating += 1;
+                try {
+                  for (let i = 0; i < current.length; i++) {
+                    // One failing callback neither stops the others nor the push.
+                    try { current[i](data); } catch (error) { later(() => { throw error; }); }
+                  }
+                } finally { updating -= 1; }
               } });
             })();
             """
         return WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page)
+    }
+
+    private static func json(_ strings: [String]) -> String {
+        (try? JSONSerialization.data(withJSONObject: strings)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
     }
 
     /// The package's files with the types the scheme handler serves them as.

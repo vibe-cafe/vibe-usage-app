@@ -12,11 +12,19 @@ final class StubSkinSurface: SkinPanelSurface {
     let view = NSView()
     var isVerified = true
     var onPageEvent: ((SkinPageEvent) -> Void)?
+    var onAction: ((Any) -> SkinActionReceipt)?
     private(set) var shown: SkinPackage?
     private(set) var delivered: [Data] = []
 
     func show(_ package: SkinPackage) throws { shown = package }
     func deliver(_ payload: Data) { delivered.append(payload) }
+
+    /// What the page's `vibeUsage.action(name, args)` gets back; the real
+    /// surface refuses a page the panel no longer listens to.
+    func call(_ name: String, _ args: [String: Any]? = nil) -> SkinActionReceipt {
+        let payload: Any = args.map { $0 as Any } ?? NSNull()
+        return onAction?(["name": name, "args": payload]) ?? .rejected(.unavailable)
+    }
 
     /// The `data` of the last snapshot handed over.
     func lastData() throws -> [String: Any] {
@@ -50,6 +58,25 @@ final class StubSkinHost: SkinViewHost {
     func releaseIdleSurface() { releases += 1 }
 }
 
+/// The user's inputs in the skin's view, sent by the test.
+@MainActor
+final class StubSkinInput: SkinInputSource {
+    private(set) weak var watched: NSView?
+    private var report: (@MainActor (SkinUserInput) -> Void)?
+
+    func watch(_ view: NSView, report: @escaping @MainActor (SkinUserInput) -> Void) {
+        watched = view
+        self.report = report
+    }
+
+    func stop() {
+        watched = nil
+        report = nil
+    }
+
+    func send(_ input: SkinUserInput) { report?(input) }
+}
+
 @MainActor
 final class SkinPanelFixture {
     final class Reads {
@@ -57,10 +84,18 @@ final class SkinPanelFixture {
         var activity = 0
     }
 
+    /// The browser the panel would open, and the clock its presses are timed by.
+    final class World {
+        var opened: [URL] = []
+        var now = ContinuousClock.now
+    }
+
     let domain = TestPreferences.makeDomain("SkinPanel")
     let root = FileManager.default.temporaryDirectory.appending(path: "SkinPanel-\(UUID().uuidString)")
     let host = StubSkinHost()
     let reads = Reads()
+    let input = StubSkinInput()
+    let world = World()
     let state: AppState
     let panel: SkinPanel
     var defaults: UserDefaults { UserDefaults(suiteName: domain)! }
@@ -94,7 +129,8 @@ final class SkinPanelFixture {
         panel = SkinPanel(
             appState: state,
             library: SkinLibrary(root: root, builtIns: BuiltInSkins.folders(includingFixtures: true), interface: .current),
-            host: host, appearance: { .dark }, loadTimeout: loadTimeout
+            host: host, appearance: { .dark }, loadTimeout: loadTimeout,
+            inputSource: input, openURL: { [world] in world.opened.append($0) }, now: { [world] in world.now }
         )
     }
 
@@ -140,7 +176,9 @@ struct SkinPanelTests {
         let script = SkinBridge.script()
         #expect(script.injectionTime == .atDocumentStart && script.isForMainFrameOnly)
         #expect(script.source.contains("interfaceVersion: 1,"))
-        #expect(script.source.contains(#"capabilities: freeze(["account","activity","app","meta","quota","sync","usage"])"#))
+        #expect(script.source.contains(
+            #"capabilities: freeze(["account","activity","app","meta","openWeb","quota","resizeHeight","sync","usage","useDefaultPanel"])"#))
+        #expect(script.source.contains(#"const outside = freeze(["openWeb"]);"#))
         let files = SkinBridge.resources(["index.html": Data("<p>".utf8), "js/app.mjs": Data(), "fonts/a.woff2": Data()])
         #expect(files["index.html"]?.mimeType == "text/html" && files["index.html"]?.data == Data("<p>".utf8))
         #expect(files["js/app.mjs"]?.mimeType == "text/javascript")
