@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 import Testing
 @testable import VibeUsage
 
@@ -6,6 +6,7 @@ import Testing
 struct RangePrefetchTests {
     @MainActor private final class Fixture {
         let domain = TestPreferences.makeDomain("RangePrefetch")
+        let notifications = NotificationCenter()
         var config = VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test")
         var now = Calendar.current.startOfDay(for: Date()).addingTimeInterval(3_600)
         var usage: [UsageQueryRange] = []
@@ -35,7 +36,8 @@ struct RangePrefetchTests {
                     return UsageActivity(activeSeconds: seconds, workSeconds: seconds, parallel: 1, series: [],
                                          firstBucketStart: "2020-01-01T00:00:00Z")
                 },
-                quotaDefaults: UserDefaults(suiteName: domain)!, interfaceStyle: preference
+                quotaDefaults: UserDefaults(suiteName: domain)!, interfaceStyle: preference,
+                notificationCenter: notifications
             )
             state.usageNow = { self.now }
             state.applyDefaultTimeRangeForInterfaceStyle()
@@ -49,6 +51,90 @@ struct RangePrefetchTests {
         let (signal, release) = AsyncStream<Void>.makeStream()
         state.launchProxyWait = Task { for await _ in signal {} }
         return release
+    }
+
+    @Test func selectingAndClearingASkinKeepsTheBaseStylePeriodAndMenuBarTotals() async throws {
+        let f = Fixture()
+        defer { f.clean() }
+        let state = f.state(.classic)
+        state.timeRange = .thirtyDays
+        await state.fetchUsageData()
+        try await waitForDashboard { state.activity != nil }
+        state.filters = FilterState(sources: ["other"], models: ["other"], projects: ["other"], hostnames: ["other"])
+        try await waitForDashboard { state.activity != nil }
+        let activityReads = f.activity.count
+
+        for id in ["skin-one", "skin-two", nil] {
+            state.selectSkin(id)
+            #expect(state.selectedSkinID == id)
+            #expect(state.interfaceStyle.current == .classic && state.timeRange == .thirtyDays)
+            #expect(state.menuBarCost == 1 && state.menuBarTokens == 1)
+        }
+        await Task.yield()
+        #expect(f.usage == [.days(30)] && f.activity.count == activityReads)
+    }
+
+    @Test func midnightAfterSelectingASkinDiscardsPendingClassicHourlyReads() async throws {
+        let f = Fixture()
+        defer { f.clean() }
+        f.now = Calendar.current.startOfDay(for: Date()).addingTimeInterval(-2)
+        let state = f.state(.classic)
+        let network = holdLaunchNetwork(state)
+        defer { network.finish() }
+        let read = Task { await state.fetchUsageData() }
+        try await waitForDashboard { state.isLoadingData && state.isLoadingActivity }
+
+        state.selectSkin("fixture")
+        f.now.addTimeInterval(4)
+        state.calendarDayDidChange()
+        network.finish()
+        await read.value
+        #expect(f.usage.isEmpty && f.activity.isEmpty)
+        #expect(state.buckets.isEmpty && state.activity == nil)
+    }
+
+    @Test func midnightWithASkinOnClassicExpiresHiddenFiguresAndRefreshesVisibleFigures() async throws {
+        let f = Fixture()
+        defer { f.clean() }
+        f.now = Calendar.current.startOfDay(for: Date()).addingTimeInterval(-2)
+        let state = f.state(.classic)
+        state.selectSkin("fixture")
+        await state.fetchUsageData()
+        try await waitForDashboard { state.activity != nil }
+
+        f.now.addTimeInterval(4)
+        f.notifications.post(name: .NSCalendarDayChanged, object: nil)
+        try await waitForDashboard { state.activity == nil && state.buckets.isEmpty }
+        #expect(f.usage == [.days(1)] && f.activity == f.usage)
+        #expect(!state.isLoadingData && !state.isLoadingActivity)
+
+        await state.panelWillOpen().value
+        #expect(f.usage.count == 6 && f.activity.count == 6)
+        f.now = Calendar.current.date(byAdding: .day, value: 1, to: f.now)!
+        f.notifications.post(name: .NSCalendarDayChanged, object: nil)
+        try await waitForDashboard { state.buckets.first?.estimatedCost == 3 && state.activity?.summary?.activeSeconds == 3 }
+        #expect(f.usage.count == 7 && f.activity.count == 7)
+        #expect(f.usage.last == .days(1) && f.activity.last == .days(1))
+    }
+
+    @Test(arguments: [InterfaceStyle.classic, .modern])
+    func midnightWithNoSkinExpiresHiddenFiguresOnlyInModernStyle(style: InterfaceStyle) async throws {
+        let f = Fixture()
+        defer { f.clean() }
+        f.now = Calendar.current.startOfDay(for: Date()).addingTimeInterval(-2)
+        let state = f.state(style)
+        state.timeRange = .oneDay
+        await state.fetchUsageData()
+        try await waitForDashboard { state.activity != nil }
+        try #require(!state.buckets.isEmpty)
+
+        f.now.addTimeInterval(4)
+        f.notifications.post(name: .NSCalendarDayChanged, object: nil)
+
+        #expect(state.buckets.isEmpty == (style == .modern))
+        #expect((state.activity == nil) == (style == .modern))
+        #expect(f.usage == [.days(1)] && f.activity == f.usage)
+        #expect(!state.isLoadingData && !state.isLoadingActivity)
     }
 
     @Test(arguments: [InterfaceStyle.classic, .modern])
@@ -391,7 +477,6 @@ struct RangePrefetchTests {
     }
 
     @Test func midnightNotificationRefreshesOnlyTheVisibleSelection() async throws {
-        _ = NSApplication.shared
         for period in [TimeRange.today, .oneDay] {
             let f = Fixture()
             defer { f.clean() }
@@ -399,17 +484,10 @@ struct RangePrefetchTests {
             let state = f.state()
             state.timeRange = period
             await state.panelWillOpen().value
-            let host = NSHostingView(rootView: PanelRootView(layout: ModernPanelLayout())
-                .environment(state).environmentObject(UpdaterViewModel()))
-            let window = NSWindow(contentRect: NSRect(x: -20_000, y: -20_000, width: 520, height: 620),
-                                  styleMask: [.borderless], backing: .buffered, defer: false)
-            defer { withExtendedLifetime(window) {} }
-            window.contentView = host
-            host.layoutSubtreeIfNeeded()
 
             f.now.addTimeInterval(4)
-            await Task.detached {
-                NotificationCenter.default.post(name: .NSCalendarDayChanged, object: nil)
+            await Task.detached { [notifications = f.notifications] in
+                notifications.post(name: .NSCalendarDayChanged, object: nil)
             }.value
             try await waitForDashboard {
                 f.usage.count == 6 && state.activity != nil &&
@@ -420,8 +498,8 @@ struct RangePrefetchTests {
 
             state.rateLimitPanelVisibilityChanged(visible: false)
             f.now = Calendar.current.date(byAdding: .day, value: 1, to: f.now)!
-            await Task.detached {
-                NotificationCenter.default.post(name: .NSCalendarDayChanged, object: nil)
+            await Task.detached { [notifications = f.notifications] in
+                notifications.post(name: .NSCalendarDayChanged, object: nil)
             }.value
             try await waitForDashboard { state.activity == nil }
             #expect(f.usage.count == 6 && f.activity.count == 6)

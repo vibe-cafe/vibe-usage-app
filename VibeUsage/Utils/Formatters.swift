@@ -30,9 +30,12 @@ enum Formatters {
         return String(format: "$%.2f", cost)
     }
 
+    /// The product's fixed display rate, also given to skins.
+    static let cnyPerUsd: Double = 7
+
     /// Format an estimated USD cost as CNY using the product's fixed display rate.
     static func formatCnyCost(_ cost: Double) -> String {
-        let cny = cost * 7
+        let cny = cost * cnyPerUsd
         if cny == 0 { return "￥0.00" }
         if cny < 0.01 { return String(format: "￥%.4f", cny) }
         return String(format: "￥%.2f", cny)
