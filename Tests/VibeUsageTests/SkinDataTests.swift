@@ -3,7 +3,7 @@ import Testing
 @testable import VibeUsage
 
 /// The skin data interface v1 (#189): what `AppState.skinData` projects and
-/// how `SkinInterface.json` writes it. Fake readers only; nothing here is
+/// how `SkinInterface.current.json` writes it. Fake readers only; nothing here is
 /// real data.
 @MainActor
 struct SkinDataTests {
@@ -250,7 +250,11 @@ struct SkinDataTests {
         var coverage: [String: (values: Int, nulls: Int)] = [:]
         for json in try await SkinFixture.goldenStates() {
             let root = try JSONSerialization.jsonObject(with: json)
-            #expect((root as? [String: Any])?["interfaceVersion"] as? Int == 1)
+            // The page is told what the library checks manifests against.
+            #expect((root as? [String: Any])?["interfaceVersion"] as? Int == SkinInterface.current.version)
+            #expect((root as? [String: Any])?["capabilities"] as? [String] == SkinInterface.current.capabilities.sorted())
+            #expect(SkinInterface.current.version == 1 && SkinInterface.current.capabilities.isSuperset(
+                of: ["meta", "app", "account", "sync", "usage", "activity", "quota"]))
             for (path, shape) in SkinGolden.fields {
                 let found = SkinGolden.find(path, in: root)
                 #expect(found.missing == 0, "\(path) is missing")
@@ -292,7 +296,7 @@ struct SkinDataTests {
             let data = f.data(state)
             #expect(data.activity.activeSeconds == 1_500 && data.usage.period.granularity == .hour)
             snapshots.append(data)
-            outputs.append(try SkinInterface.json(data))
+            outputs.append(try SkinInterface.current.json(data))
         }
         #expect(snapshots[0] == snapshots[1])
         #expect(outputs[0] == outputs[1])
@@ -310,8 +314,8 @@ struct SkinDataTests {
         #expect(before.usage == 1 && before.activity == 1 && before.quota == 0 && before.sync == 0)
 
         for appearance in [SkinData.Appearance.dark, .light] {
-            _ = try SkinInterface.json(state.skinData(appearance: appearance, updateVersion: "9.9.9"))
-            _ = try SkinInterface.json(state.skinData(appearance: appearance, updateVersion: nil))
+            _ = try SkinInterface.current.json(state.skinData(appearance: appearance, updateVersion: "9.9.9"))
+            _ = try SkinInterface.current.json(state.skinData(appearance: appearance, updateVersion: nil))
         }
         await Task.yield()
         #expect(f.reads == before)
@@ -419,7 +423,7 @@ private final class SkinFixture {
     }
 
     static func text(_ data: SkinData) throws -> String {
-        String(decoding: try SkinInterface.json(data), as: UTF8.self)
+        String(decoding: try SkinInterface.current.json(data), as: UTF8.self)
     }
 
     static func point(_ activity: SkinData.Activity, at hour: Int) -> SkinData.ActivityPoint? {
@@ -517,12 +521,12 @@ private final class SkinFixture {
         richState.rateLimits = quotas(now: rich.now)
         richState.isCodexRateLimitRefreshing = true
         richState.syncStatus = .error("x")
-        outputs.append(try SkinInterface.json(rich.data(richState, update: "0.9.4")))
+        outputs.append(try SkinInterface.current.json(rich.data(richState, update: "0.9.4")))
 
         let unlinked = SkinFixture()
         defer { unlinked.clean() }
         unlinked.config = nil
-        outputs.append(try SkinInterface.json(unlinked.data(unlinked.makeState())))
+        outputs.append(try SkinInterface.current.json(unlinked.data(unlinked.makeState())))
 
         let failed = SkinFixture()
         defer { failed.clean() }
@@ -533,7 +537,7 @@ private final class SkinFixture {
         failed.usage = { _ in throw URLError(.timedOut) }
         failedState.selectUsagePeriod(.ninetyDays)
         try await waitForDashboard { !failedState.isLoadingData }
-        outputs.append(try SkinInterface.json(failed.data(failedState)))
+        outputs.append(try SkinInterface.current.json(failed.data(failedState)))
         return outputs
     }
 }

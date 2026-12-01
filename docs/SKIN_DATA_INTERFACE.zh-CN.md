@@ -5,7 +5,7 @@
 | 键 | 内容 |
 |---|---|
 | `vibeUsage.interfaceVersion` | 接口版本，现在是 `1` |
-| `vibeUsage.capabilities` | 本 App 支持的字段组名和动作名。v1 的字段组是 `meta`、`app`、`account`、`sync`、`usage`、`activity`、`quota`；动作名随动作上线追加。用 `capabilities.includes(名字)` 判断 |
+| `vibeUsage.capabilities` | 本 App 支持的字段组名和动作名。v1 的字段组是 `meta`、`app`、`account`、`sync`、`usage`、`activity`、`quota`；动作名随动作上线追加。按名字排序。用 `capabilities.includes(名字)` 判断；皮肤清单的 `requires` 也按这个列表核对 |
 | `vibeUsage.data` | 只读快照，结构见下文 |
 
 推送、动作和小存储在同一个对象上，随对应功能上线另写。

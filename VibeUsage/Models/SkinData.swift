@@ -1,27 +1,23 @@
 import Foundation
 
-/// Version 1 of the data interface skins read (#189). The page's `vibeUsage`
-/// object carries `interfaceVersion` and `capabilities` at the top and the
-/// snapshot under `data`. Field meanings, units and the null rules are frozen
-/// in docs/SKIN_DATA_INTERFACE.zh-CN.md: later versions only add keys, enum
-/// values and capabilities.
-enum SkinInterface {
-    static let version = 1
-    /// Field groups of `data`. Action names join the list with the actions.
-    static let capabilities = ["meta", "app", "account", "sync", "usage", "activity", "quota"]
-
-    struct Payload: Encodable {
+/// The data interface skins read (#189). The page's `vibeUsage` object
+/// carries this interface's `interfaceVersion` and `capabilities` at the top
+/// and the snapshot under `data`. Field meanings, units and the null rules
+/// are frozen in docs/SKIN_DATA_INTERFACE.zh-CN.md: later versions only add
+/// keys, enum values and capabilities.
+extension SkinInterface {
+    private struct Payload: Encodable {
         let interfaceVersion: Int
         let capabilities: [String]
         let data: SkinData
     }
 
     /// Sorted keys and ISO 8601 instants, so equal snapshots give equal bytes.
-    static func json(_ data: SkinData) throws -> Data {
+    func json(_ data: SkinData) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         encoder.dateEncodingStrategy = .iso8601
-        return try encoder.encode(Payload(interfaceVersion: version, capabilities: capabilities, data: data))
+        return try encoder.encode(Payload(interfaceVersion: version, capabilities: capabilities.sorted(), data: data))
     }
 }
 

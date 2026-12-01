@@ -5,6 +5,14 @@ import Foundation
 struct SkinInterface {
     let version: Int
     let capabilities: Set<String>
+
+    /// What this app offers: the one source for checking a manifest's
+    /// `interfaceVersion` / `requires` and for what a page is told
+    /// (`json(_:)`). v1's capabilities are the snapshot's field groups;
+    /// action names join with the actions.
+    static let current = SkinInterface(
+        version: 1, capabilities: ["meta", "app", "account", "sync", "usage", "activity", "quota"]
+    )
 }
 
 struct SkinManifest: Codable, Equatable {
