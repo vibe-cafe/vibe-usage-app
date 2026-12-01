@@ -4,6 +4,8 @@ import Foundation
 struct QuotaPanelDisplay {
     typealias Provider = ProviderRateLimit.Provider
 
+    /// Every enabled subscription, in Settings order.
+    let subscriptions: [QuotaSubscriptionDisplay]
     let buttons: [QuotaSubscriptionDisplay]
     let overview: QuotaOverviewDisplay
     let detail: QuotaSubscriptionDisplay?
@@ -16,7 +18,7 @@ struct QuotaPanelDisplay {
          modelMeters: [Provider: [RateLimitMeter]] = [:], refreshing: Set<Provider> = [],
          detected: Set<Provider> = [], zCodeRegion: ZCodeQuotaRegion = .bigModel,
          mode: QuotaDisplayMode = .remaining) {
-        let subscriptions = enabled.map { provider in
+        subscriptions = enabled.map { provider in
             let snapshot = snapshots.first { $0.provider == provider } ?? .init(provider: provider, status: .noData)
             return QuotaSubscriptionDisplay(snapshot: snapshot, modelMeters: modelMeters[provider] ?? [], now: now,
                                            refreshing: refreshing.contains(provider), detected: detected.contains(provider),
@@ -276,9 +278,10 @@ struct QuotaPanelMeter: Equatable {
     let timeUntilReset: TimeInterval?
     let breakdown: [RateLimitMeter.Part]
     fileprivate let primarySortDuration: TimeInterval?
-    fileprivate let isExtra: Bool
+    /// Pay-as-you-go spend (Claude's extra usage, Cursor's on-demand).
+    let isExtra: Bool
     /// A per-model allowance (Claude's Fable, Opus, Sonnet).
-    fileprivate let isModel: Bool
+    let isModel: Bool
     let remaining: Double?
     let usedPercent: Double?
     func percent(in mode: QuotaDisplayMode) -> Double? {

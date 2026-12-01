@@ -118,7 +118,7 @@ struct RecentUsageFigures {
         guard let total else { return nil }
         switch metric {
         case .cost:
-            let value = units.usesCNY ? total.cost * 7 : total.cost
+            let value = units.usesCNY ? total.cost * Formatters.cnyPerUsd : total.cost
             return String(format: "%@%.4f", units.usesCNY ? "¥" : "$", value)
         case .token:
             return total.totalTokens.formatted(.number.locale(Locale(identifier: "en_US")))
