@@ -48,6 +48,9 @@ struct AppStateSyncTests {
         try await requireScheduledSuccess(state)
 
         settings.resetConfig(configPath: configFile)
+        // A tick that was already running the CLI when reset landed still
+        // finishes that one run (its result is dropped); count after it.
+        try await requireIdle(state)
         let launchesAtReset = try Data(contentsOf: launches)
         #expect(!state.isConfigured)
         #expect(!state.isSyncSchedulerRunning)
@@ -100,6 +103,17 @@ struct AppStateSyncTests {
 
         #expect(!state.isConfigured)
         #expect(!state.isSyncSchedulerRunning)
+    }
+
+    private func requireIdle(_ state: AppState) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(15)
+        while clock.now < deadline {
+            if state.syncStatus != .syncing { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        Issue.record("The sync running at reset did not finish before the deadline")
+        throw CancellationError()
     }
 
     private func requireScheduledSuccess(_ state: AppState) async throws {
