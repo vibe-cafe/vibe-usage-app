@@ -28,6 +28,7 @@ vibe-usage-app/                    # SwiftUI macOS menu bar app (SPM, Swift 6, m
 │   │   ├── RecentUsageDisplay.swift # 近期消耗 card values: big-number pieces, curve points, axis labels, hover content, filter chips
 │   │   ├── UsageRanking.swift     # Top three, full remainder and rank colors for a single metric
 │   │   ├── UsageFigures.swift     # What a new-panel usage card shows: figures, faded, loading or 「—」 (shared rule)
+│   │   ├── SkinData.swift         # Skin data interface v1 (#189): the snapshot skins read, projected from AppState; contract in docs/SKIN_DATA_INTERFACE.zh-CN.md
 │   │   ├── Config.swift           # Shared ~/.vibe-usage config; app-owned fields + unknown CLI-field-preserving writes
 │   │   └── SyncHistory.swift      # Last 10 sync summaries (typed fields only) in the app's preferences
 │   ├── Views/
@@ -92,7 +93,8 @@ vibe-usage-app/                    # SwiftUI macOS menu bar app (SPM, Swift 6, m
 │   └── generate-appcast.sh        # Generate and validate the stable or preview Sparkle feeds
 ├── Tests/VibeUsageTests/
 │   ├── SkinHostTests.swift        # Receipt, navigation, configuration and loopback socket tests
-│   └── SkinWebKitTests.swift      # Opt-in WebKit controls, per-view isolation and local fixture rendering
+│   ├── SkinWebKitTests.swift      # Opt-in WebKit controls, per-view isolation and local fixture rendering
+│   └── SkinDataTests.swift        # Skin data v1: figures rules, activity, rankings, quota, privacy sentinels, golden paths, both base styles, no reads
 └── dist/                          # Build output (gitignored)
     ├── Vibe Usage.app             # Contents/Helpers/node = bundled Node
     ├── VibeUsage.dmg
@@ -250,6 +252,17 @@ The factory disables WebRTC with the private preference and checks its getter on
 1. In the isolated engine world both the main frame and a real, attached about:blank child report both PeerConnection constructors absent. The opt-in WebKit positive control checks the native constructor in those same contexts with the default preference.
 2. In the page world every masked entry is absent, the local control file loads and the content-rule sentinel is denied. WebKit provides no rule-list readback.
 3. The page reports its loopback fetch rejected and a separate listener observes zero connections through one second after the reply. An incomplete reply, unexpected connection or expired deadline fails preflight.
+
+### Skin data interface v1 (#189)
+
+`AppState.skinData(appearance:updateVersion:)` projects the state already in memory at `usageNow()` into `SkinData`; `SkinInterface.current.json` writes `{interfaceVersion, capabilities, data}` with sorted keys and ISO 8601 instants. `SkinInterface.current` is also what `SkinLibrary` checks a manifest's `interfaceVersion` and `requires` against, so a page and the import check never disagree. It starts no read and reloads no config. The contract (fields, units, null and zero, enums) is frozen in `docs/SKIN_DATA_INTERFACE.zh-CN.md`: later versions only add keys, enum values and capabilities, and every listed key is written, `null` when unknown (`ExplicitNull`). `capabilities` lists the field groups (sorted); action names join `SkinInterface.current` when the actions ship.
+
+- Usage follows modern usage rules whatever the base style: `modernPanel.usageFilters`, no project filter. Figures use the shared `UsageFigures` rule: the selected period's read is `fresh` (with `error` after a failed refresh of that period, `usageReadFailed`), the previous period's buckets (`loadedUsageRange`) are `stale` with `figuresPeriod` while another period is read, otherwise `none` with a `null` total. An account or server change clears the buckets, so the next snapshot holds nothing of the previous account.
+- Rankings come from the same snapshot's `amountsByValue`, keyed by the filter value (an empty name stays `""`, named 「未知」): tools by raw source id, models by display name, terminals, projects. Rows whose ids match after masking add up into one, with shares recomputed, so ranking ids equal option ids.
+- Activity uses the new panel's slots (`activityPlotGrid`, else the period's whole grid), so a failed usage read does not hide it.
+- Quota lists `QuotaPanelDisplay.subscriptions` (every enabled one, Settings order), with typed read states and reasons (never a region or message), model meters apart and pay-as-you-go spend in `extraUsage`.
+- Model names pass through `DiagnosticRedactor` (a server-unresolved id may be a path or address); `***` stands for every fully masked name, so a model filter given `***` (the actions ticket) must select every display name that masks to it. Project and computer names are real.
+- Precondition: the new rules hold only while `usesModernUsageRules` is on. On the classic base without a selected skin (a future preview window), the read error, the activity filters and a single day's granularity follow the classic reads; such a caller (#198) must turn the new rules on first.
 
 ### State Management
 `AppState` is `@Observable` and injected via `@Environment`. All views read from it. No Combine, no ObservableObject (except `UpdaterViewModel` which bridges Sparkle's KVO).

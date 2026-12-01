@@ -137,7 +137,8 @@ final class AppState {
     var isLoadingData: Bool = false
     var hasLoadedUsageData: Bool = false
     private var usageFetchGeneration: UInt = 0
-    private var loadedUsageRange: UsageQueryRange?
+    /// The range `buckets` belong to (nil after an account change).
+    private(set) var loadedUsageRange: UsageQueryRange?
     /// Changes whenever the account or server changes (link, relink, reset):
     /// figures a view kept from before belong to someone else.
     private(set) var usageAccount: UInt = 0
@@ -154,6 +155,12 @@ final class AppState {
     /// instead of flashing 「—」 before the read starts.
     var isUsageReadPending: Bool {
         isConfigured && attemptedUsageRange != currentQueryRange
+    }
+
+    /// The latest finished read of the selected period failed (modern usage
+    /// rules; figures from an earlier success may still be shown).
+    var usageReadFailed: Bool {
+        usageCache.lastReadFailed(for: currentQueryRange)
     }
 
     var isInitialDataLoad: Bool {

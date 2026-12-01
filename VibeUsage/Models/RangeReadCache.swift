@@ -16,6 +16,8 @@ final class RangeReadCache<Key: Hashable, Value> {
     subscript(key: Key) -> Value? { entries[key]?.value }
     func inFlight(for key: Key) -> Task<Void, Never>? { pending[key] }
     func lastReadSucceeded(for key: Key) -> Bool { entries[key]?.lastReadSucceeded == true }
+    /// A read of this key ended and failed (false before any read ended).
+    func lastReadFailed(for key: Key) -> Bool { entries[key].map { !$0.lastReadSucceeded } ?? false }
 
     func read(_ key: Key, reuseFor interval: TimeInterval, debounceFailure: Bool = false,
               now: @escaping () -> Date, fetch: @escaping @MainActor () async throws -> Value,
