@@ -142,12 +142,13 @@ struct CLIProcessRunnerTests {
         let lines = LineRecorder()
         let output = try await CLIProcessRunner.run(
             executable: "/bin/sh",
-            arguments: ["-c", "printf 'open\\n'; sleep \(Self.childSeconds); printf 'never\\n'"],
+            // `exec` so stopping the shell ends the sleep too, leaving no orphan on the pipe.
+            arguments: ["-c", "printf 'open\\n'; exec sleep \(Self.childSeconds)"],
             environment: ["PATH": "/usr/bin:/bin"], timeout: TimeInterval(Self.childSeconds * 2),
             onStdoutLine: { lines.append($0); return false }
         )
         #expect(!output.timedOut)
-        // Stopped, not finished: left alone the shell exits normally after its sleep.
+        // Stopped, not finished: left alone the sleep exits normally after its time.
         #expect(output.terminatedBySignal)
         #expect(lines.all == ["open"])
         #expect(clock.now - start < Self.promptLimit)
