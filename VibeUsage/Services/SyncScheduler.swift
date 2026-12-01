@@ -19,10 +19,12 @@ final class SyncScheduler: Sendable {
         guard !started else { return }
         started = true
 
+        // 10 s of leeway for the 30-minute interval; never more than a tenth of
+        // the interval, or a short one (tests) may fire seconds late.
         timer.schedule(
             deadline: .now() + interval,
             repeating: interval,
-            leeway: .seconds(10)
+            leeway: .milliseconds(Int(min(10, interval / 10) * 1000))
         )
         timer.setEventHandler { [action] in
             Task {
