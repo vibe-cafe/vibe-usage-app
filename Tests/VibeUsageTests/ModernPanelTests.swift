@@ -276,7 +276,9 @@ struct ModernPanelTests {
 
     @Test @MainActor
     func syncUsageDoesNotReadQuotas() async {
-        let fixture = QuotaFixture([.codex, .kimiCode])
+        let fixture = QuotaFixture(
+            [.codex, .kimiCode], config: VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test")
+        )
         defer { fixture.tearDown() }
         var syncs = 0
         fixture.state.runSync = {
@@ -428,13 +430,14 @@ private final class QuotaFixture {
         heldCLI.removeAll()
     }
 
-    init(_ providers: [ProviderRateLimit.Provider]) {
+    init(_ providers: [ProviderRateLimit.Provider], config: VibeUsageConfig? = nil) {
         suite = TestPreferences.makeDomain("ModernPanelTests")
         defaults = UserDefaults(suiteName: suite)!
         defaults.set(true, forKey: QuotaSelectionPreferences.initializedKey)
         defaults.set(providers.map(\.rawValue), forKey: QuotaSelectionPreferences.selectedIDsKey)
         state = AppState(
-            loadConfig: { nil },
+            initialConfig: config,
+            loadConfig: { config },
             quotaDefaults: defaults,
             zCodeAPIKeyStore: NoZCodeKey(),
             quotaProductDiscoverer: {
