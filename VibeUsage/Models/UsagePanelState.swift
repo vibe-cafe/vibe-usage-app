@@ -66,7 +66,6 @@ struct UsagePanelState {
     /// Called on presentation, including when the panel reuses its hosting view.
     mutating func panelDidOpen() {
         selectedSubscription = nil
-        hero = .cost
         detailsExpanded = false
     }
 }

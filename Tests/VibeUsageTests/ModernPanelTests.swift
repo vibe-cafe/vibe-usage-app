@@ -12,7 +12,7 @@ struct ModernPanelTests {
     // MARK: Navigation
 
     @Test @MainActor
-    func realOpenReturnsToOverviewCostAndCollapsed() {
+    func realOpenReturnsToOverviewAndKeepsTheUsageMetric() {
         let state = ModernPanelState()
         state.selectedSubscription = .claudeCode
         state.hero = .token
@@ -21,8 +21,30 @@ struct ModernPanelTests {
         state.panelDidOpen()
 
         #expect(state.selectedSubscription == nil)
-        #expect(state.hero == .cost)
+        #expect(state.hero == .token)
         #expect(state.detailsExpanded == false)
+    }
+
+    @Test @MainActor
+    func recentUsageMetricSurvivesRelaunch() async {
+        let domain = TestPreferences.makeDomain("RecentUsageMetric")
+        defer { TestPreferences.remove(domain) }
+        let style = InterfaceStylePreference(domain: domain, rollout: .externalTest)
+        func makeAppState() -> AppState {
+            AppState(loadConfig: { nil }, quotaDefaults: UserDefaults(suiteName: domain)!, interfaceStyle: style)
+        }
+
+        let state = makeAppState()
+        #expect(state.modernPanel.hero == .cost)
+
+        for metric in [ChartMode.token, .activeTime, .cost] {
+            state.modernPanel.hero = metric
+            await state.panelWillOpen().value
+            #expect(state.modernPanel.hero == metric)
+            let relaunched = makeAppState()
+            await relaunched.panelWillOpen().value
+            #expect(relaunched.modernPanel.hero == metric)
+        }
     }
 
     @Test @MainActor

@@ -272,6 +272,7 @@ struct UsageDisplayRulesTests {
         #expect(state.formatTokens(12_000_000) == "1200万")
         #expect(state.formatCost(10.25) == "￥71.75")
         state.panelDidOpen()
+        state.hero = .cost
         state.toggleHeroUnit()
         #expect(state.formatCost(10.25) == "$10.25")
     }
@@ -357,7 +358,7 @@ struct UsageDisplayRulesTests {
     }
 
     @Test
-    func openingResetsOnlyTheSubscriptionHeroAndExpansion() {
+    func openingResetsOnlyTheSubscriptionAndExpansion() {
         var state = UsagePanelState()
         #expect(state.hero == .cost)
         #expect(state.selectedSubscription == nil)
@@ -368,7 +369,7 @@ struct UsageDisplayRulesTests {
         state.detailsExpanded = true
         state.panelDidOpen()
 
-        #expect(state.hero == .cost)
+        #expect(state.hero == .activeTime)
         #expect(state.selectedSubscription == nil)
         #expect(!state.detailsExpanded)
     }

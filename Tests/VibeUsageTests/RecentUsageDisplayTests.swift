@@ -813,7 +813,7 @@ struct RecentUsageDisplayTests {
         let before = state.presentation
         state.panelDidOpen()
         #expect(state.presentation == before + 1)
-        #expect(state.selectedSubscription == nil && state.hero == .cost && !state.detailsExpanded)
+        #expect(state.selectedSubscription == nil && state.hero == .token && !state.detailsExpanded)
         // Units last for the app session.
         #expect(state.usage.usesChineseTokens)
     }
