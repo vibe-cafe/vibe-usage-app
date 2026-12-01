@@ -235,29 +235,29 @@ struct SkinActionTests {
         let f = SkinPanelFixture()
         defer { f.clean() }
         let surface = try await f.showReady(SkinPanelFixture.narrow)
-        #expect(f.input.watched === surface.view)
+        #expect(f.user.watched === surface.view)
         let dashboard = ["id": "dashboard"], leaderboard = ["id": "leaderboard"]
         #expect(surface.call("openWeb", dashboard) == .rejected(.needsUserActivation))
         #expect(f.world.opened.isEmpty)
 
-        f.input.send(.pressed)
+        f.user.send(.pressed)
         #expect(surface.call("openWeb", ["id": "elsewhere"]) == .rejected(.invalidArgs))
         #expect(surface.call("openWeb", dashboard) == .ok)
         #expect(surface.call("openWeb", leaderboard) == .rejected(.needsUserActivation))
         #expect(surface.call("syncUsage") == .rejected(.unknownAction))
         #expect(f.world.opened == [URL(string: "https://example.test/usage")!])
 
-        f.input.send(.pressed)
+        f.user.send(.pressed)
         #expect(surface.call("openWeb", leaderboard) == .ok)
         #expect(f.world.opened.last == URL(string: "https://example.test/rank")!)
 
-        f.input.send(.pressed)
+        f.user.send(.pressed)
         f.world.now += .milliseconds(1001)
         #expect(surface.call("openWeb", dashboard) == .rejected(.needsUserActivation))
         // A long click: its mouse-up restarts the second.
-        f.input.send(.pressed)
+        f.user.send(.pressed)
         f.world.now += .milliseconds(1500)
-        f.input.send(.held)
+        f.user.send(.held)
         f.world.now += .milliseconds(900)
         #expect(surface.call("openWeb", dashboard) == .ok)
         #expect(f.world.opened.count == 3)
@@ -271,18 +271,18 @@ struct SkinActionTests {
         f.panel.panelWillOpen()
         try await waitForDashboard { f.host.surfaces.first?.shown != nil }
         let surface = try #require(f.host.surfaces.first)
-        #expect(f.input.watched == nil)
+        #expect(f.user.watched == nil)
         surface.onPageEvent?(.ready)
-        #expect(f.input.watched === surface.view)
+        #expect(f.user.watched === surface.view)
         f.panel.panelDidClose()
-        #expect(f.input.watched == nil)
+        #expect(f.user.watched == nil)
         f.panel.panelWillOpen()
-        #expect(f.input.watched === surface.view)
+        #expect(f.user.watched === surface.view)
         surface.onPageEvent?(.loading)
-        #expect(f.input.watched == nil)
+        #expect(f.user.watched == nil)
         surface.onPageEvent?(.ready)
         f.panel.select(nil)
-        #expect(f.input.watched == nil)
+        #expect(f.user.watched == nil)
     }
 
     /// The moments a skin could try to act on its own: loading, an update,
@@ -306,25 +306,25 @@ struct SkinActionTests {
         // Updates: pushing starts nothing (the bridge refuses calls from update callbacks, see SkinWebKitTests).
         f.state.syncStatus = .syncing
         f.panel.dataDidChange()
-        try await waitForDashboard { surface.delivered.count == 2 }
+        _ = try await f.push(2, on: surface)
 
         // After the panel closed, with a press just before.
-        f.input.send(.pressed)
+        f.user.send(.pressed)
         f.panel.panelDidClose()
         #expect(surface.call("openWeb", dashboard) == .rejected(.unavailable))
         f.panel.panelWillOpen()
         #expect(surface.call("openWeb", dashboard) == .rejected(.needsUserActivation))
 
         // A reload, with a press just before: the new document starts with none.
-        f.input.send(.pressed)
+        f.user.send(.pressed)
         surface.onPageEvent?(.loading)
         #expect(surface.call("openWeb", dashboard) == .rejected(.needsUserActivation))
-        f.input.send(.pressed)
+        f.user.send(.pressed)
         surface.onPageEvent?(.ready)
         #expect(surface.call("openWeb", dashboard) == .rejected(.needsUserActivation))
 
         // Falling back, with a press just before.
-        f.input.send(.pressed)
+        f.user.send(.pressed)
         #expect(surface.call("useDefaultPanel") == .ok)
         #expect(surface.call("openWeb", dashboard) == .rejected(.unavailable))
 

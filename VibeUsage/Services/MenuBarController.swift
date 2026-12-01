@@ -306,6 +306,99 @@ enum MenuBarStatusImage {
     }
 }
 
+/// What a click on the status item does (#195). Without a selected skin
+/// nothing changes: the button acts on the release of the left button (a
+/// Control-click included) and opens or closes the panel. With one, the right
+/// button reaches the action too, and a right or Control click opens the
+/// native menu instead, leaving the panel as it is.
+enum StatusItemClick: Equatable {
+    case togglePanel, showMenu
+
+    /// The events the button acts on; `base` is the button's own default.
+    static func mask(base: NSEvent.EventTypeMask, skinSelected: Bool) -> NSEvent.EventTypeMask {
+        skinSelected ? base.union(.rightMouseUp) : base
+    }
+
+    static func action(type: NSEvent.EventType?, modifiers: NSEvent.ModifierFlags, skinSelected: Bool) -> Self {
+        guard skinSelected else { return .togglePanel }
+        return type == .rightMouseUp || modifiers.contains(.control) ? .showMenu : .togglePanel
+    }
+}
+
+/// Keys the open panel takes before anything in it sees them. Escape closes
+/// the new panel's filter menu first, then the panel. While a skin owns the
+/// panel, Escape closes it at once and ⌘, opens Settings: a page that hangs
+/// or swallows keys keeps neither from the user (WebKit hands a key
+/// equivalent to the page before the menu).
+///
+/// An input method composing in the page does not get the first Escape:
+/// the app's event monitor runs before the window passes the key to the
+/// text input system, so that Escape closes the panel and the composition
+/// is not cancelled first — the same as the native panels' own fields.
+enum PanelKey: Equatable {
+    case pass, closeFilterMenu, closePanel, openSettings
+
+    static let escape: UInt16 = 53
+
+    static func action(keyCode: UInt16, characters: String?, modifiers: NSEvent.ModifierFlags,
+                       filterMenuOpen: Bool, skinShown: Bool) -> Self {
+        if keyCode == escape {
+            return filterMenuOpen && !skinShown ? .closeFilterMenu : .closePanel
+        }
+        // Only the four modifier keys count: Caps Lock, the function key or
+        // a keypad flag must not hand ⌘, back to the page.
+        if skinShown, characters == ",", modifiers.intersection([.command, .shift, .option, .control]) == .command {
+            return .openSettings
+        }
+        return .pass
+    }
+}
+
+/// The status item's menu while a skin is selected (#195): native, so it
+/// works whatever the page does, a hung one included. 「恢复默认面板」 clears
+/// the choice (saved: the default panel after a relaunch too), unlike the
+/// skin's own `useDefaultPanel`, which only leaves this open.
+@MainActor
+final class SkinStatusMenu: NSObject, NSMenuDelegate {
+    static let titles = ["恢复默认面板", "设置…", "退出"]
+
+    private let restoreDefault: () -> Void
+    private let openSettings: () -> Void
+    private let quit: () -> Void
+    private let didClose: () -> Void
+
+    init(restoreDefault: @escaping () -> Void, openSettings: @escaping () -> Void,
+         quit: @escaping () -> Void, didClose: @escaping () -> Void = {}) {
+        self.restoreDefault = restoreDefault
+        self.openSettings = openSettings
+        self.quit = quit
+        self.didClose = didClose
+    }
+
+    func make() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        menu.delegate = self
+        menu.addItem(item(Self.titles[0], #selector(restore(_:))))
+        menu.addItem(item(Self.titles[1], #selector(settings(_:)), key: ","))
+        menu.addItem(.separator())
+        menu.addItem(item(Self.titles[2], #selector(quitApp(_:)), key: "q"))
+        return menu
+    }
+
+    private func item(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.target = self
+        return item
+    }
+
+    @objc private func restore(_ sender: Any?) { restoreDefault() }
+    @objc private func settings(_ sender: Any?) { openSettings() }
+    @objc private func quitApp(_ sender: Any?) { quit() }
+
+    func menuDidClose(_ menu: NSMenu) { didClose() }
+}
+
 /// Owns the menu-bar status item and the borderless popover panel.
 /// Replaces SwiftUI MenuBarExtra so we can:
 ///   - show stacked text (cost over tokens) in the status item
@@ -362,6 +455,14 @@ final class MenuBarController: NSObject {
     /// The skin branch; nil while web skins are switched off (`SkinFeature`).
     private let skinPanel: SkinPanel?
     private var skinResizeScheduled = false
+    /// The events the status button acts on by default (the left button's release).
+    private var baseClickMask: NSEvent.EventTypeMask = .leftMouseUp
+    private lazy var skinMenu = SkinStatusMenu(
+        restoreDefault: { [weak self] in self?.skinPanel?.select(nil) },
+        openSettings: { [weak self] in self?.openSettings() },
+        quit: { NSApp.terminate(nil) },
+        didClose: { [weak self] in self?.statusItem.menu = nil }
+    )
 
     init(appState: AppState, updaterViewModel: UpdaterViewModel, skinPanel: SkinPanel? = nil) {
         self.appState = appState
@@ -374,6 +475,7 @@ final class MenuBarController: NSObject {
         observeStateChanges()
         observeInterfaceStyle()
         observeSkinSize()
+        observeSkinChoice()
 
         // Popup sits at .popUpMenu level (above everything) normally. Lower to
         // .normal while Settings is visible so clicking/dragging Settings can
@@ -448,6 +550,12 @@ final class MenuBarController: NSObject {
         guard let button = statusItem.button else { return }
         button.target = self
         button.action = #selector(handleClick(_:))
+        if skinPanel != nil {
+            // Read the button's own default (the call returns the previous
+            // mask) and put it back; `observeSkinChoice` adds the right button.
+            baseClickMask = NSEvent.EventTypeMask(rawValue: UInt64(button.sendAction(on: .leftMouseUp)))
+            button.sendAction(on: baseClickMask)
+        }
         button.setAccessibilityLabel("Vibe Usage")
         // The picture is drawn as tall as the button; a display with a
         // taller or shorter menu bar redraws it, so it stays on whole pixels.
@@ -523,6 +631,18 @@ final class MenuBarController: NSObject {
         }
     }
 
+    /// With a skin selected the right button reaches the action too (the
+    /// native menu); without one the button keeps exactly its own events.
+    private func observeSkinChoice() {
+        guard skinPanel != nil, let button = statusItem.button else { return }
+        withObservationTracking {
+            let selected = appState.selectedSkinID != nil
+            button.sendAction(on: StatusItemClick.mask(base: baseClickMask, skinSelected: selected))
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeSkinChoice() }
+        }
+    }
+
     private func scheduleSkinResize() {
         guard !skinResizeScheduled else { return }
         skinResizeScheduled = true
@@ -552,11 +672,33 @@ final class MenuBarController: NSObject {
     // MARK: - Click handling
 
     @objc private func handleClick(_ sender: NSStatusBarButton) {
+        let event = NSApp.currentEvent
+        let skinSelected = skinPanel != nil && appState.selectedSkinID != nil
+        if StatusItemClick.action(type: event?.type, modifiers: event?.modifierFlags ?? [],
+                                  skinSelected: skinSelected) == .showMenu {
+            return showSkinMenu()
+        }
         if panel?.isVisible == true {
             closePanel()
         } else {
             presentPanel()
         }
+    }
+
+    /// The native menu under the icon, drawn by the status item itself; it
+    /// is attached only while it shows, so the next left click still reaches
+    /// `handleClick`.
+    private func showSkinMenu() {
+        statusItem.menu = skinMenu.make()
+        // Tracks the menu until it closes; detached right after (and in
+        // `menuDidClose`), so a menu that did not open never stays attached
+        // and turns the next left click into a menu.
+        statusItem.button?.performClick(nil)
+        statusItem.menu = nil
+    }
+
+    private func openSettings() {
+        SettingsWindowController.shared.show(appState: appState, updaterViewModel: updaterViewModel)
     }
 
     // MARK: - Panel lifecycle
@@ -897,17 +1039,26 @@ final class MenuBarController: NSObject {
         }
 
         localEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
-            // ESC = 53. An open filter menu in the new panel takes the first
-            // one; the next closes the panel.
-            if event.keyCode == 53 {
-                Task { @MainActor in
-                    guard let self else { return }
-                    let menu = self.appState.modernPanel.filterMenu
-                    if menu.isOpen { menu.close() } else { self.closePanel() }
-                }
-                return nil
+            // Escape stays native (the page never sees it); see `PanelKey`.
+            let action = MainActor.assumeIsolated { () -> PanelKey in
+                guard let self else { return .pass }
+                return PanelKey.action(
+                    keyCode: event.keyCode, characters: event.charactersIgnoringModifiers,
+                    modifiers: event.modifierFlags, filterMenuOpen: self.appState.modernPanel.filterMenu.isOpen,
+                    skinShown: (self.skinPanel?.phase ?? .base) != .base
+                )
             }
-            return event
+            guard action != .pass else { return event }
+            Task { @MainActor in
+                guard let self else { return }
+                switch action {
+                case .closeFilterMenu: self.appState.modernPanel.filterMenu.close()
+                case .closePanel: self.closePanel()
+                case .openSettings: self.openSettings()
+                case .pass: break
+                }
+            }
+            return nil
         }
     }
 

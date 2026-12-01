@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>全部数据</title>
+<style>
+  :root { color-scheme: light dark; }
+  html, body { margin: 0; background: Canvas; color: CanvasText; }
+  body { padding: 12px 16px; font: 11px ui-monospace, "SF Mono", Menlo, monospace; }
+  table { width: 100%; border-collapse: collapse; }
+  th { padding: 10px 0 4px; text-align: left; font-weight: 600; }
+  td { padding: 1px 0; vertical-align: top; overflow-wrap: anywhere; }
+  td:first-child { padding-right: 12px; opacity: .62; white-space: nowrap; }
+  td:last-child { text-align: right; }
+  .null td:last-child { opacity: .5; }
+</style>
+</head>
+<body>
+<table><tbody id="rows"></tbody></table>
+<script src="fields.js"></script>
+<script>
+// `data.meta.generatedAt` → `data.meta`; `capabilities[2]` → `capabilities`.
+const group = path => {
+  const parts = path.split(/[.[]/);
+  return parts[0] === 'data' ? 'data.' + parts[1] : parts[0];
+};
+
+function render() {
+  const body = document.getElementById('rows');
+  const rows = document.createDocumentFragment();
+  let current = null;
+  for (const [path, value] of allDataRows(vibeUsage)) {
+    if (group(path) !== current) {
+      current = group(path);
+      const heading = document.createElement('tr');
+      const cell = document.createElement('th');
+      cell.colSpan = 2;
+      cell.textContent = current;
+      heading.append(cell);
+      rows.append(heading);
+    }
+    const row = document.createElement('tr');
+    row.dataset.path = path;
+    if (value === null) row.className = 'null';
+    const name = document.createElement('td');
+    name.textContent = path;
+    const text = document.createElement('td');
+    text.textContent = JSON.stringify(value);
+    row.append(name, text);
+    rows.append(row);
+  }
+  body.replaceChildren(rows);
+}
+
+vibeUsage.onUpdate(render);
+if (vibeUsage.data) render();
+</script>
+</body>
+</html>

@@ -4,6 +4,7 @@ import SwiftUI
 struct PopoverView: View {
     @Environment(AppState.self) private var appState
     @EnvironmentObject var updaterViewModel: UpdaterViewModel
+    @Environment(\.skinPanel) private var skinPanel
 
     var body: some View {
         VStack(spacing: 0) {
@@ -57,6 +58,7 @@ struct PopoverView: View {
                 .background(Color(white: 0.16))
 
             VStack(alignment: .leading, spacing: 14) {
+                skinFailureNotice
                 classicStyleReminder
                 rateLimitSection
 
@@ -159,8 +161,10 @@ struct PopoverView: View {
             // Scrollable content
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 14) {
-                    // An upgraded user's one-time banner: content, so the
-                    // panel keeps its 620 pt and the rest moves down.
+                    // An upgraded user's one-time banner and the notice
+                    // after a skin fell back: content, so the panel keeps
+                    // its 620 pt and the rest moves down.
+                    skinFailureNotice
                     classicStyleReminder
                     if appState.isInitialDataLoad || (!appState.hasLoadedUsageData && appState.buckets.isEmpty) {
                         rateLimitSection
@@ -210,6 +214,14 @@ struct PopoverView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: appState.isRefreshingData)
+    }
+
+    /// The selected skin failed (#195): 「皮肤出错，已切回默认面板」 and 「重试」.
+    @ViewBuilder
+    private var skinFailureNotice: some View {
+        if let skinPanel, skinPanel.showsFailureNotice {
+            SkinFailureNotice(style: .classic) { skinPanel.retry() }
+        }
     }
 
     /// The upgraded user's banner (#113, `InterfaceStylePreference.showsClassicReminder`).

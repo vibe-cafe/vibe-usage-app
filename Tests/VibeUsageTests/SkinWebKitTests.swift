@@ -1,4 +1,5 @@
 import Network
+import SwiftUI
 import WebKit
 import XCTest
 @testable import VibeUsage
@@ -265,6 +266,163 @@ final class SkinWebKitTests: XCTestCase {
         }
         XCTFail("Timed out")
         throw SkinWebKitFixture.FixtureError.title(nil)
+    }
+
+    /// #193: the shipped 「全部数据（开发参考）」 skin, loaded by the panel
+    /// through the real host, draws one row per field of the snapshot it was
+    /// pushed, with its value, in each of the six states.
+    func testAllDataSkinShowsEveryFieldOfEachState() async throws {
+        let states = try await AllDataStates.make()
+        let host = try SkinWebKitFixture.makeHost(in: directory)
+        let library = SkinLibrary(root: directory.appending(path: "Library"),
+                                  builtIns: BuiltInSkins.folders(includingFixtures: false), interface: .current)
+        let read = """
+            const rows = [...document.querySelectorAll('tr[data-path]')];
+            if (!rows.length) return null;
+            return JSON.stringify({
+              rows: rows.map(row => [row.dataset.path, JSON.parse(row.cells[1].textContent)]),
+              payload: { interfaceVersion: vibeUsage.interfaceVersion, capabilities: vibeUsage.capabilities,
+                         data: vibeUsage.data },
+            });
+            """
+        for entry in states.entries {
+            let panel = SkinPanel(appState: entry.state, library: library, host: host,
+                                  updateVersion: { entry.update }, appearance: { .dark })
+            await panel.refreshList()
+            panel.select(AllDataSkin.id)
+            panel.panelWillOpen()
+            let end = ContinuousClock.now + .seconds(12)
+            while panel.phase != .ready && ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(25)) }
+            XCTAssertEqual(panel.phase, .ready, entry.name)
+            let view = try XCTUnwrap(panel.surface?.view as? WKWebView)
+            var shown: String?
+            let drawn = ContinuousClock.now + .seconds(5)
+            while shown == nil && ContinuousClock.now < drawn {
+                shown = try await view.callAsyncJavaScript(read, contentWorld: .page) as? String
+                if shown == nil { try await Task.sleep(for: .milliseconds(25)) }
+            }
+            let json = try XCTUnwrap(shown, entry.name)
+            let page = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+            let rows = try AllDataSkin.rows(String(decoding: try JSONSerialization.data(withJSONObject: page["rows"] ?? []),
+                                                   as: UTF8.self))
+            let payload = try JSONSerialization.data(withJSONObject: page["payload"] ?? [:])
+            XCTAssertNil(AllDataSkin.mismatch(rows, payload), entry.name)
+            XCTAssertEqual(AllDataSkin.unmet(entry, in: rows), [], entry.name)
+            panel.panelDidClose()
+            panel.select(nil)
+        }
+        await states.finish()
+    }
+
+    /// #195, the real heartbeat: it runs in a world of its own but on the
+    /// page's one script thread. A page that answers keeps the panel past two
+    /// beats; once its script loops forever, two beats go unanswered and the
+    /// panel returns to the base panel with 「页面无响应」, 2–3 s after the
+    /// loop began, and the stuck page's view is released.
+    func testAPageStuckInALoopStopsAnsweringAndFallsBack() async throws {
+        let shown = try await showSkin(page: "<!doctype html><title>answering</title><script>"
+            + "addEventListener('load', () => setTimeout(() => { document.title = 'looping'; for (;;) {} }, 2500));"
+            + "</script>")
+        let panel = shown.panel
+        defer { shown.close() }
+        var end = ContinuousClock.now + .seconds(12)
+        while panel.phase != .ready && ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(panel.phase, .ready)
+        let ready = ContinuousClock.now
+        weak var view = panel.surface?.view
+        XCTAssertNotNil(view?.window, "the panel's own view tree shows the page")
+
+        try await Task.sleep(for: .milliseconds(2200))
+        XCTAssertEqual(panel.phase, .ready, "a page that answers keeps the panel")
+        end = ContinuousClock.now + .seconds(8)
+        while panel.phase != .base && ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(panel.phase, .base)
+        XCTAssertEqual(panel.problems["test.page"], "页面无响应")
+        XCTAssertTrue(panel.showsFailureNotice)
+        let detected = ContinuousClock.now - (ready + .milliseconds(2500))
+        print("[skin-heartbeat] 循环开始后 \(detected) 判定卡死")
+        XCTAssertLessThan(detected, .seconds(4))
+        try await Self.settle(shown.hosting)
+        XCTAssertNil(view, "the stuck page's view is released")
+    }
+
+    /// #195: a page that never finishes loading (its inline script loops)
+    /// times out while the panel is closed, and its view is released then,
+    /// not at the next open.
+    func testAPageThatTimesOutWhileThePanelIsHiddenIsReleased() async throws {
+        let shown = try await showSkin(page: "<!doctype html><script>for (;;) {}</script>", loadTimeout: .milliseconds(1500))
+        let panel = shown.panel
+        defer { shown.close() }
+        let end = ContinuousClock.now + .seconds(12)
+        while panel.surface?.view.window == nil && ContinuousClock.now < end {
+            shown.hosting.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        weak var view = panel.surface?.view
+        XCTAssertNotNil(view?.window, "the panel's own view tree holds the loading page")
+        panel.panelDidClose()
+        shown.window.orderOut(nil)
+        while panel.phase != .base && ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(panel.phase, .base)
+        XCTAssertEqual(panel.problems["test.page"], "加载超时")
+        try await Self.settle(nil)
+        XCTAssertNil(view, "released while the panel stays closed")
+    }
+
+    /// A skin with one entry page, chosen and opened in the real panel root
+    /// (`PanelRootView`) inside an on-screen window, through the real host.
+    private func showSkin(page: String, loadTimeout: Duration = .seconds(3)) async throws -> ShownSkin {
+        let domain = TestPreferences.makeDomain("SkinWebKitHealth")
+        let state = AppState(loadConfig: { nil }, quotaDefaults: UserDefaults(suiteName: domain)!,
+                             interfaceStyle: InterfaceStylePreference(domain: domain, rollout: .externalTest))
+        let source = directory.appending(path: "Source", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        let manifest = #"{"id":"test.page","name":"测试","author":"Test","version":"1","interfaceVersion":1,"#
+            + #""entry":"index.html","width":360,"height":240}"#
+        try Data(manifest.utf8).write(to: source.appending(path: "manifest.json"))
+        try Data(page.utf8).write(to: source.appending(path: "index.html"))
+        let host = try SkinWebKitFixture.makeHost(in: directory)
+        let library = SkinLibrary(root: directory.appending(path: "Library"), interface: .current)
+        _ = try await library.importSkin(at: source)
+        let panel = SkinPanel(appState: state, library: library, host: host, appearance: { .dark },
+                              loadTimeout: loadTimeout)
+        await panel.refreshList()
+        let hosting = NSHostingView(rootView: AnyView(
+            PanelRootView(layout: ModernPanelLayout(), skin: panel)
+                .environment(state)
+                .environmentObject(UpdaterViewModel())
+        ))
+        // On screen like the real panel, so the page is not throttled as hidden.
+        let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 520, height: 620),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        window.orderFrontRegardless()
+        panel.select("test.page")
+        panel.panelWillOpen()
+        return ShownSkin(panel: panel, window: window, hosting: hosting, domain: domain)
+    }
+
+    private struct ShownSkin {
+        let panel: SkinPanel
+        let window: NSWindow
+        let hosting: NSView
+        let domain: String
+
+        @MainActor func close() {
+            panel.panelDidClose()
+            window.orderOut(nil)
+            TestPreferences.remove(domain)
+        }
+    }
+
+    /// A few turns of the run loop (autorelease pools drain), with a layout
+    /// pass of the panel's view tree when it is on screen.
+    private static func settle(_ hosting: NSView?) async throws {
+        for _ in 0..<5 {
+            hosting?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(40))
+        }
     }
 
     /// The fixture skin's title: a JSON receipt of the latest update.
