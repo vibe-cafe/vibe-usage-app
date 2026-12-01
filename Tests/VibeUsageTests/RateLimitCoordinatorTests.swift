@@ -6,8 +6,8 @@ struct RateLimitCoordinatorTests {
     @Test @MainActor
     func cursorAndAntigravityDoNotReviveUnscopedOldAccountDataAfterFailure() async {
         for provider in [ProviderRateLimit.Provider.cursor, .antigravity] {
-            let (appState, defaults, suite) = selectedAppState([provider])
-            defer { defaults.removePersistentDomain(forName: suite) }
+            let (appState, suite) = selectedAppState([provider])
+            defer { TestPreferences.remove(suite) }
             appState.rateLimits = [ProviderRateLimit(provider: provider,
                 meters: [RateLimitMeter(id: "old-account", label: "7d", window: RateLimitWindow(utilization: 80))],
                 status: .ok, fetchedAt: Date())]
@@ -38,8 +38,8 @@ struct RateLimitCoordinatorTests {
         _ providers: [ProviderRateLimit.Provider],
         zCodeAPIKey: String? = nil,
         zCodeAPIKeyStore: MemoryZCodeKeyStore? = nil
-    ) -> (AppState, UserDefaults, String) {
-        let suite = "RateLimitCoordinatorTests.\(UUID().uuidString)"
+    ) -> (AppState, String) {
+        let suite = TestPreferences.makeDomain("RateLimitCoordinatorTests")
         let defaults = UserDefaults(suiteName: suite)!
         defaults.set(true, forKey: QuotaSelectionPreferences.initializedKey)
         defaults.set(providers.map(\.rawValue), forKey: QuotaSelectionPreferences.selectedIDsKey)
@@ -57,17 +57,17 @@ struct RateLimitCoordinatorTests {
             }
         )
         appState.initializeQuotaProducts()
-        return (appState, defaults, suite)
+        return (appState, suite)
     }
 
     @Test @MainActor
     func nonZCodeCLIRefreshDoesNotReadZCodeKey() async {
         let keyStore = MemoryZCodeKeyStore(value: "unused-key")
-        let (appState, defaults, suite) = selectedAppState(
+        let (appState, suite) = selectedAppState(
             [.kimiCode],
             zCodeAPIKeyStore: keyStore
         )
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         keyStore.loadCount = 0
         let coordinator = RateLimitCoordinator(
             appState: appState,
@@ -184,8 +184,8 @@ struct RateLimitCoordinatorTests {
 
     @Test @MainActor
     func rejectedScopedCacheDoesNotPaintUnscopedSessionWhileLiveRequestIsPending() async {
-        let (appState, defaults, suite) = selectedAppState([.codex])
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (appState, suite) = selectedAppState([.codex])
+        defer { TestPreferences.remove(suite) }
         var requestStarted = false
         var sessionReads = 0
         let coordinator = RateLimitCoordinator(
@@ -213,8 +213,8 @@ struct RateLimitCoordinatorTests {
 
     @Test @MainActor
     func successfulCodexRefreshDoesNotScanSessions() async {
-        let (appState, defaults, suite) = selectedAppState([.codex])
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (appState, suite) = selectedAppState([.codex])
+        defer { TestPreferences.remove(suite) }
         var sessionReads = 0
         let live = snapshot(utilization: 2, dataAsOf: Date(timeIntervalSince1970: 300))
         let coordinator = RateLimitCoordinator(
@@ -233,8 +233,8 @@ struct RateLimitCoordinatorTests {
 
     @Test @MainActor
     func failedCodexRequestScansSessionsOnceAndUsesNewerQuota() async {
-        let (appState, defaults, suite) = selectedAppState([.codex])
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (appState, suite) = selectedAppState([.codex])
+        defer { TestPreferences.remove(suite) }
         let cached = snapshot(utilization: 0, dataAsOf: Date(timeIntervalSince1970: 100))
         let local = snapshot(utilization: 2, dataAsOf: Date(timeIntervalSince1970: 200))
         var sessionReads = 0
@@ -338,9 +338,9 @@ struct RateLimitCoordinatorTests {
 
     @Test @MainActor
     func unselectedProviderDoesNotStartItsFetcher() async {
-        let suite = "RateLimitCoordinatorTests.\(UUID().uuidString)"
+        let suite = TestPreferences.makeDomain("RateLimitCoordinatorTests")
         let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         let appState = AppState(quotaDefaults: defaults)
         appState.codexRateLimitEnabled = false
         var fetchCount = 0
@@ -364,8 +364,8 @@ struct RateLimitCoordinatorTests {
 
     @Test @MainActor
     func unselectedCLIProviderDoesNotStartItsFetcher() async {
-        let (appState, defaults, suite) = selectedAppState([.codex])
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (appState, suite) = selectedAppState([.codex])
+        defer { TestPreferences.remove(suite) }
         var fetchCount = 0
         let coordinator = RateLimitCoordinator(
             appState: appState,
@@ -383,8 +383,8 @@ struct RateLimitCoordinatorTests {
 
     @Test @MainActor
     func selectedGrokCursorAndAntigravityUseTheSharedCLI() async {
-        let (appState, defaults, suite) = selectedAppState([.grok, .cursor, .antigravity])
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (appState, suite) = selectedAppState([.grok, .cursor, .antigravity])
+        defer { TestPreferences.remove(suite) }
         var calls: [[ProviderRateLimit.Provider]] = []
         let grok = ProviderRateLimit(
             provider: .grok,
@@ -417,11 +417,11 @@ struct RateLimitCoordinatorTests {
 
     @Test @MainActor
     func cliProviderFailureDoesNotReplaceAnotherProvidersSuccess() async {
-        let (appState, defaults, suite) = selectedAppState(
+        let (appState, suite) = selectedAppState(
             [.kimiCode, .zCode],
             zCodeAPIKey: "fixture-key"
         )
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         let kimi = ProviderRateLimit(
             provider: .kimiCode,
             meters: [RateLimitMeter(
@@ -460,11 +460,11 @@ struct RateLimitCoordinatorTests {
 
     @Test @MainActor
     func replacingZCodeKeyClearsOldSuccessBeforeNewKeyFailure() async throws {
-        let (appState, defaults, suite) = selectedAppState(
+        let (appState, suite) = selectedAppState(
             [.zCode],
             zCodeAPIKey: "old-key"
         )
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         let old = ProviderRateLimit(
             provider: .zCode,
             meters: [RateLimitMeter(
@@ -504,11 +504,11 @@ struct RateLimitCoordinatorTests {
 
     @Test @MainActor
     func lateZCodeResponseFromReplacedKeyCannotPublish() async throws {
-        let (appState, defaults, suite) = selectedAppState(
+        let (appState, suite) = selectedAppState(
             [.zCode],
             zCodeAPIKey: "old-key"
         )
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         var requestStarted = false
         let coordinator = RateLimitCoordinator(
             appState: appState,
@@ -542,8 +542,8 @@ struct RateLimitCoordinatorTests {
 
     @Test @MainActor
     func closingPanelDoesNotRestartAQueuedCLIRequest() async {
-        let (appState, defaults, suite) = selectedAppState([.kimiCode, .zCode])
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (appState, suite) = selectedAppState([.kimiCode, .zCode])
+        defer { TestPreferences.remove(suite) }
         var calls: [[ProviderRateLimit.Provider]] = []
         var firstRequestStarted = false
         let coordinator = RateLimitCoordinator(
@@ -624,8 +624,8 @@ struct RateLimitCoordinatorTests {
             now: now.addingTimeInterval(-60), timeout: 5)
         #expect(live.modelScopedMeters.map(\.label) == ["Fable", "Expired", "Undated"])
 
-        let (state, defaults, suite) = selectedAppState([.claudeCode])
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (state, suite) = selectedAppState([.claudeCode])
+        defer { TestPreferences.remove(suite) }
         var nextLive: ProviderRateLimit? = live
         var cache: ProviderRateLimit?
         var duringProbe: ProviderRateLimit?
@@ -692,8 +692,8 @@ struct RateLimitCoordinatorTests {
 
     @Test @MainActor
     func liveLimitsReplacePreviousModelsEvenWhenTheyContainNoModelRows() async throws {
-        let (state, defaults, suite) = selectedAppState([.claudeCode])
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (state, suite) = selectedAppState([.claudeCode])
+        defer { TestPreferences.remove(suite) }
         let now = Date()
         func model(_ name: String) -> [String: Any] {
             ["kind": "weekly_scoped", "group": "weekly", "percent": 50,
@@ -730,8 +730,8 @@ struct RateLimitCoordinatorTests {
 
     @Test @MainActor
     func repeatedCacheReadShowsReportedModelWhileLiveReadingIsPaused() async {
-        let (state, defaults, suite) = selectedAppState([.claudeCode])
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (state, suite) = selectedAppState([.claudeCode])
+        defer { TestPreferences.remove(suite) }
         let meter = RateLimitMeter(id: "Fable", label: "Fable", window: RateLimitWindow(
             utilization: 70, resetsAt: Date().addingTimeInterval(3600), windowDuration: 7 * 86_400))
         var cached = ProviderRateLimit(provider: .claudeCode, modelScopedMeters: [meter], hasClaudeLimits: true,
@@ -815,8 +815,8 @@ struct RateLimitCoordinatorTests {
 
     @Test @MainActor
     func claudeRefreshReadsNewerDiskDataAfterInitialCachePaint() async {
-        let (appState, defaults, suite) = selectedAppState([.claudeCode])
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (appState, suite) = selectedAppState([.claudeCode])
+        defer { TestPreferences.remove(suite) }
         var cached = claudeSnapshot(utilization: 10, dataAsOf: Date(timeIntervalSince1970: 100))
         let coordinator = RateLimitCoordinator(
             appState: appState,
@@ -1159,8 +1159,8 @@ struct RateLimitCoordinatorTests {
 
     @Test @MainActor
     func openCodeGoFailureCarriesItsReasonAndKeepsAnEarlierReading() async {
-        let (appState, defaults, suite) = selectedAppState([.opencodeGo])
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (appState, suite) = selectedAppState([.opencodeGo])
+        defer { TestPreferences.remove(suite) }
         let coordinator = RateLimitCoordinator(
             appState: appState,
             fetchOpenCodeGoLive: {
@@ -1194,8 +1194,8 @@ struct RateLimitCoordinatorTests {
     /// process output inside `processFailure` never reaches the snapshot.
     @Test @MainActor
     func cliEnvelopeFailureCarriesAFixedReason() async {
-        let (appState, defaults, suite) = selectedAppState([.kimiCode])
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (appState, suite) = selectedAppState([.kimiCode])
+        defer { TestPreferences.remove(suite) }
         let coordinator = RateLimitCoordinator(appState: appState, fetchCLIQuotas: { _, _, _ in
             throw CLIBridge.CLIError.timeout
         })
@@ -1211,8 +1211,8 @@ struct RateLimitCoordinatorTests {
     /// marks it; a missing product result does the same with its own reason.
     @Test @MainActor
     func cliFailureMarksAnEarlierReadingInsteadOfReplacingIt() async {
-        let (appState, defaults, suite) = selectedAppState([.kimiCode, .grok])
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (appState, suite) = selectedAppState([.kimiCode, .grok])
+        defer { TestPreferences.remove(suite) }
         func reading(_ provider: ProviderRateLimit.Provider) -> ProviderRateLimit {
             ProviderRateLimit(
                 provider: provider,
@@ -1243,8 +1243,8 @@ struct RateLimitCoordinatorTests {
 
     @Test @MainActor
     func localReadWhilePausedStillWarns() async {
-        let (appState, defaults, suite) = selectedAppState([.grok])
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (appState, suite) = selectedAppState([.grok])
+        defer { TestPreferences.remove(suite) }
         let calls = Calls()
         let coordinator = RateLimitCoordinator(appState: appState, fetchCLIQuotas: { _, _, _ in
             let reason: ProviderRateLimit.LiveFailure = switch calls.next() {
@@ -1280,8 +1280,8 @@ struct RateLimitCoordinatorTests {
     /// only a CLI cache answer keeps the card marked.
     @Test @MainActor
     func sameTimestampCLISuccessClearsAnEarlierFailureReason() async {
-        let (appState, defaults, suite) = selectedAppState([.grok])
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (appState, suite) = selectedAppState([.grok])
+        defer { TestPreferences.remove(suite) }
         let event = Date(timeIntervalSince1970: 100)
         let reading = ProviderRateLimit(
             provider: .grok,
@@ -1322,8 +1322,8 @@ struct RateLimitCoordinatorTests {
 
     @Test @MainActor
     func codexSuccessAfterFailureClearsTheReason() async {
-        let (appState, defaults, suite) = selectedAppState([.codex])
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (appState, suite) = selectedAppState([.codex])
+        defer { TestPreferences.remove(suite) }
         let live = ProviderRateLimit(
             provider: .codex,
             sevenDay: RateLimitWindow(utilization: 30),
@@ -1355,8 +1355,8 @@ struct RateLimitCoordinatorTests {
 
     @Test @MainActor
     func openCodeGoSuccessAfterFailureClearsTheReason() async {
-        let (appState, defaults, suite) = selectedAppState([.opencodeGo])
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (appState, suite) = selectedAppState([.opencodeGo])
+        defer { TestPreferences.remove(suite) }
         let live = ProviderRateLimit(
             provider: .opencodeGo,
             meters: [RateLimitMeter(id: "rolling", label: "5h", window: RateLimitWindow(utilization: 12))],
@@ -1391,8 +1391,8 @@ struct RateLimitCoordinatorTests {
     /// must not keep showing the first workspace's numbers.
     @Test @MainActor
     func openCodeGoNotEntitledReplacesAnEarlierReading() async {
-        let (appState, defaults, suite) = selectedAppState([.opencodeGo])
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (appState, suite) = selectedAppState([.opencodeGo])
+        defer { TestPreferences.remove(suite) }
         let live = ProviderRateLimit(
             provider: .opencodeGo,
             meters: [RateLimitMeter(id: "rolling", label: "5h", window: RateLimitWindow(utilization: 12))],
@@ -1432,8 +1432,8 @@ struct RateLimitCoordinatorTests {
     /// that must not write a card (or a reason) back.
     @Test @MainActor
     func lateFailureAfterMonitoringOffDoesNotWriteBack() async {
-        let (appState, defaults, suite) = selectedAppState([.codex, .opencodeGo])
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (appState, suite) = selectedAppState([.codex, .opencodeGo])
+        defer { TestPreferences.remove(suite) }
         appState.rateLimits = [
             ProviderRateLimit(provider: .codex, sevenDay: RateLimitWindow(utilization: 30),
                               status: .ok, source: .live),
@@ -1502,8 +1502,8 @@ struct RateLimitCoordinatorTests {
     /// The Codex paint over an error card keeps that card's reason too.
     @Test @MainActor
     func codexCachePaintKeepsTheReasonOfTheErrorCard() async {
-        let (appState, defaults, suite) = selectedAppState([.codex])
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (appState, suite) = selectedAppState([.codex])
+        defer { TestPreferences.remove(suite) }
         appState.rateLimits = [ProviderRateLimit(provider: .codex, status: .retryableError,
                                                  liveFailure: .endpointUnreachable)]
         let cached = ProviderRateLimit(provider: .codex, sevenDay: RateLimitWindow(utilization: 30),
@@ -1536,8 +1536,8 @@ struct RateLimitCoordinatorTests {
     /// `dataAsOf`. The card always takes that answer as is.
     @Test @MainActor
     func antigravityRecoveredWindowReplacesTheStalePercentage() async {
-        let (appState, defaults, suite) = selectedAppState([.antigravity])
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (appState, suite) = selectedAppState([.antigravity])
+        defer { TestPreferences.remove(suite) }
         let readAt = Date(timeIntervalSinceNow: -7_200)
         let reset = Date(timeIntervalSinceNow: -3_600)
         func snapshot(_ utilization: Double, resetsAt: Date?, dataAsOf: Date) -> ProviderRateLimit {

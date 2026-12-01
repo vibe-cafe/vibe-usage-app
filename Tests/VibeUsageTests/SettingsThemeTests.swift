@@ -102,9 +102,9 @@ struct SettingsThemeTests {
     /// with the same contents afterwards.
     @Test @MainActor
     func switchingStyleKeepsDraftsAndNavigation() async throws {
-        let suite = "SettingsThemeTests.\(UUID().uuidString)"
+        let suite = TestPreferences.makeDomain("SettingsThemeTests")
         let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         // An external-test build in its own preferences domain: the choice is
         // offered and starts on modern.
         let appState = AppState(

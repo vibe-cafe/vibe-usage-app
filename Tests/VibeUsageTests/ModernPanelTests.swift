@@ -119,7 +119,7 @@ struct ModernPanelTests {
     @Test @MainActor
     func lastSuccessfulSyncSurvivesARestartAndGoesWithAReset() async throws {
         let (defaults, suite) = isolatedDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         let config = VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test")
         let state = AppState(
             initialConfig: config,
@@ -149,7 +149,7 @@ struct ModernPanelTests {
     @Test @MainActor
     func upgradeTakesTheLastSuccessFromTheSyncHistory() {
         let (defaults, suite) = isolatedDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         let started = Date(timeIntervalSince1970: 1_800_000_000)
         let history = SyncHistoryStore(defaults: defaults)
         history.append(SyncRecord(startedAt: started, duration: 4, trigger: .scheduled, result: .success))
@@ -172,7 +172,7 @@ struct ModernPanelTests {
     @Test @MainActor
     func aSyncThatOutlivesItsAccountIsDropped() async {
         let (defaults, suite) = isolatedDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         var config: VibeUsageConfig? = VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test")
         let state = AppState(
             initialConfig: config,
@@ -209,7 +209,7 @@ struct ModernPanelTests {
     @Test @MainActor
     func relinkingDuringTheLaunchSyncSyncsTheNewAccountOnceUncancelled() async {
         let (defaults, suite) = isolatedDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         var stored: VibeUsageConfig?
         let state = AppState(
             loadConfig: { stored },
@@ -244,7 +244,7 @@ struct ModernPanelTests {
     @Test @MainActor
     func aRelinkDuringASyncSyncsTheNewAccount() async {
         let (defaults, suite) = isolatedDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         var config: VibeUsageConfig? = VibeUsageConfig(apiKey: "old", apiUrl: "https://example.test")
         let state = AppState(
             initialConfig: config,
@@ -403,7 +403,7 @@ struct ModernPanelTests {
     }
 
     private func isolatedDefaults() -> (UserDefaults, String) {
-        let suite = "ModernPanelTests.\(UUID().uuidString)"
+        let suite = TestPreferences.makeDomain("ModernPanelTests")
         return (UserDefaults(suiteName: suite)!, suite)
     }
 }
@@ -429,7 +429,7 @@ private final class QuotaFixture {
     }
 
     init(_ providers: [ProviderRateLimit.Provider]) {
-        suite = "ModernPanelTests.\(UUID().uuidString)"
+        suite = TestPreferences.makeDomain("ModernPanelTests")
         defaults = UserDefaults(suiteName: suite)!
         defaults.set(true, forKey: QuotaSelectionPreferences.initializedKey)
         defaults.set(providers.map(\.rawValue), forKey: QuotaSelectionPreferences.selectedIDsKey)
@@ -462,7 +462,7 @@ private final class QuotaFixture {
     }
 
     func tearDown() {
-        defaults.removePersistentDomain(forName: suite)
+        TestPreferences.remove(suite)
     }
 }
 

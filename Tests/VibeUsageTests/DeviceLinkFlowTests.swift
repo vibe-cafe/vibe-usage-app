@@ -372,9 +372,9 @@ struct DeviceLinkFlowTests {
     /// Both panels read the one flow on `AppState`; each Settings window
     /// keeps its own, on the same service.
     @Test func panelsShareOneFlowAndSettingsKeepsItsOwn() {
-        let suite = "DeviceLinkFlowTests.\(UUID().uuidString)"
+        let suite = TestPreferences.makeDomain("DeviceLinkFlowTests")
         let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         let fake = FakeServer(codes: [])
         let recorder = Recorder()
         let service = DeviceLinkService(
@@ -403,9 +403,9 @@ struct DeviceLinkFlowTests {
     }
 
     @Test func settingsForwardsItsFlow() async {
-        let suite = "DeviceLinkFlowTests.\(UUID().uuidString)"
+        let suite = TestPreferences.makeDomain("DeviceLinkFlowTests")
         let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         let fake = FakeServer(codes: [.success(Self.device())], replies: [.success(Self.reply(error: "access_denied"))])
         let service = DeviceLinkService(
             requestCode: { try await fake.requestCode($0, $1, $2) },
@@ -436,9 +436,9 @@ struct DeviceLinkFlowTests {
     /// starts no sync; the same approval without the cancel does both.
     @Test(arguments: [true, false])
     func aLateApprovalAfterCancelNeitherSavesNorSyncs(cancelFirst: Bool) async {
-        let suite = "DeviceLinkFlowTests.\(UUID().uuidString)"
+        let suite = TestPreferences.makeDomain("DeviceLinkFlowTests")
         let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         let fake = FakeServer(
             codes: [.success(Self.device(interval: 0))],
             replies: [.success(Self.reply(apiKey: "vbu_late", apiUrl: "https://linked.example"))]

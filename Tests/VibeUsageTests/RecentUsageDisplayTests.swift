@@ -142,8 +142,8 @@ struct RecentUsageDisplayTests {
 
     @Test @MainActor
     func subscriptionActivityRestoresManualToolsAndReadsOnlyChangedConditions() async throws {
-        let suite = "SubscriptionActivity.\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let suite = TestPreferences.makeDomain("SubscriptionActivity")
+        defer { TestPreferences.remove(suite) }
         var queries: [[URLQueryItem]] = []
         var usageReads = 0
         let state = modernState(suite, activity: { _, filters, _ in
@@ -180,8 +180,8 @@ struct RecentUsageDisplayTests {
 
     @Test @MainActor
     func subscriptionActivityUsesEffectiveToolsAcrossPeriodsReopensAndSingleSubscription() async throws {
-        let suite = "SubscriptionActivity.\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let suite = TestPreferences.makeDomain("SubscriptionActivity")
+        defer { TestPreferences.remove(suite) }
         var sources: [Set<String>] = []
         var usageReads = 0
         let state = modernState(suite, activity: { _, filters, _ in
@@ -206,8 +206,8 @@ struct RecentUsageDisplayTests {
 
     @Test @MainActor
     func subscriptionActivityIgnoresLateDetailAfterReturningToOverview() async throws {
-        let suite = "SubscriptionActivity.\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let suite = TestPreferences.makeDomain("SubscriptionActivity")
+        defer { TestPreferences.remove(suite) }
         var detail: CheckedContinuation<Void, Never>?
         var returned = false
         let state = modernState(suite, activity: { _, filters, _ in
@@ -232,8 +232,8 @@ struct RecentUsageDisplayTests {
 
     @Test @MainActor
     func subscriptionActivityInClassicReadsOnlyManualConditions() async throws {
-        let suite = "SubscriptionActivity.\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let suite = TestPreferences.makeDomain("SubscriptionActivity")
+        defer { TestPreferences.remove(suite) }
         var requests: [FilterState] = []
         let state = modernState(suite, activity: { _, filters, _ in
             requests.append(filters)
@@ -255,8 +255,8 @@ struct RecentUsageDisplayTests {
 
     @Test @MainActor
     func switchingToClassicWithoutReadingAgainSumsTheSingleDaysHours() async throws {
-        let suite = "RecentUsageDisplayTests.\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let suite = TestPreferences.makeDomain("RecentUsageDisplayTests")
+        defer { TestPreferences.remove(suite) }
         let day = Calendar.current.startOfDay(for: Date().addingTimeInterval(-9 * 86_400))
         var reads = 0
         let state = modernState(suite, activity: { _, _, hourly in
@@ -289,8 +289,8 @@ struct RecentUsageDisplayTests {
 
     @Test @MainActor
     func theNewPanelLeavesTheClassicProjectOutOfItsActivityRequest() async throws {
-        let suite = "RecentUsageDisplayTests.\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let suite = TestPreferences.makeDomain("RecentUsageDisplayTests")
+        defer { TestPreferences.remove(suite) }
         var asked: [FilterState] = []
         let state = modernState(suite, activity: { _, filters, _ in
             asked.append(filters)
@@ -314,8 +314,8 @@ struct RecentUsageDisplayTests {
 
     @Test @MainActor
     func eachStyleStartsOnItsDefaultPeriodAndAChangedPeriodIsReadAgain() async throws {
-        let suite = "RecentUsageDisplayTests.\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let suite = TestPreferences.makeDomain("RecentUsageDisplayTests")
+        defer { TestPreferences.remove(suite) }
         var reads = 0
         let state = modernState(suite, activity: { _, _, _ in throw URLError(.notConnectedToInternet) },
                                 usageReads: { reads += 1 })
@@ -338,8 +338,8 @@ struct RecentUsageDisplayTests {
 
     @Test @MainActor
     func aStyleSwitchThatKeepsThePeriodReadsOnlyActiveTimeWhenTheProjectsDiffer() async throws {
-        let suite = "RecentUsageDisplayTests.\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let suite = TestPreferences.makeDomain("RecentUsageDisplayTests")
+        defer { TestPreferences.remove(suite) }
         var asked: [FilterState] = []
         var usageReads = 0
         let state = modernState(suite, activity: { _, filters, _ in
@@ -475,8 +475,8 @@ struct RecentUsageDisplayTests {
 
     @Test @MainActor
     func aSingleCustomDayAsksActivityByTheHourOnlyInTheNewPanel() async throws {
-        let suite = "RecentUsageDisplayTests.\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let suite = TestPreferences.makeDomain("RecentUsageDisplayTests")
+        defer { TestPreferences.remove(suite) }
         var asked: [Bool] = []
         let config = VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test")
         let state = AppState(

@@ -5,7 +5,7 @@ import Testing
 @MainActor
 struct RangePrefetchTests {
     @MainActor private final class Fixture {
-        let domain = "RangePrefetch.\(UUID().uuidString)"
+        let domain = TestPreferences.makeDomain("RangePrefetch")
         var config = VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test")
         var now = Calendar.current.startOfDay(for: Date()).addingTimeInterval(3_600)
         var usage: [UsageQueryRange] = []
@@ -42,7 +42,7 @@ struct RangePrefetchTests {
             return state
         }
 
-        func clean() { UserDefaults(suiteName: domain)?.removePersistentDomain(forName: domain) }
+        func clean() { TestPreferences.remove(domain) }
     }
 
     private func holdLaunchNetwork(_ state: AppState) -> AsyncStream<Void>.Continuation {

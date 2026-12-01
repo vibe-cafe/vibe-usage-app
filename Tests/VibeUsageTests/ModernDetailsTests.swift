@@ -175,9 +175,9 @@ struct ModernDetailsTests {
     @Test @MainActor
     func theAccountChangesOnlyWithTheKeyOrTheServer() async {
         let linked = VibeUsageConfig(apiKey: "one", apiUrl: "https://example.test")
-        let suite = "ModernDetailsTests.\(UUID().uuidString)"
+        let suite = TestPreferences.makeDomain("ModernDetailsTests")
         let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         let state = AppState(
             initialConfig: linked,
             loadConfig: { linked },
