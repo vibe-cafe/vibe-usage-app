@@ -470,9 +470,9 @@ struct DiagnosticSummaryTests {
 
     @Test
     func syncHistoryKeepsTheTenNewestAndClears() throws {
-        let suite = "DiagnosticSummaryTests.\(UUID().uuidString)"
+        let suite = TestPreferences.makeDomain("DiagnosticSummaryTests")
+        defer { TestPreferences.remove(suite) }
         let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
         let store = SyncHistoryStore(defaults: defaults)
 
         for minute in 0..<12 {

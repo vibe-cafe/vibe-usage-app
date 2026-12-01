@@ -83,7 +83,7 @@ struct RecentUsageCardTests {
                                           inputTokens: reads.tokens, outputTokens: 0, cacheCreation5mTokens: nil,
                                           cacheCreation1hTokens: nil, cachedInputTokens: 0, reasoningOutputTokens: 0,
                                           totalTokens: reads.tokens, estimatedCost: reads.cost)],
-                    sessions: nil, hasAnyData: true, names: nil
+                    hasAnyData: true, names: nil
                 )
             },
             activityFetcher: { _, _, _, _, _ in
@@ -341,7 +341,7 @@ struct RecentUsageCardTests {
                                       inputTokens: 1, outputTokens: 0, cacheCreation5mTokens: nil, cacheCreation1hTokens: nil,
                                       cachedInputTokens: 0, reasoningOutputTokens: 0, totalTokens: 1,
                                       estimatedCost: range == .days(7) ? weekCost : 1)
-                return UsageResponse(buckets: [row], sessions: nil, hasAnyData: true, names: nil)
+                return UsageResponse(buckets: [row], hasAnyData: true, names: nil)
             },
             activityFetcher: { _, _, range, _, _ in
                 let seconds = range == .days(7) ? 420 : 60

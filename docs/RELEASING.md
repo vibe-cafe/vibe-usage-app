@@ -255,9 +255,12 @@ cp "$before/preview-appcast.xml" dist/preview-appcast.xml
 tag="v$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' VibeUsage/Info.plist)"
 ```
 
-The generator stages only this ZIP and the selected seed. It checks the new
-item's channel, version, signature, byte length, minimum update build 25 and
-fixed ZIP URL, the retained historical entries and the original build 40
+The generator stages only this ZIP and the selected seed. Before Sparkle signs
+the ZIP or writes the feed, `lipo -archs` checks that the app executable and
+`Contents/Helpers/node` inside the ZIP both contain `arm64` and `x86_64`.
+If either slice is missing, rebuild with `--universal`. The generator checks
+the new item's channel, version, signature, byte length, minimum update build
+25 and fixed ZIP URL, the retained historical entries and the original build 40
 signature and URL. Sparkle compares integer builds. Both modes use
 `releases/download/<tag>/VibeUsage.zip`; set `APPCAST_TAG` for a nonstandard tag.
 

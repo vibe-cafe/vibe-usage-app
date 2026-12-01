@@ -15,7 +15,7 @@ struct AppStateSyncTests {
         let launches = folder.appendingPathComponent("launches")
         let state = AppState(
             loadConfig: { ConfigManager.load(from: configFile) },
-            usageFetcher: { _, _, _ in UsageResponse(buckets: [], sessions: nil, hasAnyData: false, names: nil) },
+            usageFetcher: { _, _, _ in UsageResponse(buckets: [], hasAnyData: false, names: nil) },
             activityFetcher: { _, _, _, _, _ in throw URLError(.notConnectedToInternet) },
             quotaDefaults: try #require(UserDefaults(suiteName: domain)),
             syncInterval: 0.25

@@ -68,7 +68,7 @@ struct PanelSnapshotTests {
                 // Reproduce the report: a steep final descent to an idle day.
                 let today = Calendar.current.startOfDay(for: now)
                 return UsageResponse(buckets: response.buckets.filter { ($0.date ?? now) < today },
-                                     sessions: nil, hasAnyData: true, names: response.names)
+                                     hasAnyData: true, names: response.names)
             },
             activityFetcher: { _, _, range, _, hourly in
                 RecentUsageFixtures.activity(for: range, hourly: hourly, empty: false)

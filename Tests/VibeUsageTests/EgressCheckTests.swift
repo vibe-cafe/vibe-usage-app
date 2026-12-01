@@ -25,7 +25,7 @@ struct EgressCheckTests {
     }
 
     private func defaults(enabled: Bool? = nil, requireProxy: Bool = false) -> (UserDefaults, String) {
-        let suite = "EgressCheckTests.\(UUID().uuidString)"
+        let suite = TestPreferences.makeDomain("EgressCheckTests")
         let defaults = UserDefaults(suiteName: suite)!
         if requireProxy {
             EgressCheck.setMode(.pause, defaults)
@@ -37,9 +37,9 @@ struct EgressCheckTests {
 
     @Test
     func theMenuIsStoredAsOneValueAndTheOldSwitchesMapOntoIt() {
-        let suite = "EgressCheckTests.\(UUID().uuidString)"
+        let suite = TestPreferences.makeDomain("EgressCheckTests")
         let store = UserDefaults(suiteName: suite)!
-        defer { store.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         #expect(EgressCheck.mode(store) == .auto)
         // The two switches of development builds pick the matching option.
         store.set(false, forKey: EgressCheck.legacyEnabledKey)
@@ -83,7 +83,7 @@ struct EgressCheckTests {
     @Test
     func aDirectReadPausesOnAnUnsupportedOrUnknownEgress() async {
         let (store, suite) = defaults()
-        defer { store.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         for (region, expected) in [
             ("US", nil), ("SG", nil),
             ("CN", EgressCheck.Paused.Reason.regionUnsupported("CN")),
@@ -109,11 +109,11 @@ struct EgressCheckTests {
         let calls = Box<[String]>([])
         let check = checker(answer: Box("CN"), calls: calls)
         let (off, offSuite) = defaults(enabled: false)
-        defer { off.removePersistentDomain(forName: offSuite) }
+        defer { TestPreferences.remove(offSuite) }
         try await EgressCheck.requireDirect(traceHost: "chatgpt.com", defaults: off, checker: check)
 
         let (manual, manualSuite) = defaults(requireProxy: true)
-        defer { manual.removePersistentDomain(forName: manualSuite) }
+        defer { TestPreferences.remove(manualSuite) }
         await #expect(throws: EgressCheck.Paused(reason: .proxyNotDetected)) {
             try await EgressCheck.requireDirect(traceHost: "chatgpt.com", defaults: manual, checker: check)
         }
@@ -123,7 +123,7 @@ struct EgressCheckTests {
         #expect(EgressCheck.cliEnvironment(off) == ["VIBE_USAGE_EGRESS_CHECK": "0", "VIBE_USAGE_REQUIRE_PROXY": "0"])
         #expect(EgressCheck.cliEnvironment(manual) == ["VIBE_USAGE_EGRESS_CHECK": "1", "VIBE_USAGE_REQUIRE_PROXY": "1"])
         let (plain, plainSuite) = defaults()
-        defer { plain.removePersistentDomain(forName: plainSuite) }
+        defer { TestPreferences.remove(plainSuite) }
         #expect(EgressCheck.cliEnvironment(plain) == ["VIBE_USAGE_EGRESS_CHECK": "1", "VIBE_USAGE_REQUIRE_PROXY": "0"])
         #expect(EgressCheck.isEnabled(plain))
         #expect(!EgressCheck.requiresProxy(plain))
@@ -185,7 +185,7 @@ struct EgressCheckTests {
     @Test
     func codexIsCheckedOnlyWhenItsOwnRouteIsDirect() async throws {
         let (store, suite) = defaults()
-        defer { store.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         let calls = Box<[String]>([])
         let check = checker(answer: Box("CN"), calls: calls)
         let url = URL(string: "https://chatgpt.com/backend-api/wham/usage")!
@@ -236,7 +236,7 @@ struct EgressCheckTests {
         #expect(route(["HTTPS_PROXY": proxy, "NO_PROXY": "*"], [:]) == .direct("api.anthropic.com"))
 
         let (store, suite) = defaults()
-        defer { store.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         let calls = Box<[String]>([])
         let check = checker(answer: Box("CN"), calls: calls)
         try await EgressCheck.checkClaude(environment: ["HTTPS_PROXY": proxy], settingsEnvironment: [:], defaults: store, checker: check)
@@ -252,7 +252,7 @@ struct EgressCheckTests {
         }
         #expect(calls.value == ["api.anthropic.com"])
         let (off, offSuite) = defaults(enabled: false)
-        defer { off.removePersistentDomain(forName: offSuite) }
+        defer { TestPreferences.remove(offSuite) }
         try await EgressCheck.checkClaude(environment: ["HTTPS_PROXY": proxy, "NO_PROXY": ".anthropic.com"],
             settingsEnvironment: [:], defaults: off, checker: check)
     }
@@ -424,9 +424,9 @@ struct EgressCheckTests {
 
     @Test @MainActor
     func aPausedCLIProductIsTriedAgainAtTheNextOpen() async {
-        let suite = "EgressCheckTests.\(UUID().uuidString)"
+        let suite = TestPreferences.makeDomain("EgressCheckTests")
         let store = UserDefaults(suiteName: suite)!
-        defer { store.removePersistentDomain(forName: suite) }
+        defer { TestPreferences.remove(suite) }
         store.set(true, forKey: QuotaSelectionPreferences.initializedKey)
         store.set([ProviderRateLimit.Provider.antigravity.rawValue], forKey: QuotaSelectionPreferences.selectedIDsKey)
         struct EmptyKeyStore: ZCodeAPIKeyStoring {
