@@ -116,7 +116,7 @@ struct SettingsThemeTests {
         )
         let model = SettingsModel(appState: appState)
         defer { model.relink.cancel() }
-        let navigation = SettingsNavigation(defaults: defaults)
+        let navigation = SettingsNavigation()
         navigation.page = .directories
         navigation.expandedProviders = [.zCode]
         model.codexExtraHome = "~/work/codex"

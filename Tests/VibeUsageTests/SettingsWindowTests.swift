@@ -72,47 +72,33 @@ struct SettingsWindowTests {
     // MARK: - Navigation
 
     @Test @MainActor
-    func firstOpenShowsGeneralAndLaterOpensReturnToTheLastPage() {
-        let (defaults, suite) = defaults()
-        defer { TestPreferences.remove(suite) }
-
-        let first = SettingsNavigation(defaults: defaults)
+    func eachNewWindowOpensOnGeneralByDefault() {
+        let first = SettingsNavigation()
+        first.open(.standard, zCodeKeyConfigured: false)
         #expect(first.page == .general)
 
         first.page = .directories
-        #expect(defaults.string(forKey: SettingsNavigation.lastPageKey) == "directories")
-        #expect(SettingsNavigation(defaults: defaults).page == .directories)
+        let reopened = SettingsNavigation()
+        reopened.open(.standard, zCodeKeyConfigured: false)
+        #expect(reopened.page == .general)
     }
 
     @Test @MainActor
-    func unknownStoredPageFallsBackToGeneral() {
-        let (defaults, suite) = defaults()
-        defer { TestPreferences.remove(suite) }
-        defaults.set("someFuturePage", forKey: SettingsNavigation.lastPageKey)
-
-        #expect(SettingsNavigation(defaults: defaults).page == .general)
-    }
-
-    @Test @MainActor
-    func popoverSettingsKeepsTheLastPage() {
-        let (defaults, suite) = defaults()
-        defer { TestPreferences.remove(suite) }
-        let navigation = SettingsNavigation(defaults: defaults)
+    func standardSettingsKeepsTheOpenWindowsPage() {
+        let navigation = SettingsNavigation()
         navigation.page = .about
 
-        navigation.open(.lastPage, zCodeKeyConfigured: false)
+        navigation.open(.standard, zCodeKeyConfigured: false)
 
         #expect(navigation.page == .about)
         #expect(navigation.focusedProvider == nil)
     }
 
     /// The new panel's switch-back banner (#113) opens 通用, where
-    /// 「界面样式」 is, whatever page was last.
+    /// 「界面样式」 is, even when Settings already shows another page.
     @Test @MainActor
     func switchBackBannerOpensGeneral() {
-        let suite = TestPreferences.makeDomain("SettingsWindowTests")
-        defer { TestPreferences.remove(suite) }
-        let navigation = SettingsNavigation(defaults: UserDefaults(suiteName: suite)!)
+        let navigation = SettingsNavigation()
         navigation.page = .about
 
         navigation.open(.general, zCodeKeyConfigured: false)
@@ -123,9 +109,8 @@ struct SettingsWindowTests {
 
     @Test @MainActor
     func panelGearOpensQuotasWithoutFocusingARow() {
-        let (defaults, suite) = defaults()
-        defer { TestPreferences.remove(suite) }
-        let navigation = SettingsNavigation(defaults: defaults)
+        let navigation = SettingsNavigation()
+        navigation.page = .about
 
         navigation.open(.quotas(focus: nil), zCodeKeyConfigured: false)
 
@@ -138,9 +123,7 @@ struct SettingsWindowTests {
     /// with a key, or for any other product, the row only flashes.
     @Test @MainActor
     func greyTabFocusesItsRowAndOpensZCodeOnlyWhileTheKeyIsMissing() {
-        let (defaults, suite) = defaults()
-        defer { TestPreferences.remove(suite) }
-        let navigation = SettingsNavigation(defaults: defaults)
+        let navigation = SettingsNavigation()
 
         navigation.open(.quotas(focus: .zCode), zCodeKeyConfigured: false)
         #expect(navigation.page == .quotas)
@@ -148,14 +131,18 @@ struct SettingsWindowTests {
         #expect(navigation.expandedProviders == [.zCode])
         let firstRequest = navigation.focusRequest
 
-        navigation.resetTransientState()
-        navigation.open(.quotas(focus: .zCode), zCodeKeyConfigured: true)
-        #expect(navigation.expandedProviders.isEmpty)
+        navigation.open(.quotas(focus: .zCode), zCodeKeyConfigured: false)
         #expect(navigation.focusRequest != firstRequest)
 
-        navigation.open(.quotas(focus: .kimiCode), zCodeKeyConfigured: false)
-        #expect(navigation.focusedProvider == .kimiCode)
-        #expect(navigation.expandedProviders.isEmpty)
+        let reopened = SettingsNavigation()
+        reopened.open(.quotas(focus: .zCode), zCodeKeyConfigured: true)
+        #expect(reopened.page == .quotas)
+        #expect(reopened.focusedProvider == .zCode)
+        #expect(reopened.expandedProviders.isEmpty)
+
+        reopened.open(.quotas(focus: .kimiCode), zCodeKeyConfigured: false)
+        #expect(reopened.focusedProvider == .kimiCode)
+        #expect(reopened.expandedProviders.isEmpty)
     }
 
     @Test
