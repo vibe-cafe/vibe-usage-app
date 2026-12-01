@@ -511,6 +511,7 @@ final class AppState {
     private let scheduledSyncInterval: TimeInterval
     private var rateLimitCoordinator: RateLimitCoordinator?
     private var isPanelVisible = false
+    @ObservationIgnored private var calendarDayObserver: CalendarDayObserver?
 
     /// The host stays attached after orderOut. A loading indicator can still
     /// exist there while a sync or dashboard read runs in the background.
@@ -547,7 +548,8 @@ final class AppState {
         cursorLogin: CursorLogin? = nil,
         interfaceStyle: InterfaceStylePreference = .shared,
         deviceLinkService: DeviceLinkService = .live,
-        syncInterval: TimeInterval = AppState.syncInterval
+        syncInterval: TimeInterval = AppState.syncInterval,
+        notificationCenter: NotificationCenter = .default
     ) {
         self.interfaceStyle = interfaceStyle
         self.deviceLinkService = deviceLinkService
@@ -575,6 +577,25 @@ final class AppState {
             // Saved at once, before later failures push that record out.
             self.lastSuccessfulSyncAt = migrated
             quotaDefaults.set(migrated, forKey: Self.lastSuccessfulSyncKey)
+        }
+        calendarDayObserver = CalendarDayObserver(center: notificationCenter) { [weak self] in
+            self?.calendarDayDidChange()
+        }
+    }
+
+    private final class CalendarDayObserver {
+        private let center: NotificationCenter
+        private let token: any NSObjectProtocol
+
+        init(center: NotificationCenter, onDayChange: @escaping @MainActor @Sendable () -> Void) {
+            self.center = center
+            token = center.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { onDayChange() }
+            }
+        }
+
+        deinit {
+            center.removeObserver(token)
         }
     }
 
