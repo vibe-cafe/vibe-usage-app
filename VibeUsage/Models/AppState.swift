@@ -1007,8 +1007,9 @@ final class AppState {
             [server = usageServer] in
             await self.waitForLaunchNetwork()
             try Task.checkCancellation()
+            let coverageEnd = self.usageNow()
             let result = try await self.activityFetcher(server, key, range, filters, hourly)
-            return ActivityReport(result, rangeStart: start, hourly: hourly)
+            return ActivityReport(result, rangeStart: start, hourly: hourly, coverageEnd: coverageEnd)
         } finished: { [weak self] report in
             guard let self else { return }
             self.expireHourlyResults()
@@ -1150,9 +1151,10 @@ final class AppState {
             guard let self else { return }
             await self.waitForLaunchNetwork()
             guard !Task.isCancelled else { return }
+            let coverageEnd = self.usageNow()
             let result = try? await self.activityFetcher(server, key, range, filters, hourly)
             guard !Task.isCancelled else { return }
-            self.activity = result.map { ActivityReport($0, rangeStart: start, hourly: hourly) }
+            self.activity = result.map { ActivityReport($0, rangeStart: start, hourly: hourly, coverageEnd: coverageEnd) }
             self.activityTask = nil
         }
     }
