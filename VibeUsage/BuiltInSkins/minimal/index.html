@@ -73,7 +73,7 @@
     </div>
     <svg id="gauge" aria-hidden="true"></svg>
   </section>
-  <section id="cost">
+  <section id="cost" hidden>
     <div class="head"><span id="period" class="name"></span></div>
     <div id="cost-figure" class="figure">
       <span id="cost-sign" class="small lead mono">$</span><span id="cost-whole" class="big mono"></span><span id="cost-cents" class="small mono"></span>
@@ -88,7 +88,7 @@ const node = id => document.getElementById(id);
 // subscription's own tightest one (it may be a model's), or a subscription
 // the vendor only reports as used up, without any window. The earlier in
 // Settings order wins a tie. An allowance past its reset has no number and
-// is left out.
+// is left out. A warning may show another window instead (paceLead).
 function tightest(quota) {
   let best = null;
   for (const subscription of quota) {
@@ -101,6 +101,31 @@ function tightest(quota) {
     if (!best || used > best.used) best = { subscription, meter: used === 100 && !meter ? null : meter, used };
   }
   return best;
+}
+
+// The window behind a subscription's 「超额 N%」, worded as the panel does:
+// the largest gap above the expected usage among the windows it judges (not
+// one in its first 15% unless under 10% is left), when the tone is red and
+// the gap positive, or the gap is over 5 points.
+function paceLead(subscription, tone) {
+  let lead = null;
+  let largestGap = -Infinity;
+  for (const meter of subscription.meters.concat(subscription.modelMeters)) {
+    if (typeof meter.utilization !== 'number' || typeof meter.expectedUtilization !== 'number') continue;
+    if (meter.expectedUtilization < 15 && meter.utilization <= 90) continue;
+    const gap = meter.utilization - meter.expectedUtilization;
+    if (gap > largestGap) {
+      largestGap = gap;
+      lead = meter;
+    }
+  }
+  return largestGap > (tone === 'red' ? 0 : 5) ? lead : null;
+}
+
+function quotaPercent(value) {
+  if (value > 0 && value < 1) return '<1';
+  if (value > 99 && value < 100) return '>99';
+  return Math.round(value);
 }
 
 // 「2 小时 14 分钟」, as the panel writes a time until a reset.
@@ -156,14 +181,17 @@ function renderQuota(data) {
     : data.quota.find(item => item.alert.comment) || data.quota[0];
   const tone = pick && (subscription.alert.tone === 'amber' || subscription.alert.tone === 'red')
     ? subscription.alert.tone : '';
+  // A used-up allowance keeps its place: the warning then reads 「已用完」.
+  const meter = (tone && pick.used < 100 && paceLead(subscription, tone)) || pick?.meter;
+  const used = meter?.utilization ?? pick?.used;
   const settled = subscription.read.state === 'normal';
   section.className = tone;
 
   node('quota-name').textContent = subscription.name;
-  node('quota-window').textContent = pick && pick.meter ? pick.meter.label : '';
+  node('quota-window').textContent = meter?.label ?? '';
 
-  const exhausted = pick && !pick.meter;
-  node('quota-number').textContent = !pick ? '—' : exhausted ? '' : Math.round(remaining ? 100 - pick.used : pick.used);
+  const exhausted = pick && !meter;
+  node('quota-number').textContent = !pick ? '—' : exhausted ? '' : quotaPercent(remaining ? 100 - used : used);
   node('quota-number').classList.toggle('unknown', !pick);
   node('quota-unit').hidden = !pick || exhausted;
   node('quota-text').textContent = exhausted ? '已用完' : '';
@@ -172,7 +200,7 @@ function renderQuota(data) {
   // One line of words at most: a read that is not normal says so in place of
   // the reset; a warning sits by the number in its color.
   const comment = subscription.alert.comment;
-  const resets = pick && pick.meter && pick.meter.resetsAt ? Date.parse(pick.meter.resetsAt) : null;
+  const resets = meter?.resetsAt ? Date.parse(meter.resetsAt) : null;
   const note = node('quota-note');
   if ((!pick || !settled) && comment) note.textContent = comment;
   else if (resets !== null && resets > now) {
@@ -181,9 +209,8 @@ function renderQuota(data) {
   node('quota-comment').textContent = pick && settled && tone && comment && !exhausted ? comment : '';
 
   const share = value => (remaining ? 100 - value : value) / 100;
-  const expected = pick && pick.meter && typeof pick.meter.expectedUtilization === 'number'
-    ? share(pick.meter.expectedUtilization) : null;
-  drawGauge(pick ? share(pick.used) : null, expected, tone);
+  const expected = typeof meter?.expectedUtilization === 'number' ? share(meter.expectedUtilization) : null;
+  drawGauge(pick ? share(used) : null, expected, tone);
 }
 
 // MARK: Cost
@@ -221,6 +248,7 @@ function renderCost(data) {
   node('cost-whole').classList.toggle('unknown', !known);
   node('cost-cents').textContent = cents;
   node('cost-figure').classList.toggle('stale', usage.figures === 'stale');
+  node('cost').hidden = false;
 }
 
 // MARK: Size

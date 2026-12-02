@@ -446,8 +446,8 @@ final class SkinWebKitTests: XCTestCase {
         data.quota = [codex, claude]
 
         let ids = ["quota-name", "quota-window", "quota-number", "quota-unit", "quota-word", "quota-text"]
-        func expectQuota(_ expected: [String], line: UInt = #line) async throws {
-            let shown = try await minimalLabels(ids, after: data, on: surface)
+        func expectQuota(_ expected: [String], also: [String] = [], line: UInt = #line) async throws {
+            let shown = try await minimalLabels(ids + also, after: data, on: surface)
             XCTAssertEqual(shown, expected, line: line)
         }
         try await expectQuota(["Claude", "Fable", "78", "%", "已用"])
@@ -475,6 +475,53 @@ final class SkinWebKitTests: XCTestCase {
         data.quota[0].alert.tone = .red
         try await expectQuota(["Codex", "已用完"])
 
+        let now = data.meta.generatedAt
+        data.meta.quotaDisplayMode = .used
+        data.quota = [codex, claude]
+        data.quota[0].meters = [
+            .init(id: "5h", label: "5h", utilization: 60, resetsAt: now.addingTimeInterval(12_600),
+                  windowSeconds: 18_000, expectedUtilization: 30, breakdown: []),
+            .init(id: "7d", label: "7d", utilization: 80, resetsAt: now.addingTimeInterval(30_240),
+                  windowSeconds: 604_800, expectedUtilization: 95, breakdown: [])
+        ]
+        data.quota[0].alert = .init(tone: .red, comment: "超额 30%")
+        try await expectQuota(["Codex", "5h", "60", "%", "已用", "3 小时 30 分钟后重置", "超额 30%"],
+                              also: ["quota-note", "quota-comment"])
+
+        data.quota[0].meters[0].expectedUtilization = 55
+        data.quota[0].meters[0].resetsAt = now.addingTimeInterval(8_100)
+        data.quota[0].alert = .init(tone: .amber, comment: "进度正常")
+        try await expectQuota(["Codex", "7d", "80", "%", "已用", "8 小时 24 分钟后重置"], also: ["quota-note"])
+
+        data.quota[0].alert.comment = nil
+        data.quota[0].meters[1].utilization = 99.6
+        try await expectQuota(["Codex", "7d", ">99", "%", "已用"])
+        data.meta.quotaDisplayMode = .remaining
+        try await expectQuota(["Codex", "7d", "<1", "%", "剩余"])
+
+        // A used-up window stays shown even when another runs further ahead.
+        data.meta.quotaDisplayMode = .used
+        data.quota[0].meters[0].utilization = 100
+        data.quota[0].meters[0].expectedUtilization = 90
+        data.quota[0].meters[1].utilization = 60
+        data.quota[0].meters[1].expectedUtilization = 43
+        data.quota[0].tightestMeterId = "5h"
+        data.quota[0].alert = .init(tone: .red, comment: "已用完")
+        try await expectQuota(["Codex", "5h", "100", "%", "已用", "已用完"], also: ["quota-comment"])
+
+        // A window in its first 15% is not judged; past it, the larger gap is shown.
+        data.quota[0].meters[0].utilization = 25
+        data.quota[0].meters[0].expectedUtilization = 10
+        data.quota[0].meters[1].utilization = 80
+        data.quota[0].meters[1].expectedUtilization = 70
+        data.quota[0].tightestMeterId = "7d"
+        data.quota[0].alert = .init(tone: .amber, comment: "超额 10%")
+        try await expectQuota(["Codex", "7d", "80", "%", "已用", "超额 10%"], also: ["quota-comment"])
+        data.quota[0].meters[0].utilization = 30
+        data.quota[0].meters[0].expectedUtilization = 15
+        data.quota[0].alert.comment = "超额 15%"
+        try await expectQuota(["Codex", "5h", "30", "%", "已用", "超额 15%"], also: ["quota-comment"])
+
         data.quota = []
         let empty = try await minimalLabels(["quota", "period", "cost-sign", "cost-whole", "cost-cents"],
                                             after: data, on: surface)
@@ -495,6 +542,10 @@ final class SkinWebKitTests: XCTestCase {
 
     func testMinimalSkinLabelsThePeriodOfTheDisplayedCost() async throws {
         let surface = try await openMinimalSkin()
+        let hiddenBeforeSnapshot = try await surface.webView.evaluateJavaScript("""
+            vibeUsage.data === null && document.getElementById('cost').getClientRects().length === 0
+            """)
+        XCTAssertEqual(hiddenBeforeSnapshot as? Bool, true)
         var data = SkinAuthorGuide.example
         func expectCost(_ expected: [String], line: UInt = #line) async throws {
             let shown = try await minimalLabels(["period", "cost-sign", "cost-whole", "cost-cents"],
