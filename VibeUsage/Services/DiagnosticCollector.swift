@@ -167,7 +167,7 @@ enum DiagnosticCollector {
 
 extension AppState {
     /// Builds the redacted summary for 「复制诊断信息」.
-    func diagnosticSummary(now: Date = Date()) async -> String {
+    func diagnosticSummary(currentSkin: DiagnosticSummary.SkinKind? = nil, now: Date = Date()) async -> String {
         let environment = ProcessInfo.processInfo.environment
         let discovered = ClaudeUsageProbe.discoverBinaries()
 
@@ -197,6 +197,7 @@ extension AppState {
             buildNumber: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "未知",
             buildKind: DiagnosticCollector.buildKind,
             interfaceStyle: interfaceStyle.canSelect ? interfaceStyle.current : nil,
+            currentSkin: currentSkin,
             osVersion: DiagnosticCollector.osVersion(),
             architecture: DiagnosticCollector.architecture,
             runtime: await runtime,

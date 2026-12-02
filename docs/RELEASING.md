@@ -239,9 +239,18 @@ environment) and `该能力没有阳性` (a capability with no positive control)
 block the release until resolved; the unverified items it lists never count as
 passed. `本系统不适用` (not applicable on this system) is not a failure: it is
 reported only when the bare control view has no such API on this macOS (today
-only WebTransport), and it leaves that sample out of the required count. The skin feature switch stays off until this regression has passed on
-the candidate (#186). CI runs the same command
-(`.github/workflows/skin-lockdown.yml`), which does not replace this run.
+only WebTransport), and it leaves that sample out of the required count.
+
+Before enabling `AppConfig.skinsReleased`, run this command on the candidate
+SHA on the release Mac and verify that both jobs of the **Skin lockdown** CI
+workflow (`.github/workflows/skin-lockdown.yml`) passed on that same SHA.
+
+For the first web-skin release, ship to 「设置 → 关于 → 更新 → 预览版」.
+After about a week of use by heavy users, the maintainer decides whether
+to ship to stable. To withdraw skins from installed copies, ship a higher
+`CFBundleVersion` to the affected channel with the skin switch closed.
+The skin entry disappears and anyone who selected a skin returns to their
+previous base panel (新版 or 经典).
 
 ## Production release
 

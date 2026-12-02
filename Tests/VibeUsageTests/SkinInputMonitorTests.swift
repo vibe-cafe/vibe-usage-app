@@ -3,6 +3,18 @@ import WebKit
 import XCTest
 @testable import VibeUsage
 
+/// Mouse down and up through the application's own dispatch, where a
+/// real click goes (a test process runs no event loop of its own).
+@MainActor
+func sendMouseClick(at point: NSPoint, in target: NSWindow) {
+    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        NSApp.sendEvent(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                           timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: target.windowNumber, context: nil, eventNumber: 0,
+                                           clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)!)
+    }
+}
+
 /// A window with a web view holding a `<select>` and a date input, watched
 /// by the app's `SkinInputMonitor` (#194). What the monitor reported, what
 /// the page saw and each native menu session are timed on one clock.
@@ -118,17 +130,6 @@ final class MenuInputRig: NSObject, WKNavigationDelegate {
         return web.convert(NSPoint(x: xy[0], y: xy[1]), to: nil)
     }
 
-    /// Mouse down and up through the application's own dispatch, where a
-    /// real click goes (a test process runs no event loop of its own).
-    func click(_ point: NSPoint, in target: NSWindow) {
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            NSApp.sendEvent(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
-                                               timestamp: ProcessInfo.processInfo.systemUptime,
-                                               windowNumber: target.windowNumber, context: nil, eventNumber: 0,
-                                               clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)!)
-        }
-    }
-
     /// A key through the application's dispatch.
     func key(_ code: UInt16, _ characters: String, _ modifiers: NSEvent.ModifierFlags = [], in target: NSWindow) {
         NSApp.sendEvent(Self.keyEvent(code, characters, modifiers, window: target.windowNumber))
@@ -189,7 +190,7 @@ final class SkinInputMonitorTests: XCTestCase {
             rig.menuKey(125, String(UnicodeScalar(NSDownArrowFunctionKey)!))
             rig.menuKey(36, "\r")
         }
-        rig.click(select, in: rig.window)
+        sendMouseClick(at: select, in: rig.window)
         try await MenuInputRig.wait { rig.page.contains { $0.event == "select b" } }
         try await settle()
         XCTAssertEqual(rig.reports.map(\.input), [.pressed, .held, .pressed], "the click, its mouse-up, the choice")
@@ -203,7 +204,7 @@ final class SkinInputMonitorTests: XCTestCase {
         rig.clearReports()
         let changes = rig.page.count
         rig.whenMenuOpens(after: .milliseconds(1200)) { rig.menuKey(53, "\u{1b}") }
-        rig.click(select, in: rig.window)
+        sendMouseClick(at: select, in: rig.window)
         try await MenuInputRig.wait { rig.sessions.count == 2 && rig.sessions[1].ended != nil }
         try await settle()
         XCTAssertEqual(rig.reports.map(\.input), [.pressed, .held])
@@ -221,7 +222,7 @@ final class SkinInputMonitorTests: XCTestCase {
                              backing: .buffered, defer: false)
         other.orderFrontRegardless()
         defer { other.orderOut(nil) }
-        rig.click(NSPoint(x: 100, y: 60), in: other)
+        sendMouseClick(at: NSPoint(x: 100, y: 60), in: other)
         try await settle()
         XCTAssertTrue(rig.reports.isEmpty)
 
@@ -235,10 +236,10 @@ final class SkinInputMonitorTests: XCTestCase {
 
         // The date picker opens a window of its own over the view's; a click there counts.
         rig.clearReports()
-        rig.click(try await rig.point(of: "d"), in: rig.window)
+        sendMouseClick(at: try await rig.point(of: "d"), in: rig.window)
         try await MenuInputRig.wait { rig.window.childWindows?.contains { $0.isVisible } == true }
         let picker = try XCTUnwrap(rig.window.childWindows?.first { $0.isVisible })
-        rig.click(NSPoint(x: picker.frame.width / 2, y: picker.frame.height * 0.3), in: picker)
+        sendMouseClick(at: NSPoint(x: picker.frame.width / 2, y: picker.frame.height * 0.3), in: picker)
         try await settle()
         XCTAssertEqual(rig.reports.map(\.input), [.pressed, .held, .pressed, .held])
     }
@@ -262,12 +263,12 @@ final class SkinInputMonitorTests: XCTestCase {
         defer { other.orderOut(nil) }
 
         // A press on an empty part of the page, then within the second the other window's menu, chosen.
-        rig.click(NSPoint(x: 360, y: 300), in: rig.window)
+        sendMouseClick(at: NSPoint(x: 360, y: 300), in: rig.window)
         XCTAssertEqual(rig.reports.map(\.input), [.pressed, .held])
         // AppKit's own pop-up menu runs no timers while it tracks: queue its keys first.
         rig.menuKey(125, String(UnicodeScalar(NSDownArrowFunctionKey)!))
         rig.menuKey(36, "\r")
-        rig.click(popUp.convert(NSPoint(x: popUp.bounds.midX, y: popUp.bounds.midY), to: nil), in: other)
+        sendMouseClick(at: popUp.convert(NSPoint(x: popUp.bounds.midX, y: popUp.bounds.midY), to: nil), in: other)
         try await MenuInputRig.wait { rig.sessions.first?.ended != nil }
         try await settle()
         XCTAssertEqual(popUp.indexOfSelectedItem, 1, "the other window's menu was chosen")
