@@ -1,7 +1,7 @@
 import AppKit
 
-/// A skin's `vibeUsage.action(name, args)` call (#194, #197), checked again
-/// on the app's side. Every name is in `SkinInterface.current.capabilities`.
+/// Action and storage calls (#194, #196, #197), checked again by the app.
+/// Each name contributes its capability to `SkinInterface.current`.
 enum SkinAction: Equatable {
     case resizeHeight(CGFloat)
     case useDefaultPanel
@@ -15,16 +15,35 @@ enum SkinAction: Equatable {
     case openSettings(SettingsPage?)
     case checkForUpdates
     case quit
+    /// `vibeUsage.storage.get(key)` (#196).
+    case storageGet(key: String)
+    /// `vibeUsage.storage.set(key, value)`: the value as JSON text, nil
+    /// (JSON `null`) to remove the key.
+    case storageSet(key: String, json: String?)
 
     enum Name: String, CaseIterable {
         case resizeHeight, useDefaultPanel, openWeb, setPeriod, setFilters, syncUsage, refreshQuotas,
              openSettings, checkForUpdates, quit
+        case storageGet = "storage.get", storageSet = "storage.set"
 
         /// Changes, opens, starts or asks for something outside the panel, so
         /// it runs only after a fresh user input in the skin
-        /// (`SkinActivations`). The other two may be called at any time, also
-        /// while the page loads and inside an update callback.
-        var reachesOutside: Bool { self != .resizeHeight && self != .useDefaultPanel }
+        /// (`SkinActivations`). Panel and storage calls can also run while
+        /// the page loads and inside an update callback.
+        var reachesOutside: Bool {
+            switch self {
+            case .resizeHeight, .useDefaultPanel, .storageGet, .storageSet: false
+            default: true
+            }
+        }
+
+        /// What `capabilities` lists: the two storage calls are one, `storage`.
+        var capability: String {
+            switch self {
+            case .storageGet, .storageSet: "storage"
+            default: rawValue
+            }
+        }
     }
 
     var name: Name {
@@ -39,6 +58,8 @@ enum SkinAction: Equatable {
         case .openSettings: .openSettings
         case .checkForUpdates: .checkForUpdates
         case .quit: .quit
+        case .storageGet: .storageGet
+        case .storageSet: .storageSet
         }
     }
 
@@ -79,6 +100,16 @@ enum SkinAction: Equatable {
             if none { return .success(.openSettings(nil)) }
             guard let id = fields?["page"] as? String, let page = SettingsPage(rawValue: id) else { return .failure(.invalidArgs) }
             return .success(.openSettings(page))
+        case .storageGet:
+            guard let key = fields?["key"] as? String else { return .failure(.invalidArgs) }
+            return .success(.storageGet(key: key))
+        case .storageSet:
+            // The bridge sends `JSON.stringify(value)`; anything else posted
+            // to the channel must still be JSON.
+            guard let key = fields?["key"] as? String, let json = fields?["value"] as? String,
+                  let value = try? JSONSerialization.jsonObject(with: Data(json.utf8), options: .fragmentsAllowed)
+            else { return .failure(.invalidArgs) }
+            return .success(.storageSet(key: key, json: value is NSNull ? nil : json))
         }
     }
 
@@ -249,18 +280,23 @@ extension AppState {
 }
 
 /// What the page's promise resolves to: `{ok: true}` (accepted) or
-/// `{ok: false, reason}`.
+/// `{ok: false, reason}`; `storage.get` answers `{ok: true, value}`.
 enum SkinActionReceipt: Equatable {
     case ok
+    /// A stored value as JSON text, nil for a missing key (the bridge parses it).
+    case value(String?)
     case rejected(Reason)
 
     enum Reason: String, CaseIterable, Error {
         case needsUserActivation, cooldown, invalidArgs, unknownAction, unavailable
+        /// `storage.set` would take the skin's store over its limit.
+        case storageFull
     }
 
     var reply: [String: Any] {
         switch self {
         case .ok: ["ok": true]
+        case .value(let json): json.map { ["ok": true, "value": $0] } ?? ["ok": true]
         case .rejected(let reason): ["ok": false, "reason": reason.rawValue]
         }
     }

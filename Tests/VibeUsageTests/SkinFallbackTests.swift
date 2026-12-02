@@ -108,14 +108,9 @@ import Testing
     /// The line follows the app state: shown while a read is paused, gone
     /// once it resumes. The skin's data never carries the region.
     @Test func thePauseLineFollowsTheStateAndOnlyItNamesTheRegion() throws {
-        let domain = TestPreferences.makeDomain("SkinPauseLine")
-        defer { TestPreferences.remove(domain) }
-        let defaults = try #require(UserDefaults(suiteName: domain))
-        defaults.set(true, forKey: QuotaSelectionPreferences.initializedKey)
-        defaults.set(["codex"], forKey: QuotaSelectionPreferences.selectedIDsKey)
-        let state = AppState(loadConfig: { nil }, quotaDefaults: defaults,
-                             interfaceStyle: InterfaceStylePreference(domain: domain, rollout: .externalTest))
-        state.initializeQuotaProducts()
+        let fixture = SkinFixture()
+        defer { fixture.clean() }
+        let state = fixture.makeState(providers: [.codex])
         #expect(state.quotaCardProviders == [.codex])
         let line = { QuotaStatusText.networkPauseLine(state.rateLimits, enabled: state.quotaCardProviders) }
         state.rateLimits = [ProviderRateLimit(provider: .codex, status: .ok, liveFailure: .egressRegionUnsupported("CN"))]

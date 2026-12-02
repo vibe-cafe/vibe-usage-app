@@ -185,8 +185,9 @@ struct SettingsRenderState: Sendable {
 
     enum CursorFixture: Sendable { case signedOut, waiting, signedIn, expired, failed }
     /// The default panel chosen; the draft chosen with a fixture that timed
-    /// out; the host check failed.
-    enum SkinsFixture: Sendable { case listed, chosen, unsupported }
+    /// out; the host check failed; two imported skins, one of them chosen
+    /// (#196); an imported skin whose files broke and a failed import.
+    enum SkinsFixture: Sendable { case listed, chosen, unsupported, imported, failed }
 
     static let all: [SettingsRenderState] = [
         // 通用 (138a, 139)
@@ -209,6 +210,8 @@ struct SettingsRenderState: Sendable {
         .init(name: "skins", page: .skins, skins: .listed),
         .init(name: "skins-chosen", page: .skins, skins: .chosen),
         .init(name: "skins-unsupported", page: .skins, skins: .unsupported),
+        .init(name: "skins-imported", page: .skins, height: 520, skins: .imported),
+        .init(name: "skins-failed", page: .skins, height: 520, skins: .failed),
         // 订阅配额 (138b, 138f, 140)
         .init(name: "quotas", page: .quotas, height: 560),
         .init(name: "quotas-zcode", page: .quotas, height: 600, expanded: [.zCode]),
@@ -409,8 +412,8 @@ final class SettingsRenderFixture {
         model = SettingsModel(appState: appState)
         model.apiKeyDisplay = "未配置"
         if state.skins != nil {
-            let library = SkinLibrary(root: skinRoot, builtIns: BuiltInSkins.folders(includingFixtures: true),
-                                      interface: .current)
+            let library = SkinLibrary(root: skinRoot.appending(path: "Library"),
+                                      builtIns: BuiltInSkins.folders(includingFixtures: true), interface: .current)
             skinPanel = SkinPanel(appState: appState, library: library, host: skinHost,
                                   appearance: { .dark }, loadTimeout: .milliseconds(1))
         } else {
@@ -437,6 +440,18 @@ final class SettingsRenderFixture {
             case .unsupported:
                 skinHost.failure = .ruleProbe
                 for _ in 0..<200 where !skinPanel.unsupported { try? await Task.sleep(nanoseconds: 2_000_000) }
+            case .imported:
+                await skinPanel.importSkin(at: skinSource("Night", name: "夜间", author: "Lin", version: "1.2.0"))
+                await skinPanel.importSkin(at: skinSource("Bars", name: "长条额度", author: "Hogan", version: "0.3.0"))
+                skinPanel.select("Bars")
+            case .failed:
+                let night = skinSource("Night", name: "夜间", author: "Lin", version: "1.2.0")
+                await skinPanel.importSkin(at: night)
+                try? FileManager.default.removeItem(at: await skinPanel.library.folder(for: "Night").appending(path: "index.html"))
+                await skinPanel.refreshList()
+                let broken = skinRoot.appending(path: "Download/Broken")
+                try? FileManager.default.createDirectory(at: broken, withIntermediateDirectories: true)
+                await skinPanel.importDroppedSkins([broken, night])
             case .listed, nil:
                 break
             }
@@ -453,6 +468,17 @@ final class SettingsRenderFixture {
         case .signedOut, .signedIn, .expired:
             break
         }
+    }
+
+    /// A skin folder to import, with the id `folder`.
+    private func skinSource(_ folder: String, name: String, author: String, version: String) -> URL {
+        let url = skinRoot.appending(path: "Download/\(folder)")
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        let manifest: [String: Any] = ["id": folder, "name": name, "author": author, "version": version,
+                                       "interfaceVersion": 1, "entry": "index.html", "width": 360, "height": 240]
+        try? JSONSerialization.data(withJSONObject: manifest).write(to: url.appending(path: "manifest.json"))
+        try? Data("<p>\(name)</p>".utf8).write(to: url.appending(path: "index.html"))
+        return url
     }
 
     var window: some View {

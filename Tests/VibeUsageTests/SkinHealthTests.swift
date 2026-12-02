@@ -42,6 +42,20 @@ import Testing
         #expect(health.failureCount(skin) == 1)
     }
 
+    @Test(arguments: [(1, 5), (4, 7)])
+    func contentDeliveredAfterWakeGetsBothGracePeriods(delivery: Int, deadline: Int) {
+        var health = SkinHealth()
+        _ = health.handle(.shown, at: at(0))
+        _ = health.handle(.willSleep, at: at(1))
+        let wake = at(60)
+        _ = health.handle(.didWake, at: wake)
+        _ = health.handle(.delivered(skin: skin, generation: 1), at: wake + .seconds(delivery))
+        let due = wake + .seconds(deadline)
+        #expect(health.loadDeadline == due)
+        #expect(health.handle(.loadDeadline(generation: 1), at: due - .milliseconds(1)) == .none)
+        #expect(health.handle(.loadDeadline(generation: 1), at: due) == .fallBack(.loadTimedOut))
+    }
+
     @Test func aFailedEntryNavigationFailsOnlyWhileLoading() {
         var health = SkinHealth()
         _ = health.handle(.delivered(skin: skin, generation: 1), at: at(0))

@@ -64,17 +64,21 @@ struct ActivityReport: Equatable {
     /// The first recorded instant; nil when nothing was recorded. Periods
     /// before it are unknown, later ones without a period were idle.
     let firstRecorded: Date?
+    /// The skin uses the successful read's instant even when a refresh returns this cached report.
+    let coverageEnd: Date
     /// An hourly report summed by local day, for the classic chart, which
     /// asks a single custom day by its day key (the new panel reads that day
     /// by the hour, and switching the style does not read again).
     private var hourlyDays: [String: ActivityTime] = [:]
     private let firstDayKey: String?
 
-    init(_ response: UsageActivity, rangeStart: Date, hourly: Bool, timeZone: TimeZone = .current) {
+    init(_ response: UsageActivity, rangeStart: Date, hourly: Bool, coverageEnd: Date = .now,
+         timeZone: TimeZone = .current) {
         func key(_ iso: String) -> String {
             hourly ? String(iso.prefix(13)) : Formatters.localDayKey(iso, timeZone: timeZone)
         }
         isHourly = hourly
+        self.coverageEnd = coverageEnd
         firstKey = response.firstBucketStart.map(key)
         firstDayKey = response.firstBucketStart.map { Formatters.localDayKey($0, timeZone: timeZone) }
         let start = response.since.flatMap(Formatters.dateFromISO8601) ?? rangeStart

@@ -80,14 +80,14 @@ struct SkinActionTests {
         let refused = SkinActionReceipt.rejected(.needsUserActivation).reply
         #expect(refused["ok"] as? Bool == false && refused["reason"] as? String == "needsUserActivation")
         #expect(SkinActionReceipt.Reason.allCases.map(\.rawValue)
-            == ["needsUserActivation", "cooldown", "invalidArgs", "unknownAction", "unavailable"])
+            == ["needsUserActivation", "cooldown", "invalidArgs", "unknownAction", "unavailable", "storageFull"])
     }
 
-    @Test func everyActionIsACapabilityAndAllButTheTwoPanelOnesNeedAPress() {
+    @Test func everyActionHasACapabilityAndOnlyPanelAndStorageCallsCanSkipAPress() {
         #expect(SkinAction.Name.allCases.map(\.rawValue) == ["resizeHeight", "useDefaultPanel", "openWeb", "setPeriod",
-            "setFilters", "syncUsage", "refreshQuotas", "openSettings", "checkForUpdates", "quit"])
-        #expect(SkinInterface.current.capabilities.isSuperset(of: SkinAction.Name.allCases.map(\.rawValue)))
-        #expect(SkinAction.Name.allCases.filter { !$0.reachesOutside } == [.resizeHeight, .useDefaultPanel])
+            "setFilters", "syncUsage", "refreshQuotas", "openSettings", "checkForUpdates", "quit", "storage.get", "storage.set"])
+        #expect(SkinInterface.current.capabilities.isSuperset(of: SkinAction.Name.allCases.map(\.capability)))
+        #expect(SkinAction.Name.allCases.filter { !$0.reachesOutside } == [.resizeHeight, .useDefaultPanel, .storageGet, .storageSet])
     }
 
     /// Local calendar days, `YYYY-MM-DD`, both included, not after today.

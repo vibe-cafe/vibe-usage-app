@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>新皮肤</title>
+<style>
+  :root { --bg: #131619; --text: #E7EBEE; --dim: rgba(231, 235, 238, .62); }
+  @media (prefers-color-scheme: light) {
+    :root { --bg: #F5F5F7; --text: #1D1D1F; --dim: rgba(29, 29, 31, .62); }
+  }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); }
+  body {
+    box-sizing: border-box; padding: 24px 28px;
+    font: 13px -apple-system, "PingFang SC", sans-serif; -webkit-user-select: none; cursor: default;
+  }
+  .dim { color: var(--dim); }
+  .num { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-variant-numeric: tabular-nums; }
+  #cost { font-size: 44px; font-weight: 300; line-height: 52px; margin-top: 6px; }
+</style>
+</head>
+<body>
+  <div id="period" class="dim">—</div>
+  <div id="cost" class="num">—</div>
+  <div class="dim"><span id="tokens" class="num">—</span> Token</div>
+<script>
+// The data interface: docs/SKIN_DATA_INTERFACE.zh-CN.md in the Vibe Usage app repository.
+const periodNames = { today: '今天', '24h': '24 小时', '7d': '7 天', '30d': '30 天', '90d': '90 天', custom: '自选时段' };
+let data = null;
+// Clicking the amount switches dollars and yuan; the small store keeps the choice across restarts.
+let currency = 'usd';
+
+function render() {
+  if (!data) return;
+  const usage = data.usage;
+  document.getElementById('period').textContent = periodNames[(usage.figuresPeriod || usage.period).id] || '';
+  const total = usage.total;
+  document.getElementById('cost').textContent = !total ? '—'
+    : currency === 'cny' ? '¥' + (total.costUsd * data.meta.cnyPerUsd).toFixed(2) : '$' + total.costUsd.toFixed(2);
+  document.getElementById('tokens').textContent = !total ? '—'
+    : new Intl.NumberFormat('en', { notation: 'compact', maximumSignificantDigits: 3 }).format(total.tokens);
+}
+
+document.getElementById('cost').addEventListener('click', () => {
+  currency = currency === 'usd' ? 'cny' : 'usd';
+  vibeUsage.storage.set('currency', currency);
+  render();
+});
+
+vibeUsage.storage.get('currency').then(receipt => {
+  if (receipt.value === 'usd' || receipt.value === 'cny') currency = receipt.value;
+  render();
+});
+vibeUsage.onUpdate(update => { data = update; render(); });
+data = vibeUsage.data;
+render();
+</script>
+</body>
+</html>

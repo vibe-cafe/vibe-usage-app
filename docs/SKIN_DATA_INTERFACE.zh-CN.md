@@ -5,12 +5,11 @@
 | 键 | 内容 |
 |---|---|
 | `vibeUsage.interfaceVersion` | 接口版本，现在是 `1` |
-| `vibeUsage.capabilities` | 本 App 支持的字段组名和动作名。v1 的字段组是 `meta`、`app`、`account`、`sync`、`usage`、`activity`、`quota`；动作是 `checkForUpdates`、`openSettings`、`openWeb`、`quit`、`refreshQuotas`、`resizeHeight`、`setFilters`、`setPeriod`、`syncUsage`、`useDefaultPanel`。按名字排序。用 `capabilities.includes(名字)` 判断；皮肤清单的 `requires` 也按这个列表核对 |
+| `vibeUsage.capabilities` | 本 App 支持的字段组名和动作名。v1 的字段组是 `meta`、`app`、`account`、`sync`、`usage`、`activity`、`quota`；动作是 `checkForUpdates`、`openSettings`、`openWeb`、`quit`、`refreshQuotas`、`resizeHeight`、`setFilters`、`setPeriod`、`syncUsage`、`useDefaultPanel`，小存储是 `storage`，后续能力随功能上线追加。列表按名字排序。用 `capabilities.includes(名字)` 判断；皮肤清单的 `requires` 也按这个列表核对 |
 | `vibeUsage.data` | 只读快照，结构见下文；收到第一份推送之前是 `null` |
 | `vibeUsage.onUpdate(callback)` | 每收到一份新快照就调用一次 `callback(data)`，见「推送」 |
 | `vibeUsage.action(name, args)` | 请 App 做一件事，返回带回执的 Promise，见「动作」 |
-
-小存储在同一个对象上，随对应功能上线另写。
+| `vibeUsage.storage.get(key)` / `set(key, value)` | 这个皮肤自己的小存储，返回带回执的 Promise，见「小存储」 |
 
 快照只包含面板上本来就有的数字，统一按新版面板的统计口径生成，和用户选的「新版 / 经典」无关。生成快照不会触发任何读取。代码在 `VibeUsage/Models/SkinData.swift`，测试在 `Tests/VibeUsageTests/SkinDataTests.swift`。
 
@@ -42,10 +41,11 @@ if (vibeUsage.data) render(vibeUsage.data);
 | `invalidArgs` | 参数不对 |
 | `unknownAction` | 本 App 没有这个动作，先用 `capabilities.includes(名字)` 判断 |
 | `unavailable` | 当前不可用，例如面板已关闭，或这个页面已被替换 |
+| `storageFull` | 小存储写不下，原来的值保留，见「小存储」 |
 
 ### 两类动作
 
-- **不碰外界的**：`resizeHeight`、`useDefaultPanel`。随时可调，包括页面刚加载时和 `onUpdate` 回调里。
+- **不碰外界的**：`resizeHeight`、`useDefaultPanel`，以及读写小存储。随时可调，包括页面刚加载时和 `onUpdate` 回调里。
 - **会碰外界的**：其余全部动作，`setPeriod`、`setFilters`、`syncUsage`、`refreshQuotas`、`openSettings`、`openWeb`、`checkForUpdates`、`quit`。只有 App 自己看到用户刚操作过皮肤，才会执行：
   - 1 秒内在皮肤里按下鼠标或按键（Esc 和 ⌘ 组合键不算），或者在皮肤弹出的原生菜单里做出选择（下拉框、日期选择）。菜单开着多久都行，以选中的那一刻为准；取消菜单不算。
   - 一次操作里，每种动作最多执行一次：一个按钮可以先后调两个不同的动作，同一个动作第二次会被拒。被拒的调用不占用这次操作。
@@ -61,7 +61,7 @@ App 只认面板里当前这个页面的主框架发来的调用，参数在 App
 | `resizeHeight` | `{ height: 数字 }`，单位 pt | 调整面板高度：不低于 200，不超过屏幕可用高度。连着调用只按最后一次；面板关着时调用，下次打开时生效。调过的高度保留到这个页面被替换 |
 | `useDefaultPanel` | 不传，或 `{}` | 这次打开改用默认面板，下次打开仍是这个皮肤（不取消皮肤选择）。面板关着时返回 `unavailable` |
 | `openWeb` | `{ id: "dashboard" }` 或 `{ id: "leaderboard" }` | 在浏览器打开网页版或排行榜，地址由 App 按当前服务器决定 |
-| `setPeriod` | `{ id: "today" }`，`id` 也可以是 `"24h"`、`"7d"`、`"30d"`、`"90d"`；或 `{ id: "custom", from: "2026-11-03", to: "2026-11-18" }` | 切换周期，和默认面板选周期一样，菜单栏数字跟着变。自定义按本地日界，起止两天都算在内，`from` 不晚于 `to`，都不晚于今天。和当前周期相同（自定义时起止两天都相同）就什么都不做，也不推送 |
+| `setPeriod` | `{ id: "today" }`，`id` 也可以是 `"24h"`、`"7d"`、`"30d"`、`"90d"`；或 `{ id: "custom", from: "2026-11-03", to: "2026-11-18" }` | 切换周期，和默认面板选周期一样，菜单栏数字跟着变。自定义日期只接受 ASCII 数字的公历 `YYYY-MM-DD`，按本地日界，起止两天都算在内，`from` 不晚于 `to`，都不晚于今天。和当前周期相同（自定义时起止两天都相同）就什么都不做，也不推送 |
 | `setFilters` | `{ tools, models, terminals }`，每项是字符串数组，可以只给其中几项 | 设置筛选，值取 `usage.options` 里的 `id`（或当前已生效的值）：工具是来源 id，模型是显示名，终端是电脑名；被打码的 `id` 选中打码后相同的全部模型。没给的项保持不变，空数组表示不筛。有一个值不认识，整次返回 `invalidArgs`，什么都不改。和当前相同就什么都不做。菜单栏不跟筛选变 |
 | `syncUsage` | 不传，或 `{}` | 同步用量，和面板底栏的「同步用量」一样。没链接账号时返回 `unavailable` |
 | `refreshQuotas` | 不传或 `{}`：全部已开启的订阅；`{ provider: "codex" }`：一个订阅，值见 `quota[].provider` | 刷新额度，和面板上的「刷新额度」一样。涉及的订阅有一个正在读，整次返回 `cooldown`；没开启任何订阅、或这个订阅没开启时返回 `unavailable` |
@@ -82,6 +82,29 @@ button.addEventListener('click', async () => {
   const receipt = await vibeUsage.action('openWeb', { id: 'dashboard' });
   if (!receipt.ok) console.warn(receipt.reason);
 });
+```
+
+## 小存储
+
+每个皮肤有一份自己的小存储，用来记用户的选择，比如显示美元还是人民币。页面自己的 `localStorage` 在切换皮肤、退回默认面板、换账号或重启 App 之后就没了，要长期保存请用小存储。代码在 `VibeUsage/Services/Skins/SkinStorage.swift`，测试在 `Tests/VibeUsageTests/SkinStorageTests.swift`。
+
+| 调用 | 回执 |
+|---|---|
+| `vibeUsage.storage.get(key)` | `{ ok: true, value }`；没有这个键时 `value` 是 `null` |
+| `vibeUsage.storage.set(key, value)` | `{ ok: true }`，或 `{ ok: false, reason }` |
+
+- `key` 是字符串。`value` 要能用 `JSON.stringify` 写成 JSON：对象、数组、字符串、数字、布尔、`null`。读回来的是 `JSON.parse` 的结果，所以日期会变成字符串。`undefined`、函数、循环引用、`BigInt` 返回 `invalidArgs`，什么也不写。
+- 存 `null` 等于删除这个键。
+- 每个皮肤的全部键值按一个紧凑 JSON 对象编码，最多 65,536 个 UTF-8 字节（64 KB），包括括号、引号、转义符和分隔符。写入超限时返回 `storageFull`，保留原值。
+- 随时可调，不需要用户刚操作过：页面刚加载时、`onUpdate` 回调里、面板关着时都可以。
+- 页面加载时绑定皮肤、账号和服务器。切换账号或服务器后，旧页面的存储调用返回 `unavailable`，新页面首次读写时清空旧存储。「重置配置」立即清空所有皮肤的存储，即使皮肤功能已关闭。同账号、同服务器重启 App 或升级皮肤都会保留存储。
+- 重新链接时若读不回配置，存储调用暂时返回 `unavailable`，已有数据保留到账号和服务器确认后再按上述规则处理。
+- 「复制为新皮肤」「另存为新皮肤」得到的新皮肤是空存储；删除皮肤时，它的存储一起删除。
+
+```js
+const { value } = await vibeUsage.storage.get('currency');
+const receipt = await vibeUsage.storage.set('currency', 'cny');
+if (!receipt.ok) console.warn(receipt.reason);
 ```
 
 ## 通用约定
@@ -204,6 +227,7 @@ button.addEventListener('click', async () => {
 
 - **`since`**：这个周期里，从这个时刻起的活跃时长都有记录。首条记录早于周期起点时，它等于周期起点；首条记录在周期中间时，它是首条记录的时间，之前的时段不知道；还没有任何记录时为 `null`。
 - **走势里的空与零**：结束时刻不晚于首条记录的时段是 `null`（不知道），之后没有活动的时段是 `0`。没读到活跃时长时，每段都是 `null`。
+- 沿用旧报告时，从报告覆盖终点起才开始的时段，`activeSeconds` 和 `workSeconds` 都是 `null`。
 - 走势的时段取当前周期、不按模型筛选的用量时段；用量没读到或周期里没有用量时，用这个周期完整的时段。所以有模型筛选、或 `usage.figures` 为 `"stale"` 时，它可能和 `usage.series` 的时段不同，请按每段的 `start` / `end` 对齐。
 
 ## `quota`：订阅额度
@@ -307,3 +331,4 @@ button.addEventListener('click', async () => {
 - 项目名和电脑名给真名，和默认面板一致。项目名是项目文件夹的名字。
 - 服务器认不出的模型，名字是工具上报的原始 id；其中像本机路径、网址、邮箱或密钥的部分会被换成 `***`。打码后相同的名字在 `options`、`filters` 和排行里都合成一个值；筛选时传 `***`，等于选中所有打码后为 `***` 的模型。
 - 同步失败只给 `"failed"`，不给错误文字；暂停只给类型化的原因，不给地区。
+- 小存储只存在本机（`~/Library/Application Support/Vibe Usage/Skin Storage/`），不上传；旁边记的是账号和服务器的单向摘要，不是 Key 本身。

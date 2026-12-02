@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SwiftUI
 
@@ -560,6 +561,14 @@ final class AppState {
     private var config: VibeUsageConfig?
     private let loadConfig: () -> VibeUsageConfig?
     var usageServer: UsageServer { UsageServer(config?.apiUrl) }
+    /// A failed readback after linking cannot identify which account owns a skin's store.
+    private(set) var skinStorageScopeKnown = true
+    /// A one-way tag of the linked key and its server, never either value:
+    /// it changes exactly when `usageAccount` would (skins' small store, #196).
+    var accountFingerprint: String {
+        let tag = SHA256.hash(data: Data(((config?.apiKey ?? "") + "\n" + usageServer.baseURL).utf8))
+        return tag.map { String(format: "%02x", $0) }.joined()
+    }
     private let usageFetcher: (UsageServer, String, UsageQueryRange) async throws -> UsageResponse
     /// Server, key, range, filters, and whether to ask for hour periods.
     private let activityFetcher: (UsageServer, String, UsageQueryRange, FilterState, Bool) async throws -> UsageActivity
@@ -759,7 +768,10 @@ final class AppState {
         }
     }
 
-    func applyConfig(_ latest: VibeUsageConfig?) {
+    func applyConfig(_ latest: VibeUsageConfig?, skinStorageScopeKnown: Bool = true) {
+        if self.skinStorageScopeKnown != skinStorageScopeKnown {
+            self.skinStorageScopeKnown = skinStorageScopeKnown
+        }
         if latest == nil || config?.apiKey != latest?.apiKey || usageServer != UsageServer(latest?.apiUrl) {
             // A pending response or cached dashboard belongs to the previous account/server.
             usageFetchGeneration &+= 1
@@ -800,7 +812,8 @@ final class AppState {
         cfg.apiUrl = server.baseURL
         saveConfig(cfg)
 
-        applyConfig(loadConfig())
+        let saved = loadConfig()
+        applyConfig(saved, skinStorageScopeKnown: saved != nil)
         if isConfigured {
             startScheduler()
         }
@@ -1000,8 +1013,9 @@ final class AppState {
             [server = usageServer] in
             await self.waitForLaunchNetwork()
             try Task.checkCancellation()
+            let coverageEnd = self.usageNow()
             let result = try await self.activityFetcher(server, key, range, filters, hourly)
-            return ActivityReport(result, rangeStart: start, hourly: hourly)
+            return ActivityReport(result, rangeStart: start, hourly: hourly, coverageEnd: coverageEnd)
         } finished: { [weak self] report in
             guard let self else { return }
             self.expireHourlyResults()
@@ -1151,9 +1165,10 @@ final class AppState {
             guard let self else { return }
             await self.waitForLaunchNetwork()
             guard !Task.isCancelled else { return }
+            let coverageEnd = self.usageNow()
             let result = try? await self.activityFetcher(server, key, range, filters, hourly)
             guard !Task.isCancelled else { return }
-            self.activity = result.map { ActivityReport($0, rangeStart: start, hourly: hourly) }
+            self.activity = result.map { ActivityReport($0, rangeStart: start, hourly: hourly, coverageEnd: coverageEnd) }
             self.activityTask = nil
         }
     }

@@ -367,10 +367,15 @@ final class SettingsModel {
         relink.cancel()
     }
 
-    func resetConfig(configPath: URL = ConfigManager.configFile) {
+    func resetConfig() {
+        resetConfig(configPath: ConfigManager.configFile, skinStorage: SkinStorage())
+    }
+
+    func resetConfig(configPath: URL, skinStorage: SkinStorage) {
         try? FileManager.default.removeItem(at: configPath)
         // The local sync summaries go with the app's data.
         appState.syncHistory.clear()
+        skinStorage.removeAll()
 
         appState.applyConfig(nil)
         apiKeyDisplay = "未配置"
