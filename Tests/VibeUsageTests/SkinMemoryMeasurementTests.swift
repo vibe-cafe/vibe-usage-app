@@ -1,25 +1,25 @@
 import AppKit
+import Darwin
 import WebKit
+import XCTest
+@testable import VibeUsage
 
-/// Run in a GUI login. Keep the window and its navigation delegate alive across orderOut.
-@main @MainActor
-private enum SkinMemoryMeasurement {
-    static func main() {
-        let args = Array(CommandLine.arguments.dropFirst())
-        guard args.isEmpty || args == ["--smoke"] else { fail("usage: measure-skin-memory [--smoke]") }
-        let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
-        Task { @MainActor in
-            do {
-                try await measure(smoke: !args.isEmpty)
-                exit(0)
-            } catch { fail(String(describing: error)) }
+@MainActor
+final class SkinMemoryMeasurementTests: XCTestCase {
+    func testMeasureSkinMemory() async throws {
+        guard let value = ProcessInfo.processInfo.environment["VIBE_USAGE_TEST_SKIN_MEMORY"] else {
+            throw XCTSkip("Set VIBE_USAGE_TEST_SKIN_MEMORY to the number of hidden seconds in a GUI login.")
         }
-        app.run()
-    }
+        guard let hiddenSeconds = Int(value), hiddenSeconds > 0 else {
+            throw MeasurementError("VIBE_USAGE_TEST_SKIN_MEMORY must be a positive integer.")
+        }
 
-    static func measure(smoke: Bool) async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let app = NSApplication.shared
+        let previousPolicy = app.activationPolicy()
+        app.setActivationPolicy(.accessory)
+        defer { app.setActivationPolicy(previousPolicy) }
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("skin-memory-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
         let host = SkinHost(store: { WKContentRuleListStore(url: directory) })
@@ -29,7 +29,8 @@ private enum SkinMemoryMeasurement {
                               backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.title = "Vibe Usage · Skin memory fixture"
-        window.contentView = surface.webView
+        let view = surface.webView
+        window.contentView = view
         window.center()
         window.orderFrontRegardless()
         defer {
@@ -37,31 +38,61 @@ private enum SkinMemoryMeasurement {
             window.close()
             withExtendedLifetime(surface) {}
         }
+
         report("Waiting for the visible fixture")
+        // Load into a window WebKit already sees as visible, as the panel does.
+        guard windowVisible(window, within: .seconds(5)) else {
+            throw MeasurementError("Fixture window is not visible. Run the measurement in a GUI login.")
+        }
         let html = """
             <style>body{background:#181818;color:white;font:24px system-ui}</style><p>Fixture · 42</p><canvas></canvas>
             <script>document.querySelector('canvas').getContext('2d').fillRect(0,0,240,32);
             document.title='ready';</script>
             """
         try surface.load(entry: "index.html", files: ["index.html": SkinResource(mimeType: "text/html", data: Data(html.utf8))])
-        let deadline = ContinuousClock.now + .seconds(10)
-        while surface.webView.title != "ready" && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        guard surface.webView.title == "ready" else { throw MeasurementError("fixture did not render within 10 s") }
+        try await SkinWebKitFixture.waitForTitle("ready", in: view)
         try await Task.sleep(for: .seconds(5))
-        guard window.isVisible, window.occlusionState.contains(.visible) else { throw MeasurementError("fixture window is not visible") }
+        // Deliver the events queued while settling and confirm the window stayed visible.
+        guard windowVisible(window, within: .zero) else {
+            throw MeasurementError("Fixture window stopped being visible while settling.")
+        }
+
         var previous: [String: pid_t] = [:]
-        try record("visible", surface.webView, previous: &previous)
+        try record("visible", view, previous: &previous)
         window.orderOut(nil)
-        guard !window.isVisible else { throw MeasurementError("fixture window did not hide") }
-        try record("just-hidden", surface.webView, previous: &previous)
-        try await Task.sleep(for: .seconds(smoke ? 1 : 3600))
-        guard !window.isVisible else { throw MeasurementError("fixture window was reopened") }
-        try record(smoke ? "hidden-1s-smoke" : "hidden-60min", surface.webView, previous: &previous)
+        let clock = ContinuousClock()
+        let hiddenSince = clock.now
+        guard !window.isVisible else { throw MeasurementError("Fixture window did not hide.") }
+        try record("just-hidden", view, previous: &previous)
+
+        var elapsed = 0
+        while elapsed < hiddenSeconds {
+            elapsed += min(600, hiddenSeconds - elapsed)
+            try await clock.sleep(until: hiddenSince + .seconds(elapsed))
+            guard !window.isVisible else { throw MeasurementError("Fixture window was reopened.") }
+            let phase = switch elapsed {
+            case 1: "hidden-1s-smoke"
+            case 3600: "hidden-60min"
+            default: "hidden-\(elapsed)s"
+            }
+            try record(phase, view, previous: &previous)
+        }
     }
 
-    static func record(_ phase: String, _ view: WKWebView, previous: inout [String: pid_t]) throws {
+    /// XCTest does not dequeue the AppKit events that carry occlusion changes.
+    private func windowVisible(_ window: NSWindow, within limit: Duration) -> Bool {
+        let end = ContinuousClock.now + limit
+        repeat {
+            while let event = NSApp.nextEvent(matching: .any, until: Date(timeIntervalSinceNow: 0.05), inMode: .default,
+                                             dequeue: true) {
+                NSApp.sendEvent(event)
+            }
+            if window.isVisible, window.occlusionState.contains(.visible) { return true }
+        } while ContinuousClock.now < end
+        return false
+    }
+
+    private func record(_ phase: String, _ view: WKWebView, previous: inout [String: pid_t]) throws {
         let roles = [("WebContent", "_webProcessIdentifier"), ("Networking", "_networkProcessIdentifier"),
                      ("GPU", "_gpuProcessIdentifier")]
         var rss: UInt64 = 0
@@ -90,14 +121,14 @@ private enum SkinMemoryMeasurement {
         report("\(phase) MiB | \(fields.joined(separator: " | ")) | total rss=\(mib(rss)) phys_footprint=\(mib(footprint))")
     }
 
-    static func mib(_ bytes: UInt64) -> String { String(format: "%.2f", Double(bytes) / 1_048_576) }
-    static func report(_ line: String) { print(line); fflush(nil) }
-    static func fail(_ reason: String) -> Never {
-        FileHandle.standardError.write(Data("Skin memory measurement failed: \(reason)\n".utf8))
-        exit(1)
+    private func mib(_ bytes: UInt64) -> String { String(format: "%.2f", Double(bytes) / 1_048_576) }
+
+    private func report(_ line: String) {
+        print(line)
+        fflush(nil)
     }
 
-    struct MeasurementError: Error, CustomStringConvertible {
+    private struct MeasurementError: Error, CustomStringConvertible {
         let description: String
         init(_ description: String) { self.description = description }
     }

@@ -94,7 +94,6 @@ vibe-usage-app/                    # SwiftUI macOS menu bar app (SPM, Swift 6, m
 │       ├── SkinAuthorGuide.zh-CN.md # The guide's template; docs/SKIN_DATA_INTERFACE.zh-CN.md is bundled and appended as is
 │       └── cli-bootstrap.mjs      # CLI launcher — byte-for-byte copy of vibe-usage-windows src-tauri/resources/
 ├── scripts/
-│   ├── measure-skin-memory.swift  # Standalone AppKit fixture, visible / just hidden / hidden for one hour, RSS and phys_footprint
 │   ├── skin-lockdown-regression.sh # The one command for the skin lockdown regression (CI, release Mac, developers)
 │   ├── build-app.sh               # Build + sign + notarize pipeline; supports --universal / --arch; bundles + checks Node
 │   ├── bundled-node.env           # Pinned Node.js version + both darwin tar.xz SHA256s
@@ -105,6 +104,7 @@ vibe-usage-app/                    # SwiftUI macOS menu bar app (SPM, Swift 6, m
 │   └── generate-appcast.sh        # Generate and validate the stable or preview Sparkle feeds
 ├── Tests/VibeUsageTests/
 │   ├── SkinHostTests.swift        # Receipt, navigation, configuration and loopback socket tests
+│   ├── SkinMemoryMeasurementTests.swift # Opt-in (#187): visible, just hidden and periodic WebKit RSS and phys_footprint
 │   ├── SkinWebKitTests.swift      # Opt-in WebKit controls, per-view isolation, local fixture rendering, the fixture skin reading pushed snapshots, the 「全部数据」 skin drawing every field in six states, the real heartbeat (a page stuck in a loop, a load timeout while hidden), action receipts from real calls, the 「全部数据」 skin's action buttons, the small store and a template skin with real calls, the guide's example in a real preview (`VIBE_USAGE_TEST_SKIN_GUIDE_PACKAGE=<folder or zip>` checks an AI's first output instead), the 「极简」 skin's tightest allowance, period labels and its four bundled font faces loading from `vuskin://`
 │   ├── SkinLibraryTests.swift     # Folder and ZIP imports, loads and library operations using temporary fixtures; built-in skins keep their folders; a copy of 「极简」 carries its fonts and OFL.txt
 │   ├── SkinManagementTests.swift  # The 皮肤 page's operations on temporary folders: import and its reasons, the same-id question, copies, delete, template, Finder, broken skins, a refused Trash
@@ -143,8 +143,7 @@ VIBE_USAGE_TEST_SKIN_WEBKIT=1 VIBE_USAGE_TEST_SKIN_MENU_BY_HAND=1 swift test --d
 VIBE_USAGE_SKINS=1 swift run             # Debug build with web skins switched on (皮肤 page, built-in skins and Debug fixtures)
 ./scripts/skin-lockdown-regression.sh    # Skin lockdown regression, Release build, GUI login; extra arguments go to swift test
 VIBE_USAGE_TEST_SKIN_LINK_PREVIEW_BY_HAND=1 swift test -c release --filter SkinLockdownRegressionTests/testLinkPreviewByHand   # Force click both links within 30 s
-xcrun swiftc -swift-version 6 -parse-as-library VibeUsage/Services/Skins/Skin{Host,LoopbackPort,Resources,Surface,Actions,Bridge,Package,Zip}.swift scripts/measure-skin-memory.swift -o .build/measure-skin-memory
-.build/measure-skin-memory               # GUI login; --smoke uses a one-second hidden sample
+VIBE_USAGE_TEST_SKIN_MEMORY=3600 swift test --disable-sandbox --filter SkinMemoryMeasurementTests   # GUI login, one line every 10 min while hidden (1 for a one-second smoke test)
 VIBE_USAGE_RENDER_PANEL=1 swift test --filter PanelSnapshotTests   # Off-screen PNGs of the new panel, one per design id, in .build/screenshots/panel/
 VIBE_USAGE_RENDER_SKIN_FALLBACK=<dir> swift test --filter SkinFallbackRenderTests   # The base panels' notice after a skin failed, a skin panel with and without the pause line
 VIBE_USAGE_RENDER_SKIN_PREVIEW=<dir> swift test --disable-sandbox --filter SkinPreviewRenderTests   # Preview window with and without diagnostics
