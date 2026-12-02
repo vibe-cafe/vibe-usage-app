@@ -3,6 +3,10 @@ import AppKit
 enum DashboardOpenRequest {
     case activation, reopen
 
+    static func statusItemClickRequiresActivation(dashboardIsUnobstructed: Bool) -> Bool {
+        !dashboardIsUnobstructed
+    }
+
     func canPresent(showInDock: Bool, policy: NSApplication.ActivationPolicy, unobstructed: Bool) -> Bool {
         // A pinned Dock icon (or opening the bundle again in Finder) can send
         // a reopen even when the app normally runs as an accessory.
