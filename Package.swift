@@ -19,6 +19,7 @@ let package = Package(
             exclude: ["Info.plist"],
             resources: [
                 .process("Resources"),
+                .copy("../docs/SKIN_DATA_INTERFACE.zh-CN.md"),
                 // Copied as a tree: every skin keeps its own folder, so their
                 // `manifest.json` files never collide (`.process` flattens).
                 .copy("BuiltInSkins")

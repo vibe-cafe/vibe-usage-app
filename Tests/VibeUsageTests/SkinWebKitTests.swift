@@ -357,6 +357,48 @@ final class SkinWebKitTests: XCTestCase {
         throw SkinWebKitFixture.FixtureError.title(nil)
     }
 
+    /// #200: show the copied example and the reference skin in verified preview surfaces.
+    /// An optional first AI output (folder or ZIP) can run against the same fictional $12.50.
+    func testAuthorGuidePreviewRendersTheSharedExample() async throws {
+        let host = try SkinWebKitFixture.makeHost(in: directory)
+        let library = SkinLibrary(root: directory.appending(path: "Library"),
+                                  builtIns: BuiltInSkins.folders(includingFixtures: false), interface: .current)
+        let example = try await CopiedSkinGuide.importExample(into: library, at: directory.appending(path: "Example"))
+        let payload = try SkinInterface.current.json(SkinAuthorGuide.example)
+        func preview(_ package: SkinPackage) async throws -> SkinSurface {
+            let surface = try await host.prepare()
+            var ready = false
+            surface.onPageEvent = { if $0 == .ready { ready = true } }
+            try surface.show(package, preview: true)
+            try await Self.wait { ready }
+            surface.deliver(payload)
+            try await Self.wait {
+                (try? await surface.webView.evaluateJavaScript("vibeUsage.data !== null") as? Bool) == true
+            }
+            return surface
+        }
+
+        let sample = try await preview(example)
+        let cost = try await sample.webView.evaluateJavaScript("document.querySelector('output').innerText")
+        XCTAssertEqual(cost as? String, "$12.50")
+
+        let reference = try await preview(library.load(AllDataSkin.id))
+        let shown = try await reference.webView.evaluateJavaScript("""
+            JSON.stringify(Array.from(document.querySelectorAll('#rows tr[data-path]'),
+              row => [row.cells[0].innerText, JSON.parse(row.cells[1].innerText)]))
+            """)
+        let rows = try AllDataSkin.rows(XCTUnwrap(shown as? String))
+        XCTAssertNil(AllDataSkin.mismatch(rows, payload))
+
+        if let path = ProcessInfo.processInfo.environment["VIBE_USAGE_TEST_SKIN_GUIDE_PACKAGE"] {
+            let result = try await library.importSkin(at: URL(fileURLWithPath: path))
+            guard case .installed(let manifest) = result else { return XCTFail("Expected a new skin id") }
+            let firstOutput = try await preview(library.load(manifest.id))
+            let body = try await firstOutput.webView.evaluateJavaScript("document.body.innerText")
+            XCTAssertTrue(try XCTUnwrap(body as? String).contains("$12.50"))
+        }
+    }
+
     /// #193: the shipped 「全部数据（开发参考）」 skin, loaded by the panel
     /// through the real host, draws one row per field of the snapshot it was
     /// pushed, with its value, in each of the six states.
