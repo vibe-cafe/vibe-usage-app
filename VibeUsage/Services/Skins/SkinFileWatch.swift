@@ -75,8 +75,11 @@ final class SkinFileWatch {
                 guard let dir = fdopendir(reader) else { close(reader); return }
                 defer { closedir(dir) }
                 while let entry = readdir(dir) {
-                    let name = withUnsafeBytes(of: entry.pointee.d_name) {
-                        String(decoding: $0.prefix(Int(entry.pointee.d_namlen)), as: UTF8.self)
+                    // Copy the record first: the closure must not capture the pointer.
+                    let record = entry.pointee
+                    let length = Int(record.d_namlen)
+                    let name = withUnsafeBytes(of: record.d_name) {
+                        String(decoding: $0.prefix(length), as: UTF8.self)
                     }
                     if !name.hasPrefix("."), name != "__MACOSX" {
                         visit(path + "/" + name, name: name, parent: fd)
