@@ -67,7 +67,7 @@ struct PopoverView: View {
                         Text("用量同步（可选）")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(Color(white: 0.72))
-                        Text("登录 Vibe Usage 后可同步 Token 与查看统计；不影响上方订阅配额。")
+                        Text(appState.showQuotaSection ? "登录 Vibe Usage 后可同步 Token 与查看统计；不影响上方订阅配额。" : "登录 Vibe Usage 后可同步 Token 与查看统计。")
                             .font(.system(size: 11))
                             .foregroundStyle(Color(white: 0.42))
                     }
