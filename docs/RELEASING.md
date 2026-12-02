@@ -253,7 +253,10 @@ Continue shipping stable releases from `main` during the trial. Both channels
 use the same app binary. Selecting 「设置 → 关于 → 更新 → 预览版」 enables skins
 immediately. Selecting 「稳定版」 hides skins and restores the user's base panel.
 After about a week of use by heavy users, the maintainer can promote skins
-to everyone by setting `AppConfig.skinsReleased` to `true`. To withdraw skins,
+to everyone by setting `AppConfig.skinsReleased` to `true`, with the same
+checks on its candidate SHA as the first rollout: the regression command,
+the Force Touch test and a manual **Skin lockdown** dispatch with both jobs
+passing. To withdraw skins,
 set both flags to `false` and ship a higher `CFBundleVersion` to affected users.
 
 ## Production release
