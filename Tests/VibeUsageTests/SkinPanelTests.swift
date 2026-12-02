@@ -169,6 +169,7 @@ final class SkinPanelFixture {
     final class Reads {
         var usage = 0
         var activity = 0
+        var activeSeconds: (FilterState) -> Int = { _ in 60 }
         /// Holds the activity answer until opened.
         var activityGate: AsyncGate?
         /// Holds the usage answer until opened.
@@ -240,10 +241,11 @@ final class SkinPanelFixture {
                 let rows = reads.rows?(range) ?? [Self.bucket(at: now)]
                 return UsageResponse(buckets: rows, hasAnyData: true, names: nil)
             },
-            activityFetcher: { _, _, _, _, _ in
+            activityFetcher: { _, _, _, filters, _ in
                 reads.activity += 1
                 await reads.activityGate?.wait()
-                return UsageActivity(activeSeconds: 60, workSeconds: 60, parallel: 1, series: [],
+                let seconds = reads.activeSeconds(filters)
+                return UsageActivity(activeSeconds: seconds, workSeconds: seconds, parallel: 1, series: [],
                                      firstBucketStart: "2020-01-01T00:00:00Z")
             },
             quotaDefaults: defaults, zCodeAPIKeyStore: NoZCodeKeyStore(),

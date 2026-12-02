@@ -152,7 +152,9 @@ final class SkinPanel {
     /// Every skin the 皮肤 page lists, by name.
     private(set) var skins: [SkinManifest] = []
     /// `.loading` shows the native background with the view hidden; `.base` the base panel.
-    private(set) var phase: Phase = .base
+    private(set) var phase: Phase = .base {
+        didSet { appState.skinOwnsPanel = phase != .base }
+    }
     /// The view on screen or loading. Held for as long as it is shown: the
     /// web view keeps its delegates weakly.
     private(set) var surface: (any SkinPanelSurface)?

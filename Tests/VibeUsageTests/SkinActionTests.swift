@@ -111,12 +111,25 @@ struct SkinActionTests {
         for (from, to) in [("2026-11-18", "2026-11-03"), ("2026-12-01", "2026-12-03"), ("2026-02-30", "2026-03-01"),
                            ("2025-02-29", "2025-03-01"), ("2026-11-3", "2026-11-18"), ("2026/11/03", "2026-11-18"),
                            ("20261103", "2026-11-18"), ("２０２６-11-03", "2026-11-18"), ("2026-11-03T00:00", "2026-11-18"),
-                           ("2026-00-10", "2026-11-18"), ("+026-11-03", "2026-11-18")] {
+                           ("2026-00-10", "2026-11-18"), ("+026-11-03", "2026-11-18"),
+                           ("2026-1\u{0301}1-03", "2026-11-18"), ("2026-11-03", "2026-11-１８")] {
             #expect(parse(from, to) == .failure(.invalidArgs), "\(from) \(to)")
         }
         #expect(parse("2026-11-03", nil) == .failure(.invalidArgs))
         #expect(parse(nil, "2026-11-03") == .failure(.invalidArgs))
         #expect(parse(20261103, "2026-11-18") == .failure(.invalidArgs))
+    }
+
+    @Test func aCustomPeriodUsesGregorianDatesInTheUsersTimeZoneWithABuddhistCalendar() throws {
+        var buddhist = Calendar(identifier: .buddhist)
+        buddhist.timeZone = try #require(TimeZone(identifier: "Asia/Bangkok"))
+        let midnight = try #require(ISO8601DateFormatter().date(from: "2026-12-01T17:00:00Z"))
+        let args = ["id": "custom", "from": "2026-12-02", "to": "2026-12-02"]
+        func parse(at instant: Date) -> Result<SkinAction, SkinActionReceipt.Reason> {
+            SkinAction.parse(["name": "setPeriod", "args": args], today: instant, calendar: buddhist)
+        }
+        #expect(parse(at: midnight) == .success(.setPeriod(.custom(from: midnight, to: midnight))))
+        #expect(parse(at: midnight.addingTimeInterval(-1)) == .failure(.invalidArgs))
     }
 
     @Test func cooldownsLastFifteenSecondsFromAcceptanceAndAreSharedPerSubscription() {
@@ -511,6 +524,55 @@ struct SkinActionTests {
 
     // MARK: setFilters
 
+    @Test(arguments: [false, true])
+    func skinToolFiltersApplyToUsageAndActivityAfterLeavingACodexDetail(cachedOverview: Bool) async throws {
+        let f = SkinPanelFixture(providers: [.codex, .claudeCode])
+        defer { f.clean() }
+        let now = f.inputs.now
+        f.reads.rows = { _ in [
+            SkinPanelFixture.bucket(at: now, source: "codex", cost: 1),
+            SkinPanelFixture.bucket(at: now, source: "claude-code", cost: 4),
+        ] }
+        f.reads.activeSeconds = { filters in
+            if filters.sources == ["codex"] { return 10 }
+            if filters.sources == ["claude-code"] { return 40 }
+            return 50
+        }
+        await f.panel.refreshList()
+        f.panel.panelWillOpen()
+        f.state.rateLimitPanelVisibilityChanged(visible: true)
+        if cachedOverview {
+            await f.state.fetchUsageData()
+            try await waitForDashboard { f.state.activity?.summary?.activeSeconds == 50 }
+        }
+        f.state.modernPanel.selectedSubscription = .codex
+        if !cachedOverview { await f.state.fetchUsageData() }
+        try await waitForDashboard { f.state.activity?.summary?.activeSeconds == 10 }
+        let readsBeforeSwitch = f.reads.activity
+
+        f.panel.select(SkinPanelFixture.narrow)
+        try await waitForDashboard { f.host.surfaces.first?.shown != nil }
+        let surface = try #require(f.host.surfaces.first)
+        surface.onPageEvent?(.ready)
+        let first = try #require(try surface.lastData()["activity"] as? [String: Any])
+        #expect(first["available"] as? Bool == cachedOverview)
+        #expect(first["activeSeconds"] as? Int == (cachedOverview ? 50 : nil))
+        #expect(f.reads.activity == readsBeforeSwitch)
+        f.user.send(.pressed)
+        #expect(surface.call("setFilters", ["tools": ["claude-code"]]) == .ok)
+        try await settlePushes(f, on: surface)
+        let data = try surface.lastData()
+        let usage = try #require(data["usage"] as? [String: Any])
+        #expect((usage["filters"] as? [String: [String]])?["tools"] == ["claude-code"])
+        #expect((usage["total"] as? [String: Any])?["costUsd"] as? Double == 4)
+        #expect((data["activity"] as? [String: Any])?["activeSeconds"] as? Int == 40)
+        #expect(f.reads.usage == 1 && f.reads.activity == readsBeforeSwitch + 1)
+
+        #expect(surface.call("useDefaultPanel") == .ok)
+        #expect(f.state.modernPanel.selectedSubscription == .codex)
+        #expect(f.state.activity?.summary?.activeSeconds == 10)
+    }
+
     @Test func setFiltersTakesOptionsCheckedTogetherAndKeepsTheProjectsAndTheMenuBar() async throws {
         let f = SkinPanelFixture()
         defer { f.clean() }
@@ -773,7 +835,9 @@ struct SkinActionTests {
 
     /// `YYYY-MM-DD` of a local day.
     private static func text(_ day: Date) -> String {
-        let parts = Calendar.current.dateComponents([.year, .month, .day], from: day)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let parts = calendar.dateComponents([.year, .month, .day], from: day)
         return String(format: "%04d-%02d-%02d", parts.year!, parts.month!, parts.day!)
     }
 

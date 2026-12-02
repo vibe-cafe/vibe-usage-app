@@ -64,7 +64,7 @@ enum SkinAction: Equatable {
             guard let id = fields?["id"] as? String, let page = SkinWebPage(rawValue: id) else { return .failure(.invalidArgs) }
             return .success(.openWeb(page))
         case .setPeriod:
-            guard let period = SkinPeriod(fields, today: today, calendar: calendar) else { return .failure(.invalidArgs) }
+            guard let period = SkinPeriod(fields, today: today, timeZone: calendar.timeZone) else { return .failure(.invalidArgs) }
             return .success(.setPeriod(period))
         case .setFilters:
             guard let change = SkinFilterChange(fields) else { return .failure(.invalidArgs) }
@@ -115,12 +115,14 @@ enum SkinPeriod: Equatable {
         "today": .today, "24h": .oneDay, "7d": .sevenDays, "30d": .thirtyDays, "90d": .ninetyDays,
     ]
 
-    init?(_ fields: [String: Any]?, today: Date, calendar: Calendar) {
+    init?(_ fields: [String: Any]?, today: Date, timeZone: TimeZone) {
         guard let id = fields?["id"] as? String else { return nil }
         if let range = Self.quickIDs[id] {
             self = .quick(range)
             return
         }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
         guard id == "custom", let from = Self.day(fields?["from"], calendar), let to = Self.day(fields?["to"], calendar),
               !(to < from), !(calendar.startOfDay(for: today) < to) else { return nil }
         self = .custom(from: from, to: to)
@@ -130,11 +132,10 @@ enum SkinPeriod: Equatable {
     private static func day(_ value: Any?, _ calendar: Calendar) -> Date? {
         guard let text = value as? String else { return nil }
         let parts = text.split(separator: "-", omittingEmptySubsequences: false)
-        guard parts.map(\.count) == [4, 2, 2], parts.allSatisfy({ $0.allSatisfy { ("0"..."9").contains($0) } }) else {
-            return nil
-        }
-        let numbers = parts.compactMap { Int($0) }
-        let asked = DateComponents(year: numbers[0], month: numbers[1], day: numbers[2])
+        guard parts.map(\.count) == [4, 2, 2],
+              parts.allSatisfy({ $0.allSatisfy { $0.isASCII && $0.isNumber } }),
+              let year = Int(parts[0]), let month = Int(parts[1]), let day = Int(parts[2]) else { return nil }
+        let asked = DateComponents(year: year, month: month, day: day)
         // `date(from:)` rolls 02-30 over into March: the day must read back the same.
         guard let date = calendar.date(from: asked),
               calendar.dateComponents([.year, .month, .day], from: date) == asked else { return nil }

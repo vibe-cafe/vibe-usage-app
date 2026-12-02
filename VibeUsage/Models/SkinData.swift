@@ -289,11 +289,15 @@ extension AppState {
                       lastSuccessAt: lastSuccessfulSyncAt)
     }
 
+    var skinUsageFilters: UsagePanelFilters {
+        UsagePanelFilters(sources: filters.sources, models: filters.models, hostnames: filters.hostnames)
+    }
+
     func skinUsage(at now: Date) -> SkinData.Usage {
         // Every read that ends counts, as for the new panel: a failed refresh
         // of figures already shown changes no other value an observer sees.
         _ = usageReadsFinished
-        let filters = modernPanel.usageFilters(self.filters, enabled: quotaCardProviders)
+        let filters = skinUsageFilters
         let range = currentQueryRange
         let loading = isLoadingData || isUsageReadPending
         let current = usageDisplaySnapshot(filters: filters, now: now)
@@ -346,7 +350,7 @@ extension AppState {
     }
 
     func skinActivity(at now: Date) -> SkinData.Activity {
-        let filters = modernPanel.usageFilters(self.filters, enabled: quotaCardProviders)
+        let filters = skinUsageFilters
         let period = UsagePlotGrid(dataRange: currentQueryRange, now: now, calendar: .current)
         // The new panel's activity slots; the period's own when usage has none.
         let grid = activityPlotGrid(filters: filters, now: now) ?? period
