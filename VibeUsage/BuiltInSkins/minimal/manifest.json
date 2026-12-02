@@ -1,10 +1,10 @@
 {
   "id": "vibe-usage.minimal",
-  "name": "极简（草稿）",
+  "name": "极简",
   "author": "Vibe Usage",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "interfaceVersion": 1,
   "entry": "index.html",
   "width": 360,
-  "height": 240
+  "height": 244
 }

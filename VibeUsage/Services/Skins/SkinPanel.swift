@@ -46,7 +46,7 @@ final class SkinFeature {
 /// Skins that ship inside the app, each in its own folder under
 /// `BuiltInSkins/` (copied as a tree, see Package.swift).
 enum BuiltInSkins {
-    /// Folder by skin id: the draft minimal skin and 「全部数据（开发参考）」,
+    /// Folder by skin id: the minimal skin (「极简」) and 「全部数据（开发参考）」,
     /// which reads every field of the interface (`fields.js`).
     static let shipped = ["vibe-usage.minimal": "minimal", "vibe-usage.all-data": "all-data"]
     /// Test fixtures, equal height and different widths; listed in Debug builds only.

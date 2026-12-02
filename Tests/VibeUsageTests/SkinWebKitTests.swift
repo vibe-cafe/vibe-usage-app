@@ -399,6 +399,198 @@ final class SkinWebKitTests: XCTestCase {
         }
     }
 
+    private func openMinimalSkin() async throws -> SkinSurface {
+        let host = try SkinWebKitFixture.makeHost(in: directory)
+        let library = SkinLibrary(root: directory.appending(path: "Library"),
+                                  builtIns: BuiltInSkins.folders(includingFixtures: false), interface: .current)
+        let package = try await library.load("vibe-usage.minimal")
+        let surface = try await host.prepare()
+        var ready = false
+        surface.onPageEvent = { if $0 == .ready { ready = true } }
+        try surface.show(package)
+        try await Self.wait { ready }
+        XCTAssertEqual(surface.webView.url?.scheme, "vuskin")
+        return surface
+    }
+
+    /// Read the visible labels in the same script turn as the real bridge's update.
+    private func minimalLabels(_ ids: [String], after data: SkinData, on surface: SkinSurface) async throws -> [String] {
+        let payload = try SkinInterface.current.json(data)
+        let result = try await surface.webView.callAsyncJavaScript(SkinBridge.deliver + """
+
+            return ids.map(id => document.getElementById(id))
+              .filter(element => element.getClientRects().length && element.textContent)
+              .map(element => element.textContent);
+            """, arguments: ["ids": ids, "payload": String(decoding: payload, as: UTF8.self)], contentWorld: .page)
+        return try XCTUnwrap(result as? [String])
+    }
+
+    func testMinimalSkinShowsTightestQuotaAcrossSubscriptions() async throws {
+        let surface = try await openMinimalSkin()
+        var data = SkinAuthorGuide.example
+        func meter(_ label: String, used: Double?) -> SkinData.Meter {
+            .init(id: label, label: label, utilization: used, resetsAt: nil, windowSeconds: nil,
+                  expectedUtilization: nil, breakdown: [])
+        }
+        var claude = data.quota[0]
+        claude.name = "Claude"
+        claude.meters = [meter("5h", used: 34), meter("7d", used: 41)]
+        claude.modelMeters = [meter("Fable", used: 78)]
+        claude.tightestMeterId = "Fable"
+        var codex = claude
+        codex.provider = "codex"
+        codex.name = "Codex"
+        codex.meters = [meter("5h", used: 12), meter("7d", used: 21)]
+        codex.modelMeters = []
+        codex.tightestMeterId = "7d"
+        data.quota = [codex, claude]
+
+        let ids = ["quota-name", "quota-window", "quota-number", "quota-unit", "quota-word", "quota-text"]
+        func expectQuota(_ expected: [String], also: [String] = [], line: UInt = #line) async throws {
+            let shown = try await minimalLabels(ids + also, after: data, on: surface)
+            XCTAssertEqual(shown, expected, line: line)
+        }
+        try await expectQuota(["Claude", "Fable", "78", "%", "已用"])
+        data.meta.quotaDisplayMode = .remaining
+        try await expectQuota(["Claude", "Fable", "22", "%", "剩余"])
+
+        data.quota[0].meters[1].utilization = 78  // Equal utilization, Codex is first in Settings.
+        try await expectQuota(["Codex", "7d", "22", "%", "剩余"])
+        data.quota[0].meters[1].utilization = nil
+        data.quota[0].meters[1].resetsAt = data.meta.generatedAt.addingTimeInterval(-60)
+        data.quota[0].tightestMeterId = "5h"
+        try await expectQuota(["Claude", "Fable", "22", "%", "剩余"])
+
+        var expired = data.quota[0]
+        expired.meters.removeFirst()
+        expired.tightestMeterId = nil
+        expired.alert.comment = "已重置"
+        data.quota = [expired]
+        try await expectQuota(["Codex", "—"])
+
+        data.quota = [codex, claude]
+        data.quota[0].meters = []
+        data.quota[0].tightestMeterId = nil
+        data.quota[0].read.reason = .limitReached
+        data.quota[0].alert.tone = .red
+        try await expectQuota(["Codex", "已用完"])
+
+        let now = data.meta.generatedAt
+        data.meta.quotaDisplayMode = .used
+        data.quota = [codex, claude]
+        data.quota[0].meters = [
+            .init(id: "5h", label: "5h", utilization: 60, resetsAt: now.addingTimeInterval(12_600),
+                  windowSeconds: 18_000, expectedUtilization: 30, breakdown: []),
+            .init(id: "7d", label: "7d", utilization: 80, resetsAt: now.addingTimeInterval(30_240),
+                  windowSeconds: 604_800, expectedUtilization: 95, breakdown: [])
+        ]
+        data.quota[0].alert = .init(tone: .red, comment: "超额 30%")
+        try await expectQuota(["Codex", "5h", "60", "%", "已用", "3 小时 30 分钟后重置", "超额 30%"],
+                              also: ["quota-note", "quota-comment"])
+
+        data.quota[0].meters[0].expectedUtilization = 55
+        data.quota[0].meters[0].resetsAt = now.addingTimeInterval(8_100)
+        data.quota[0].alert = .init(tone: .amber, comment: "进度正常")
+        try await expectQuota(["Codex", "7d", "80", "%", "已用", "8 小时 24 分钟后重置"], also: ["quota-note"])
+
+        data.quota[0].alert.comment = nil
+        data.quota[0].meters[1].utilization = 99.6
+        try await expectQuota(["Codex", "7d", ">99", "%", "已用"])
+        data.meta.quotaDisplayMode = .remaining
+        try await expectQuota(["Codex", "7d", "<1", "%", "剩余"])
+
+        // A used-up window stays shown even when another runs further ahead.
+        data.meta.quotaDisplayMode = .used
+        data.quota[0].meters[0].utilization = 100
+        data.quota[0].meters[0].expectedUtilization = 90
+        data.quota[0].meters[1].utilization = 60
+        data.quota[0].meters[1].expectedUtilization = 43
+        data.quota[0].tightestMeterId = "5h"
+        data.quota[0].alert = .init(tone: .red, comment: "已用完")
+        try await expectQuota(["Codex", "5h", "100", "%", "已用", "已用完"], also: ["quota-comment"])
+
+        // A window in its first 15% is not judged; past it, the larger gap is shown.
+        data.quota[0].meters[0].utilization = 25
+        data.quota[0].meters[0].expectedUtilization = 10
+        data.quota[0].meters[1].utilization = 80
+        data.quota[0].meters[1].expectedUtilization = 70
+        data.quota[0].tightestMeterId = "7d"
+        data.quota[0].alert = .init(tone: .amber, comment: "超额 10%")
+        try await expectQuota(["Codex", "7d", "80", "%", "已用", "超额 10%"], also: ["quota-comment"])
+        data.quota[0].meters[0].utilization = 30
+        data.quota[0].meters[0].expectedUtilization = 15
+        data.quota[0].alert.comment = "超额 15%"
+        try await expectQuota(["Codex", "5h", "30", "%", "已用", "超额 15%"], also: ["quota-comment"])
+
+        data.quota = []
+        let empty = try await minimalLabels(["quota", "period", "cost-sign", "cost-whole", "cost-cents"],
+                                            after: data, on: surface)
+        XCTAssertEqual(empty, ["今天", "$", "12", ".50"])
+
+        data.account.linked = false
+        data.usage.figures = .noFigures
+        data.usage.figuresPeriod = nil
+        data.usage.total = nil
+        data.meta.quotaDisplayMode = .used
+        claude.tightestMeterId = "5h"
+        claude.meters[0].utilization = 64
+        claude.modelMeters = []
+        data.quota = [claude]
+        let unlinked = try await minimalLabels(ids + ["cost-sign", "cost-whole"], after: data, on: surface)
+        XCTAssertEqual(unlinked, ["Claude", "5h", "64", "%", "已用", "—"])
+    }
+
+    func testMinimalSkinLabelsThePeriodOfTheDisplayedCost() async throws {
+        let surface = try await openMinimalSkin()
+        let hiddenBeforeSnapshot = try await surface.webView.evaluateJavaScript("""
+            vibeUsage.data === null && document.getElementById('cost').getClientRects().length === 0
+            """)
+        XCTAssertEqual(hiddenBeforeSnapshot as? Bool, true)
+        var data = SkinAuthorGuide.example
+        func expectCost(_ expected: [String], line: UInt = #line) async throws {
+            let shown = try await minimalLabels(["period", "cost-sign", "cost-whole", "cost-cents"],
+                                                after: data, on: surface)
+            XCTAssertEqual(shown, expected, line: line)
+        }
+        try await expectCost(["今天", "$", "12", ".50"])
+        // In Shanghai the exclusive end is December 1 at midnight.
+        data.meta.timezone = "Asia/Shanghai"
+        data.usage.period = .init(id: "custom", start: try Date("2024-11-19T16:00:00Z", strategy: .iso8601),
+                                  end: try Date("2024-11-30T16:00:00Z", strategy: .iso8601), granularity: .day)
+        data.usage.figures = .stale
+        data.usage.loading = true
+        try await expectCost(["今天", "$", "12", ".50"])
+        data.usage.figures = .fresh
+        data.usage.loading = false
+        data.usage.figuresPeriod = data.usage.period
+        try await expectCost(["11/20 – 11/30", "$", "12", ".50"])
+
+        let now = data.meta.generatedAt
+        data.usage.period = .init(id: "24h", start: now.addingTimeInterval(-86_400), end: now, granularity: .hour)
+        data.usage.figuresPeriod = data.usage.period
+        data.usage.total?.costUsd = 0
+        try await expectCost(["24 小时", "$", "0"])
+    }
+
+    func testMinimalSkinLoadsItsFourBundledFontFaces() async throws {
+        let surface = try await openMinimalSkin()
+        _ = try await minimalLabels(["quota-name"], after: SkinAuthorGuide.example, on: surface)
+        let faces = try await surface.webView.callAsyncJavaScript("""
+            const loaded = [];
+            for (const id of ['quota-note', 'quota-name', 'cost-whole', 'quota-window']) {
+              const style = getComputedStyle(document.getElementById(id));
+              const family = style.fontFamily.split(',')[0];
+              const matches = await document.fonts.load(style.fontWeight + ' 16px ' + family, 'A0');
+              for (const face of matches) {
+                loaded.push([face.family.replace(/["']/g, ''), face.weight, face.status].join(' '));
+              }
+            }
+            return loaded;
+            """, contentWorld: .page)
+        XCTAssertEqual(faces as? [String], ["Schibsted Grotesk 400 loaded", "Schibsted Grotesk 500 loaded",
+                                            "JetBrains Mono 300 loaded", "JetBrains Mono 400 loaded"])
+    }
+
     /// #193: the shipped 「全部数据（开发参考）」 skin, loaded by the panel
     /// through the real host, draws one row per field of the snapshot it was
     /// pushed, with its value, in each of the six states.

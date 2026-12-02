@@ -40,6 +40,8 @@ SOFTWARE.
 ----------------------------------------------------------------------
 
 Fonts in the menu-bar panel (Resources/Fonts, registered by App/AppFonts.swift)
+and in the 「极简」 skin (BuiltInSkins/minimal/fonts: Schibsted Grotesk Regular and
+Medium, JetBrains Mono Light and Regular, the same files, alongside OFL.txt)
 
 Schibsted Grotesk (Regular, Medium, SemiBold), static TTFs from
 https://github.com/schibsted/schibsted-grotesk at commit
