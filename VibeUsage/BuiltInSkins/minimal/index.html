@@ -4,121 +4,246 @@
 <meta charset="utf-8">
 <title>极简</title>
 <style>
+  /* The new panel's faces (fonts/OFL.txt). Chinese falls back to PingFang SC. */
+  @font-face { font-family: "Schibsted Grotesk"; font-weight: 400; src: url("fonts/SchibstedGrotesk-Regular.ttf") format("truetype"); }
+  @font-face { font-family: "Schibsted Grotesk"; font-weight: 500; src: url("fonts/SchibstedGrotesk-Medium.ttf") format("truetype"); }
+  @font-face { font-family: "JetBrains Mono"; font-weight: 300; src: url("fonts/JetBrainsMono-Light.ttf") format("truetype"); }
+  @font-face { font-family: "JetBrains Mono"; font-weight: 400; src: url("fonts/JetBrainsMono-Regular.ttf") format("truetype"); }
+
+  /* The new panel's dark values: one warm white at a few opacities; color
+     only for a problem (amber: used fast, red: nearly out). */
   :root {
-    --bg: #131619; --text: #E7EBEE; --dim: rgba(231, 235, 238, .62); --faint: rgba(231, 235, 238, .5);
-    --track: rgba(231, 235, 238, .1); --fill: #E7EBEE; --amber: #E7B369; --red: #E8796C;
+    color-scheme: dark;
+    --bg: #131619; --ink: 231, 235, 238; --tick: 237, 233, 225;
+    --amber: 231, 179, 105; --red: 232, 121, 108;
+    --lit-from: .45; --lit-to: .9; --unlit: .13;
   }
   @media (prefers-color-scheme: light) {
     :root {
-      --bg: #F5F5F7; --text: #1D1D1F; --dim: rgba(29, 29, 31, .62); --faint: rgba(29, 29, 31, .5);
-      --track: rgba(29, 29, 31, .1); --fill: #1D1D1F; --amber: #B7791F; --red: #C8483A;
+      color-scheme: light;
+      --bg: #FFFFFF; --ink: 29, 29, 31; --tick: 29, 29, 31;
+      --amber: 178, 106, 0; --red: 209, 52, 40;
+      --lit-from: .5; --lit-to: .88; --unlit: .12;
     }
   }
-  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); }
+  html, body { margin: 0; height: 100%; background: var(--bg); }
   body {
-    box-sizing: border-box; padding: 24px 28px; display: flex; flex-direction: column;
-    font: 13px -apple-system, "PingFang SC", sans-serif; -webkit-user-select: none; cursor: default;
+    box-sizing: border-box; padding: 0 28px; display: flex; flex-direction: column; justify-content: space-evenly;
+    font: 13px/18px "Schibsted Grotesk", "PingFang SC", -apple-system, sans-serif;
+    color: rgb(var(--ink)); -webkit-user-select: none; cursor: default; overflow: hidden;
   }
-  .num { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-variant-numeric: tabular-nums; }
-  #period { color: var(--dim); }
-  #cost { font-size: 44px; font-weight: 300; line-height: 52px; margin-top: 6px; letter-spacing: -1px; }
-  #tokens { color: var(--dim); margin-top: 2px; }
-  .faded { opacity: .38; }
-  #quota { margin-top: auto; }
-  #quota[hidden] { display: none; }
-  .row { display: flex; justify-content: space-between; align-items: baseline; }
-  #quota-name { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-right: 12px; }
-  .bar { height: 4px; border-radius: 2px; background: var(--track); margin-top: 8px; overflow: hidden; }
-  #quota-fill { height: 100%; width: 0; background: var(--fill); border-radius: 2px; }
-  .amber #quota-fill { background: var(--amber); }
-  .amber #quota-value { color: var(--amber); }
-  .red #quota-fill { background: var(--red); }
-  .red #quota-value { color: var(--red); }
+  section[hidden] { display: none; }
+  .mono { font-family: "JetBrains Mono", ui-monospace, Menlo, monospace; font-variant-ligatures: none; }
+
+  .head { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; white-space: nowrap; }
+  .name { font-weight: 500; color: rgba(var(--ink), .62); overflow: hidden; text-overflow: ellipsis; }
+  .name .mono { font-weight: 400; color: rgba(var(--ink), .5); margin-left: 6px; }
+  .note { color: rgba(var(--ink), .5); flex: none; }
+  .note .mono { letter-spacing: -.2px; }
+
+  .figure { display: flex; align-items: baseline; height: 48px; margin-top: 2px; white-space: nowrap; }
+  /* Holds the big number's baseline when the line has none. */
+  .figure::before { content: "\200b"; font-size: 44px; line-height: 48px; }
+  .big { font-size: 44px; line-height: 48px; font-weight: 300; letter-spacing: -1.5px; }
+  .small { font-size: 22px; font-weight: 300; color: rgba(var(--ink), .5); }
+  .small.lead { margin-right: 3px; }
+  .word { margin-left: 8px; color: rgba(var(--ink), .62); }
+  .comment { margin-left: auto; }
+  .text { font-size: 28px; font-weight: 500; }
+  .stale { opacity: .38; }
+  .unknown { color: rgba(var(--ink), .5); }
+
+  #gauge { display: block; width: 100%; height: 12px; margin-top: 6px; }
+
+  .amber .big, .amber .text, .amber .comment { color: rgb(var(--amber)); }
+  .red .big, .red .text, .red .comment { color: rgb(var(--red)); }
 </style>
 </head>
 <body>
-  <div id="period">—</div>
-  <div id="cost" class="num">—</div>
-  <div id="tokens"><span class="num" id="token-value">—</span> Token</div>
-  <div id="quota" hidden>
-    <div class="row"><span id="quota-name"></span><span id="quota-value" class="num"></span></div>
-    <div class="bar"><div id="quota-fill"></div></div>
-  </div>
+  <section id="quota" hidden>
+    <div class="head">
+      <span class="name"><span id="quota-name"></span><span id="quota-window" class="mono"></span></span>
+      <span id="quota-note" class="note"></span>
+    </div>
+    <div class="figure">
+      <span id="quota-number" class="big mono"></span><span id="quota-unit" class="small mono">%</span>
+      <span id="quota-text" class="text"></span>
+      <span id="quota-word" class="word"></span>
+      <span id="quota-comment" class="comment"></span>
+    </div>
+    <svg id="gauge" aria-hidden="true"></svg>
+  </section>
+  <section id="cost">
+    <div class="head"><span id="period" class="name"></span></div>
+    <div id="cost-figure" class="figure">
+      <span id="cost-sign" class="small lead mono">$</span><span id="cost-whole" class="big mono"></span><span id="cost-cents" class="small mono"></span>
+    </div>
+  </section>
 <script>
-const periodNames = { today: '今天', '24h': '24 小时', '7d': '7 天', '30d': '30 天', '90d': '90 天' };
+const node = id => document.getElementById(id);
 
-function periodName(period, timezone) {
-  if (!period) return '';
-  if (periodNames[period.id]) return periodNames[period.id];
-  // A custom range: its first and last local day.
-  const day = date => new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', timeZone: timezone })
-    .format(date).replace('月', '/').replace('日', '');
-  const last = new Date(new Date(period.end).getTime() - 1);
-  const first = day(new Date(period.start)), end = day(last);
-  return first === end ? first : first + '–' + end;
-}
+// MARK: Quota
 
-function cost(usd) {
-  return '$' + usd.toLocaleString('en-US', usd >= 100
-    ? { maximumFractionDigits: 0 } : { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}
-
-function tokens(count) {
-  const units = [[1e9, 'B'], [1e6, 'M'], [1e3, 'K']];
-  for (const [size, unit] of units) {
-    if (count >= size) {
-      const value = count / size;
-      return (value >= 100 ? value.toFixed(0) : value >= 10 ? value.toFixed(1) : value.toFixed(2)) + unit;
-    }
-  }
-  return String(count);
-}
-
-// The subscription whose own tightest allowance has the least left.
+// Across subscriptions, the allowance with the least really left: each
+// subscription's own tightest one (it may be a model's), or a subscription
+// the vendor only reports as used up, without any window. The earlier in
+// Settings order wins a tie. An allowance past its reset has no number and
+// is left out.
 function tightest(quota) {
   let best = null;
   for (const subscription of quota) {
     const meters = subscription.meters.concat(subscription.modelMeters);
     const meter = meters.find(item => item.id === subscription.tightestMeterId);
-    if (!meter || meter.utilization === null) continue;
-    if (!best || meter.utilization > best.meter.utilization) best = { subscription, meter };
+    let used = null;
+    if (meter && typeof meter.utilization === 'number') used = meter.utilization;
+    else if (meters.length === 0 && subscription.read.reason === 'limitReached') used = 100;
+    if (used === null) continue;
+    if (!best || used > best.used) best = { subscription, meter: used === 100 && !meter ? null : meter, used };
   }
   return best;
 }
 
-function render(data) {
-  const usage = data.usage;
-  const shown = usage.figuresPeriod || usage.period;
-  document.getElementById('period').textContent = periodName(shown, data.meta.timezone);
-  const costNode = document.getElementById('cost');
-  const tokenNode = document.getElementById('token-value');
-  if (usage.total) {
-    costNode.textContent = cost(usage.total.costUsd);
-    tokenNode.textContent = tokens(usage.total.tokens);
-  } else {
-    costNode.textContent = usage.loading ? '…' : '—';
-    tokenNode.textContent = usage.loading ? '…' : '—';
+// 「2 小时 14 分钟」, as the panel writes a time until a reset.
+function duration(seconds) {
+  if (seconds >= 86400) {
+    const hours = Math.round(seconds / 3600), days = Math.floor(hours / 24), rest = hours % 24;
+    return rest > 0 ? days + ' 天 ' + rest + ' 小时' : days + ' 天';
   }
-  const faded = usage.figures === 'stale';
-  costNode.classList.toggle('faded', faded);
-  document.getElementById('tokens').classList.toggle('faded', faded);
+  const minutes = Math.max(1, Math.round(seconds / 60)), hours = Math.floor(minutes / 60), rest = minutes % 60;
+  if (hours > 0) return rest > 0 ? hours + ' 小时 ' + rest + ' 分钟' : hours + ' 小时';
+  return minutes + ' 分钟';
+}
 
-  const quotaNode = document.getElementById('quota');
-  const pick = tightest(data.quota);
-  quotaNode.hidden = !pick;
-  if (!pick) return;
-  const used = pick.meter.utilization;
+// The panel's tick gauge: lit ticks brighten along their length, a small
+// triangle marks where the time elapsed says the reading should be.
+function drawGauge(fraction, expected, tone) {
+  const svg = node('gauge');
+  const width = svg.clientWidth || 304;
+  const count = Math.floor((width - 1.5) / 4) + 1;
+  const step = (width - 1.5) / (count - 1);
+  const color = tone === 'amber' || tone === 'red' ? 'var(--' + tone + ')' : 'var(--tick)';
+  const from = tone === 'amber' || tone === 'red' ? .62 : null;
+  let parts = '';
+  for (let index = 0; index < count; index++) {
+    const at = (index + .5) / count;
+    const lit = fraction !== null && fraction > 0 && at <= fraction;
+    const along = lit ? at / fraction : 0;
+    const fill = lit
+      ? (from !== null
+        ? `rgba(${color}, ${(from + (1 - from) * along).toFixed(3)})`
+        : `rgba(${color}, calc(var(--lit-from) + (var(--lit-to) - var(--lit-from)) * ${along.toFixed(3)}))`)
+      : 'rgba(var(--tick), var(--unlit))';
+    parts += `<rect x="${(index * step).toFixed(2)}" y="6" width="1.5" height="6" style="fill:${fill}"/>`;
+  }
+  if (expected !== null) {
+    const x = Math.max(2.5, Math.min(width - 2.5, expected * width));
+    parts += `<path d="M${x - 2.5} 0h5l-2.5 4z" style="fill:rgba(var(--ink), .7)"/>`;
+  }
+  svg.setAttribute('viewBox', `0 0 ${width} 12`);
+  svg.innerHTML = parts;
+}
+
+function renderQuota(data) {
+  const section = node('quota');
+  section.hidden = data.quota.length === 0;
+  if (section.hidden) return;
+
   const remaining = data.meta.quotaDisplayMode === 'remaining';
-  const value = remaining ? 100 - used : used;
-  document.getElementById('quota-name').textContent = pick.subscription.name + ' · ' + pick.meter.label;
-  document.getElementById('quota-value').textContent = Math.round(value) + '% ' + (remaining ? '剩余' : '已用');
-  document.getElementById('quota-fill').style.width = Math.max(0, Math.min(100, value)) + '%';
-  const tone = pick.subscription.alert.tone;
-  quotaNode.className = tone === 'amber' || tone === 'red' ? tone : '';
+  const now = Date.parse(data.meta.generatedAt);
+  const pick = tightest(data.quota);
+  // Nothing to compare: the first subscription that says why.
+  const subscription = pick ? pick.subscription
+    : data.quota.find(item => item.alert.comment) || data.quota[0];
+  const tone = pick && (subscription.alert.tone === 'amber' || subscription.alert.tone === 'red')
+    ? subscription.alert.tone : '';
+  const settled = subscription.read.state === 'normal';
+  section.className = tone;
+
+  node('quota-name').textContent = subscription.name;
+  node('quota-window').textContent = pick && pick.meter ? pick.meter.label : '';
+
+  const exhausted = pick && !pick.meter;
+  node('quota-number').textContent = !pick ? '—' : exhausted ? '' : Math.round(remaining ? 100 - pick.used : pick.used);
+  node('quota-number').classList.toggle('unknown', !pick);
+  node('quota-unit').hidden = !pick || exhausted;
+  node('quota-text').textContent = exhausted ? '已用完' : '';
+  node('quota-word').textContent = pick && !exhausted ? (remaining ? '剩余' : '已用') : '';
+
+  // One line of words at most: a read that is not normal says so in place of
+  // the reset; a warning sits by the number in its color.
+  const comment = subscription.alert.comment;
+  const resets = pick && pick.meter && pick.meter.resetsAt ? Date.parse(pick.meter.resetsAt) : null;
+  const note = node('quota-note');
+  if ((!pick || !settled) && comment) note.textContent = comment;
+  else if (resets !== null && resets > now) {
+    note.innerHTML = duration((resets - now) / 1000).replace(/\d+/g, '<span class="mono">$&</span>') + '后重置';
+  } else note.textContent = '';
+  node('quota-comment').textContent = pick && settled && tone && comment && !exhausted ? comment : '';
+
+  const share = value => (remaining ? 100 - value : value) / 100;
+  const expected = pick && pick.meter && typeof pick.meter.expectedUtilization === 'number'
+    ? share(pick.meter.expectedUtilization) : null;
+  drawGauge(pick ? share(pick.used) : null, expected, tone);
+}
+
+// MARK: Cost
+
+const periodNames = { today: '今天', '24h': '24 小时', '7d': '7 天', '30d': '30 天', '90d': '90 天' };
+
+function periodName(period, timezone) {
+  if (!period) return '';
+  if (periodNames[period.id]) return periodNames[period.id];
+  if (period.id !== 'custom') return '';
+  // A custom range: its first and last local day.
+  const day = date => new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', timeZone: timezone })
+    .format(date).replace('月', '/').replace('日', '');
+  const first = day(new Date(period.start)), last = day(new Date(Date.parse(period.end) - 1));
+  return first === last ? first : first + ' – ' + last;
+}
+
+// [whole, cents]: 「41」「.20」; from $10,000 up whole dollars only.
+function costParts(usd) {
+  if (usd === 0) return ['0', ''];
+  if (usd >= 10000) return [String(Math.round(usd)), ''];
+  const text = usd < 0.01 ? usd.toFixed(4) : usd.toFixed(2);
+  const dot = text.indexOf('.');
+  return [text.slice(0, dot), text.slice(dot)];
+}
+
+function renderCost(data) {
+  const usage = data.usage;
+  // Figures kept from the previous period keep that period's name.
+  node('period').textContent = periodName(usage.figuresPeriod || usage.period, data.meta.timezone);
+  const known = usage.total && typeof usage.total.costUsd === 'number';
+  const [whole, cents] = known ? costParts(usage.total.costUsd) : ['—', ''];
+  node('cost-sign').hidden = !known;
+  node('cost-whole').textContent = whole;
+  node('cost-whole').classList.toggle('unknown', !known);
+  node('cost-cents').textContent = cents;
+  node('cost-figure').classList.toggle('stale', usage.figures === 'stale');
+}
+
+// MARK: Size
+
+// 244 pt holds both; the cost alone needs less, and the app's pause line
+// takes 28 pt from the bottom of the page.
+function fitHeight(data) {
+  if (!vibeUsage.capabilities.includes('resizeHeight') || typeof vibeUsage.action !== 'function') return;
+  const paused = data.quota.some(item => item.read.state === 'paused');
+  vibeUsage.action('resizeHeight', { height: (data.quota.length === 0 ? 200 : 244) + (paused ? 28 : 0) });
+}
+
+function render(data) {
+  if (!data) return;
+  renderQuota(data);
+  renderCost(data);
+  fitHeight(data);
 }
 
 vibeUsage.onUpdate(render);
-if (vibeUsage.data) render(vibeUsage.data);
+render(vibeUsage.data);
+document.fonts.ready.then(() => render(vibeUsage.data));
+new ResizeObserver(() => render(vibeUsage.data)).observe(document.documentElement);
 </script>
 </body>
 </html>

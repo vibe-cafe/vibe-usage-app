@@ -435,7 +435,7 @@ struct SkinLibraryTests {
 
         let library = SkinLibrary(root: root, builtIns: folders, interface: .current)
         let sizes = try await library.list().map { "\($0.id) \($0.width)x\($0.height)" }
-        #expect(Set(sizes) == ["vibe-usage.minimal 360x240", "vibe-usage.all-data 520x620",
+        #expect(Set(sizes) == ["vibe-usage.minimal 360x244", "vibe-usage.all-data 520x620",
                                "vibe-usage.fixture-360 360x420", "vibe-usage.fixture-640 640x420"])
         var entries = Set<Data>()
         for id in folders.keys {
