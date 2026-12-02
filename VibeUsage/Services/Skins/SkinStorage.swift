@@ -6,12 +6,12 @@ import Foundation
 /// swaps the whole slot), so a copy starts empty and an upgrade keeps it.
 ///
 /// Values are JSON text, exactly as the page's `JSON.stringify` wrote them;
-/// a skin's keys and values add up to at most `limit` UTF-8 bytes. Each file
+/// the complete JSON object fits in `limit` UTF-8 bytes. Each file
 /// carries the account and server it was written under (`scope`, a one-way
 /// tag: `AppState.accountFingerprint`); a read under another one clears it,
 /// since the skin may have kept the previous account's numbers there.
 struct SkinStorage: Sendable {
-    /// Keys and JSON values together, in UTF-8 bytes.
+    /// The compact key/value JSON object, in UTF-8 bytes.
     static let limit = 64 * 1024
 
     enum Failure: Error, Equatable {
@@ -39,7 +39,15 @@ struct SkinStorage: Sendable {
     func set(_ key: String, json: String?, skin: String, scope: String) throws {
         var values = values(skin: skin, scope: scope)
         values[key] = json
-        guard values.reduce(0, { $0 + $1.key.utf8.count + $1.value.utf8.count }) <= Self.limit else {
+        // The values already are JSON. Escape the keys and count the complete
+        // object, including its punctuation, without quoting the values twice.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        let entries = try values.map { key, value in
+            String(decoding: try encoder.encode(key), as: UTF8.self) + ":" + value
+        }
+        let object = "{" + entries.joined(separator: ",") + "}"
+        guard object.utf8.count <= Self.limit else {
             throw Failure.full
         }
         let url = file(skin)

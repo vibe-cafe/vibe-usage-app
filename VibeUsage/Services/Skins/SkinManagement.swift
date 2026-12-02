@@ -30,23 +30,33 @@ enum SkinMenuItem: Equatable {
 extension SkinPanel {
     enum ConflictChoice { case replace, saveAsNew, cancel }
 
+    func setManagementFeedback(error: String? = nil, firstDropOnly: Bool = false) {
+        manageError = error
+        showsFirstDropNotice = firstDropOnly
+    }
+
+    func importDroppedSkins(_ urls: [URL]) async {
+        guard let first = urls.first else { return }
+        await importSkin(at: first, firstDropOnly: urls.count > 1)
+    }
+
     /// A built-in skin is only copied: its files are inside the app.
     func menuItems(for id: String) -> [SkinMenuItem] {
         library.isBuiltIn(id) ? [.duplicate] : [.showInFinder, .duplicate, .delete]
     }
 
     /// A folder or ZIP the user chose or dropped.
-    func importSkin(at url: URL) async {
-        manageError = nil
+    func importSkin(at url: URL, firstDropOnly: Bool = false) async {
         pendingConflict = nil
         let result: SkinImportResult
         do {
             result = try await library.importSkin(at: url)
         } catch {
-            manageError = "导入失败：" + SkinImportError.reason(error)
+            setManagementFeedback(error: "导入失败：" + SkinImportError.reason(error), firstDropOnly: firstDropOnly)
             return
         }
         await refreshList()
+        setManagementFeedback(firstDropOnly: firstDropOnly)
         switch result {
         case .installed, .duplicate:
             break
@@ -66,18 +76,19 @@ extension SkinPanel {
             let manifest = try await library.resolve(conflict.package, as: choice == .replace ? .replace : .saveAsNew)
             await refreshList()
             if choice == .replace { skinWasReinstalled(manifest.id) }
+            setManagementFeedback()
         } catch {
-            manageError = "导入失败：" + SkinImportError.reason(error)
+            setManagementFeedback(error: "导入失败：" + SkinImportError.reason(error))
         }
     }
 
     /// 「复制为新皮肤」: a new id, the original's files, an empty small store.
     func duplicateSkin(_ id: String) async {
-        manageError = nil
         do {
             _ = try await library.duplicate(id)
+            setManagementFeedback()
         } catch {
-            manageError = "复制失败：" + SkinImportError.reason(error)
+            setManagementFeedback(error: "复制失败：" + SkinImportError.reason(error))
         }
         await refreshList()
     }
@@ -85,27 +96,27 @@ extension SkinPanel {
     /// The selected skin gives the panel back to the default panel at once
     /// (saved). The files go to the Trash, the small store goes for good.
     func deleteSkin(_ id: String) async {
-        manageError = nil
-        if id == appState.selectedSkinID { select(nil) }
         do {
             try await library.delete(id)
+            if id == appState.selectedSkinID { select(nil) }
             storage?.remove(skin: id)
+            setManagementFeedback()
         } catch {
-            manageError = "删除失败"
+            setManagementFeedback(error: "删除失败")
         }
         await refreshList()
     }
 
     /// 「新建皮肤」: the template under a new id, shown in Finder.
     func createSkin() async {
-        manageError = nil
         guard let template else { return }
         do {
             let manifest = try await library.create(fromTemplate: template)
             await refreshList()
             revealInFinder(await library.folder(for: manifest.id))
+            setManagementFeedback()
         } catch {
-            manageError = "新建失败：" + SkinImportError.reason(error)
+            setManagementFeedback(error: "新建失败：" + SkinImportError.reason(error))
         }
     }
 
@@ -113,6 +124,7 @@ extension SkinPanel {
     func showInFinder(_ id: String) async {
         guard !library.isBuiltIn(id) else { return }
         revealInFinder(await library.folder(for: id))
+        setManagementFeedback()
     }
 
     /// The skin's folder open in Finder with its manifest selected.

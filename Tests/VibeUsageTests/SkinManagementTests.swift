@@ -80,7 +80,7 @@ struct SkinManagementTests {
         #expect(f.panel.manageError == nil)
         #expect(f.panel.skins.first { $0.id == "sample" }?.version == "2")
         #expect(try String(contentsOf: entry, encoding: .utf8) == "<html>Two</html>")
-        let trashed = f.trash.appending(path: "测试皮肤/pages/index.html")
+        let trashed = f.trash.appending(path: "测试皮肤/Package/pages/index.html")
         #expect(try String(contentsOf: trashed, encoding: .utf8) == "local edit")
     }
 
@@ -146,7 +146,7 @@ struct SkinManagementTests {
         #expect(!f.panel.skins.contains { $0.id == "sample" })
         #expect(f.panel.manageError == nil)
         // The files are in the Trash; the store is gone.
-        #expect(FileManager.default.fileExists(atPath: f.trash.appending(path: "测试皮肤/manifest.json").path))
+        #expect(FileManager.default.fileExists(atPath: f.trash.appending(path: "测试皮肤/Package/manifest.json").path))
         #expect(f.storage.get("n", skin: "sample", scope: f.state.accountFingerprint) == nil)
         #expect((try? FileManager.default.contentsOfDirectory(atPath: f.storage.root.path))?.isEmpty ?? true)
 
@@ -192,6 +192,78 @@ struct SkinManagementTests {
         // It can still go.
         await f.panel.deleteSkin("sample")
         #expect(!f.panel.skins.contains { $0.id == "sample" } && f.panel.loadErrors.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func aRenamedPackageAndItsSiblingsSurviveDeletionOrReplacement(replace: Bool) async throws {
+        let f = SkinManageFixture()
+        defer { f.clean() }
+        await f.panel.importSkin(at: try f.source())
+        let page = try await f.showReady("sample")
+        #expect(page.call("storage.set", ["key": "n", "value": "1"]) == .ok)
+        let folder = await f.panel.library.folder(for: "sample")
+        let slot = folder.deletingLastPathComponent()
+        let fm = FileManager.default
+        try fm.moveItem(at: folder, to: slot.appending(path: "我的作品"))
+        let original = Data("unpublished edits".utf8)
+        try original.write(to: slot.appending(path: "我的作品/pages/index.html"))
+        try original.write(to: slot.appending(path: "notes"))
+        let receipt = try Data(contentsOf: slot.appending(path: "receipt.json"))
+        let newer = try f.source("Newer", manifest: ["version": "2"])
+        func perform() async throws {
+            if replace {
+                await f.panel.importSkin(at: newer)
+                await f.panel.resolveConflict(try #require(f.panel.pendingConflict), as: .replace)
+            } else {
+                await f.panel.deleteSkin("sample")
+            }
+        }
+        func expectOriginal(at url: URL) throws {
+            #expect(try Data(contentsOf: url.appending(path: "我的作品/pages/index.html")) == original)
+            #expect(try Data(contentsOf: url.appending(path: "notes")) == original)
+            #expect(try Data(contentsOf: url.appending(path: "receipt.json")) == receipt)
+        }
+
+        // A file at the fixture Trash's path prevents it from accepting a directory.
+        try Data().write(to: f.trash)
+        try await perform()
+        #expect(f.panel.manageError != nil)
+        try expectOriginal(at: slot)
+        #expect(f.state.selectedSkinID == "sample" && f.defaults.string(forKey: AppState.selectedSkinKey) == "sample")
+        #expect(page.call("storage.get", ["key": "n"]) == .value("1"))
+
+        try fm.removeItem(at: f.trash)
+        try await perform()
+        #expect(f.panel.manageError == nil)
+        try expectOriginal(at: f.trash.appending(path: "测试皮肤"))
+        if replace {
+            #expect(try await f.panel.library.load("sample").manifest.version == "2")
+            #expect(f.state.selectedSkinID == "sample")
+        } else {
+            #expect(!fm.fileExists(atPath: slot.path))
+            #expect(f.state.selectedSkinID == nil && f.defaults.string(forKey: AppState.selectedSkinKey) == nil)
+        }
+    }
+
+    @Test func aMultipleDropProcessesOnlyTheFirstItemAndKeepsItsFailureReason() async throws {
+        let f = SkinManageFixture()
+        defer { f.clean() }
+        let first = try f.source()
+        let second = try f.source("Second", manifest: ["id": "second"])
+        await f.panel.importDroppedSkins([first, second])
+        #expect(f.panel.showsFirstDropNotice && f.panel.manageError == nil)
+        #expect(f.panel.skins.contains { $0.id == "sample" })
+        #expect(!f.panel.skins.contains { $0.id == "second" })
+        try FileManager.default.removeItem(at: first.appending(path: "manifest.json"))
+        await f.panel.importDroppedSkins([first, second])
+        #expect(f.panel.showsFirstDropNotice && f.panel.manageError == "导入失败：缺少 manifest.json")
+        #expect(!f.panel.skins.contains { $0.id == "second" })
+        await f.panel.showInFinder("sample")
+        #expect(f.panel.manageError == nil && !f.panel.showsFirstDropNotice)
+        await f.panel.importDroppedSkins([first])
+        #expect(f.panel.manageError != nil && !f.panel.showsFirstDropNotice)
+        f.panel.select("sample")
+        #expect(f.panel.manageError == nil)
     }
 
     /// A Trash that refuses (a volume without one): nothing is lost.

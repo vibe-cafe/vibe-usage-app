@@ -128,12 +128,14 @@ actor SkinLibrary {
         try installCopy(of: SkinPackage.read(source, interface: interface), nameSuffix: "")
     }
 
-    /// The slot goes; with `trash`, its editable tree goes there first.
+    /// Retire the whole slot, including files the user renamed or added beside Package.
     func delete(_ id: String) throws {
         guard builtIns[id] == nil else { throw SkinImportError.reservedID }
-        let slot = slot(id)
-        try trashPackage(in: slot, named: currentName(id))
-        try fm.removeItem(at: slot)
+        if let trash {
+            try trashSlot(id, using: trash)
+        } else {
+            try fm.removeItem(at: slot(id))
+        }
     }
 
     private func installCopy(of source: SkinPackage, nameSuffix: String) throws -> SkinManifest {
@@ -146,22 +148,34 @@ actor SkinLibrary {
         (try? load(id).manifest.name) ?? (try? readReceipt(at: slot(id)).manifest.name) ?? id
     }
 
-    /// Moves a slot's editable tree to `trash` under the skin's name; when
-    /// that fails, the tree stays where it was. Without `trash`, nothing moves.
-    private func trashPackage(in slot: URL, named name: String) throws {
-        let package = slot.appending(path: "Package")
-        guard let trash, fm.fileExists(atPath: package.path) else { return }
-        let holder = slot.appending(path: ".trash-" + UUID().uuidString)
-        let named = holder.appending(path: name.replacingOccurrences(of: "/", with: "-"))
+    private func rename(_ from: URL, to: URL, swapping: Bool) throws {
+        guard renamex_np(from.path, to.path, UInt32(swapping ? RENAME_SWAP : RENAME_EXCL)) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+
+    /// A replacement trades places atomically with the installed slot. If
+    /// the Trash refuses it, reversing the same rename restores the original.
+    private func trashSlot(_ id: String, replacingWith replacement: URL? = nil,
+                           using trash: (URL) throws -> Void) throws {
+        let installed = slot(id)
+        let holder = root.appending(path: ".trash-" + UUID().uuidString)
+        let name = currentName(id).replacingOccurrences(of: "/", with: "-")
+        let named = holder.appending(component: name == "." || name == ".." ? "皮肤" : name)
         try fm.createDirectory(at: holder, withIntermediateDirectories: false)
-        defer { try? fm.removeItem(at: holder) }
-        try fm.moveItem(at: package, to: named)
+        var holdsOriginal = false
+        defer { if !holdsOriginal { try? fm.removeItem(at: holder) } }
+        if let replacement { try fm.moveItem(at: replacement, to: named) }
+        try rename(installed, to: named, swapping: replacement != nil)
+        holdsOriginal = true
         do {
             try trash(named)
         } catch {
-            try? fm.moveItem(at: named, to: package)
+            try rename(named, to: installed, swapping: replacement != nil)
+            holdsOriginal = false
             throw error
         }
+        holdsOriginal = false
     }
 
     private func readReceipt(at url: URL) throws -> Receipt {
@@ -172,7 +186,6 @@ actor SkinLibrary {
     private func install(_ package: SkinPackage, replacing: Bool, keepingOld: Bool = false) throws {
         let id = package.manifest.id
         guard builtIns[id] == nil else { throw SkinImportError.reservedID }
-        let oldName = keepingOld ? currentName(id) : ""
         let stage = root.appending(path: ".install-" + UUID().uuidString)
         let content = stage.appending(path: "Package")
         try fm.createDirectory(at: stage, withIntermediateDirectories: true)
@@ -189,20 +202,10 @@ actor SkinLibrary {
         let receipt = Receipt(manifest: staged.manifest, digest: digest)
         try JSONEncoder().encode(receipt).write(to: stage.appending(path: "receipt.json"))
 
-        // Publish the editable tree and its out-of-package receipt in one rename.
-        // After a swap, the stage owns the old tree and the same cleanup removes it.
-        // Replacement swaps the whole slot, so keep per-skin storage outside it and reopen file watchers by path.
-        let flags = UInt32(replacing ? RENAME_SWAP : RENAME_EXCL)
-        guard renamex_np(stage.path, slot(id).path, flags) == 0 else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-        }
-        guard keepingOld else { return }
-        do {
-            try trashPackage(in: stage, named: oldName)
-        } catch {
-            // Put the old tree back rather than lose it.
-            _ = renamex_np(stage.path, slot(id).path, flags)
-            throw error
+        if keepingOld, let trash {
+            try trashSlot(id, replacingWith: stage, using: trash)
+        } else {
+            try rename(stage, to: slot(id), swapping: replacing)
         }
     }
 }

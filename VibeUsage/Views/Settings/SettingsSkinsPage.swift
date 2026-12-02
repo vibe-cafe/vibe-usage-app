@@ -72,6 +72,12 @@ struct SettingsSkinsPage: View {
                     .padding(.horizontal, theme.cardPadding.leading + theme.rowLeading)
                     .padding(.top, 8)
             }
+            if skinPanel?.showsFirstDropNotice == true {
+                Text("本次只处理了第一个文件。")
+                    .font(theme.caption)
+                    .foregroundStyle(theme.secondaryText)
+                    .padding(.horizontal, theme.cardPadding.leading + theme.rowLeading)
+            }
             Text("右键菜单栏图标可恢复默认面板")
                 .font(theme.caption)
                 .foregroundStyle(theme.secondaryText)
@@ -79,8 +85,8 @@ struct SettingsSkinsPage: View {
                 .padding(.top, 8)
         }
         .dropDestination(for: URL.self) { urls, _ in
-            guard let url = urls.first, let skinPanel else { return false }
-            Task { await skinPanel.importSkin(at: url) }
+            guard !urls.isEmpty, let skinPanel else { return false }
+            Task { await skinPanel.importDroppedSkins(urls) }
             return true
         } isTargeted: { dropTargeted = $0 }
         // Files edited in Finder since: the reasons under the skins.

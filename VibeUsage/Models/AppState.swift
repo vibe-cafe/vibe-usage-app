@@ -143,9 +143,6 @@ final class AppState {
     /// Changes whenever the account or server changes (link, relink, reset):
     /// figures a view kept from before belong to someone else.
     private(set) var usageAccount: UInt = 0
-    /// Counts 「重置配置」 (`applyConfig(nil)`) only. Unlike `usageAccount`,
-    /// the launch's first config read does not move it.
-    private(set) var configResets: UInt = 0
     /// Counts the usage reads that ended, success or failure (the newest one
     /// only). A view keyed on it sees every end, even when the loading flag
     /// went on and off between two of its updates.
@@ -552,6 +549,8 @@ final class AppState {
     private var config: VibeUsageConfig?
     private let loadConfig: () -> VibeUsageConfig?
     var usageServer: UsageServer { UsageServer(config?.apiUrl) }
+    /// A failed readback after linking cannot identify which account owns a skin's store.
+    private(set) var skinStorageScopeKnown = true
     /// A one-way tag of the linked key and its server, never either value:
     /// it changes exactly when `usageAccount` would (skins' small store, #196).
     var accountFingerprint: String {
@@ -757,7 +756,10 @@ final class AppState {
         }
     }
 
-    func applyConfig(_ latest: VibeUsageConfig?) {
+    func applyConfig(_ latest: VibeUsageConfig?, skinStorageScopeKnown: Bool = true) {
+        if self.skinStorageScopeKnown != skinStorageScopeKnown {
+            self.skinStorageScopeKnown = skinStorageScopeKnown
+        }
         if latest == nil || config?.apiKey != latest?.apiKey || usageServer != UsageServer(latest?.apiUrl) {
             // A pending response or cached dashboard belongs to the previous account/server.
             usageFetchGeneration &+= 1
@@ -788,7 +790,6 @@ final class AppState {
         if latest == nil {
             lastSuccessfulSyncAt = nil
             quotaDefaults.removeObject(forKey: Self.lastSuccessfulSyncKey)
-            configResets &+= 1
         }
     }
 
@@ -799,7 +800,8 @@ final class AppState {
         cfg.apiUrl = server.baseURL
         saveConfig(cfg)
 
-        applyConfig(loadConfig())
+        let saved = loadConfig()
+        applyConfig(saved, skinStorageScopeKnown: saved != nil)
         if isConfigured {
             startScheduler()
         }

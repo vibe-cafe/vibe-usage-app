@@ -445,12 +445,13 @@ final class SettingsRenderFixture {
                 await skinPanel.importSkin(at: skinSource("Bars", name: "长条额度", author: "Hogan", version: "0.3.0"))
                 skinPanel.select("Bars")
             case .failed:
-                await skinPanel.importSkin(at: skinSource("Night", name: "夜间", author: "Lin", version: "1.2.0"))
+                let night = skinSource("Night", name: "夜间", author: "Lin", version: "1.2.0")
+                await skinPanel.importSkin(at: night)
                 try? FileManager.default.removeItem(at: await skinPanel.library.folder(for: "Night").appending(path: "index.html"))
                 await skinPanel.refreshList()
                 let broken = skinRoot.appending(path: "Download/Broken")
                 try? FileManager.default.createDirectory(at: broken, withIntermediateDirectories: true)
-                await skinPanel.importSkin(at: broken)
+                await skinPanel.importDroppedSkins([broken, night])
             case .listed, nil:
                 break
             }

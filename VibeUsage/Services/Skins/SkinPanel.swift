@@ -174,6 +174,7 @@ final class SkinPanel {
     var pendingConflict: SkinConflict?
     /// The last management action that failed, in one line (the 皮肤 page).
     var manageError: String?
+    var showsFirstDropNotice = false
     /// This open shows the base panel because the selected skin failed (or
     /// is no longer tried this run): the base panel's first line says so,
     /// with 「重试」.
@@ -275,7 +276,6 @@ final class SkinPanel {
         unsupported = host.failure != nil
         observeHost()
         observeAccount()
-        observeResets()
         // Today's and the day-based periods move at local midnight.
         kept.append(notificationCenter.publisher(for: .NSCalendarDayChanged).sink { [weak self] _ in
             Task { @MainActor in self?.dataDidChange([.usage, .activity]) }
@@ -336,6 +336,7 @@ final class SkinPanel {
     /// count and, while the panel shows, tries it again.
     func select(_ id: String?) {
         guard id == nil || !unsupported else { return }
+        setManagementFeedback()
         if let id, id == appState.selectedSkinID {
             problems[id] = nil
             return retry()
@@ -465,7 +466,7 @@ final class SkinPanel {
                 let surface = try await host.makeSurface()
                 guard generation == self.generation else { return }
                 loadTask = nil
-                attach(surface, generation: generation)
+                attach(surface, skin: id, generation: generation)
                 try surface.show(package)
                 record(.delivered(skin: id, generation: generation))
                 armLoadTimer(generation: generation)
@@ -478,9 +479,13 @@ final class SkinPanel {
         }
     }
 
-    private func attach(_ surface: any SkinPanelSurface, generation: Int) {
+    private func attach(_ surface: any SkinPanelSurface, skin: String, generation: Int) {
+        let scope = appState.skinStorageScopeKnown ? appState.accountFingerprint : nil
+        let binding = (skin, scope, appState.usageAccount)
         surface.onPageEvent = { [weak self] event in self?.pageEvent(event, generation: generation) }
-        surface.onAction = { [weak self] body in self?.perform(body, generation: generation) ?? .rejected(.unavailable) }
+        surface.onAction = { [weak self] body in
+            self?.perform(body, generation: generation, binding: binding) ?? .rejected(.unavailable)
+        }
         self.surface = surface
     }
 
@@ -623,7 +628,10 @@ final class SkinPanel {
     }
 
     private func observeAccount() {
-        withObservationTracking { _ = appState.usageAccount } onChange: { [weak self] in
+        withObservationTracking {
+            _ = appState.usageAccount
+            _ = appState.skinStorageScopeKnown
+        } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
                 self.accountDidChange()
@@ -639,22 +647,11 @@ final class SkinPanel {
         if isVisible { showSelectedSkin() }
     }
 
-    /// 「重置配置」 clears every skin's small store. (A different account or
-    /// server clears a skin's store at its next read: `SkinStorage`.)
-    private func observeResets() {
-        withObservationTracking { _ = appState.configResets } onChange: { [weak self] in
-            Task { @MainActor in
-                guard let self else { return }
-                self.storage?.removeAll()
-                self.observeResets()
-            }
-        }
-    }
-
     // MARK: - Actions
 
     /// One call from the current page (the surface checked where it came from).
-    private func perform(_ body: Any, generation: Int) -> SkinActionReceipt {
+    private func perform(_ body: Any, generation: Int,
+                         binding: (skin: String, scope: String?, account: UInt)) -> SkinActionReceipt {
         guard generation == self.generation, surface != nil else { return .rejected(.unavailable) }
         let action: SkinAction
         switch SkinAction.parse(body) {
@@ -682,12 +679,13 @@ final class SkinPanel {
             activations.use(.openWeb)
             openURL(url)
         case .storageGet(let key):
-            guard let storage, let id = appState.selectedSkinID else { return .rejected(.unavailable) }
-            return .value(storage.get(key, skin: id, scope: appState.accountFingerprint))
+            // Account changes retire the surface on the next main-actor turn.
+            guard let storage, let scope = binding.scope, binding.account == appState.usageAccount else { return .rejected(.unavailable) }
+            return .value(storage.get(key, skin: binding.skin, scope: scope))
         case .storageSet(let key, let json):
-            guard let storage, let id = appState.selectedSkinID else { return .rejected(.unavailable) }
+            guard let storage, let scope = binding.scope, binding.account == appState.usageAccount else { return .rejected(.unavailable) }
             do {
-                try storage.set(key, json: json, skin: id, scope: appState.accountFingerprint)
+                try storage.set(key, json: json, skin: binding.skin, scope: scope)
             } catch SkinStorage.Failure.full {
                 return .rejected(.storageFull)
             } catch {

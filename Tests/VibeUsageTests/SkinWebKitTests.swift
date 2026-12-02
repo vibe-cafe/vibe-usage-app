@@ -308,13 +308,14 @@ final class SkinWebKitTests: XCTestCase {
         try await expect("vibeUsage.storage.get('when')", #"{"ok":true,"value":"1970-01-01T00:00:00.000Z"}"#)
         try await expect("vibeUsage.storage.set('unit', undefined)", #"{"ok":false,"reason":"invalidArgs"}"#)
         try await expect("(() => { const c = {}; c.c = c; return vibeUsage.storage.set('unit', c); })()", #"{"ok":false,"reason":"invalidArgs"}"#)
-        // null removes a key; 64 KB exactly fits, one more key does not.
+        // null removes a key; one byte beyond the full JSON object is refused.
         try await expect("vibeUsage.storage.set('when', null)", #"{"ok":true}"#)
         try await expect("vibeUsage.storage.set('unit', null)", #"{"ok":true}"#)
-        try await expect("vibeUsage.storage.set('k', 'a'.repeat(\(SkinStorage.limit - 3)))", #"{"ok":true}"#)
-        try await expect("vibeUsage.storage.set('j', 1)", #"{"ok":false,"reason":"storageFull"}"#)
+        let length = SkinStorage.limit - #"{"k":""}"#.utf8.count
+        try await expect("vibeUsage.storage.set('k', 'a'.repeat(\(length)))", #"{"ok":true}"#)
+        try await expect("vibeUsage.storage.set('k', 'a'.repeat(\(length + 1)))", #"{"ok":false,"reason":"storageFull"}"#)
         let kept = try await call("vibeUsage.storage.get('k').then(r => Object.freeze({ok: r.ok, length: r.value.length}))")
-        XCTAssertEqual(kept, #"{"ok":true,"length":\#(SkinStorage.limit - 3)}"#)
+        XCTAssertEqual(kept, #"{"ok":true,"length":\#(length)}"#)
 
         // Another skin has its own store; the first one's survives its view.
         try await show(skins[1])

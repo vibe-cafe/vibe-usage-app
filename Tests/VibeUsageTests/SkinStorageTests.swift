@@ -11,39 +11,36 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct SkinStorageTests {
-    /// A JSON string value whose key `k` makes the skin's total exactly `bytes`.
-    private static func value(totalling bytes: Int) -> String {
-        "\"" + String(repeating: "a", count: bytes - 3) + "\""
-    }
-
     // MARK: The store
 
     @Test func keysAndValuesFill64KBExactlyAndOneByteMoreFailsKeepingTheOldValue() throws {
         let folder = TemporaryFolder()
         let storage = SkinStorage(root: folder.url)
-        let full = Self.value(totalling: SkinStorage.limit)
-        try storage.set("k", json: full, skin: "s", scope: "A")
-        #expect(storage.get("k", skin: "s", scope: "A") == full)
-
-        // One byte more, in the same key: refused, the old value stays.
-        let over = Self.value(totalling: SkinStorage.limit + 1)
-        #expect(throws: SkinStorage.Failure.full) { try storage.set("k", json: over, skin: "s", scope: "A") }
-        #expect(storage.get("k", skin: "s", scope: "A") == full)
-        // Nothing to spare for another key either.
-        #expect(throws: SkinStorage.Failure.full) { try storage.set("x", json: "1", skin: "s", scope: "A") }
-        #expect(storage.get("x", skin: "s", scope: "A") == nil)
-
-        // Bytes, not characters: 「额度」 is six.
-        let wide = Self.value(totalling: SkinStorage.limit - 5)
-        try storage.set("额度", json: wide, skin: "t", scope: "A")
-        #expect(throws: SkinStorage.Failure.full) {
-            try storage.set("额度", json: Self.value(totalling: SkinStorage.limit - 4), skin: "t", scope: "A")
+        let key = "额度\"/\\"
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        func object(_ value: String) throws -> Data {
+            try encoder.encode([key: value, "other": "换行\n"])
         }
-        #expect(storage.get("额度", skin: "t", scope: "A") == wide)
+        func json(_ value: String) throws -> String {
+            String(decoding: try encoder.encode(value), as: UTF8.self)
+        }
+        let full = String(repeating: "a", count: 65_536 - (try object("").count))
+        let over = full + "b"
+        #expect(try object(full).count == 65_536)
+        #expect(try object(over).count == 65_537)
 
-        // Removing a key frees its bytes; every skin has its own limit.
-        try storage.set("k", json: nil, skin: "s", scope: "A")
-        #expect(storage.get("k", skin: "s", scope: "A") == nil)
+        try storage.set("other", json: try json("换行\n"), skin: "s", scope: "A")
+        try storage.set(key, json: try json(full), skin: "s", scope: "A")
+        #expect(throws: SkinStorage.Failure.full) {
+            try storage.set(key, json: try json(over), skin: "s", scope: "A")
+        }
+        #expect(try storage.get(key, skin: "s", scope: "A") == json(full))
+        #expect(try storage.get("other", skin: "s", scope: "A") == json("换行\n"))
+
+        // Removing a key frees its bytes.
+        try storage.set(key, json: nil, skin: "s", scope: "A")
+        #expect(storage.get(key, skin: "s", scope: "A") == nil)
         try storage.set("x", json: "1", skin: "s", scope: "A")
         #expect(storage.get("x", skin: "s", scope: "A") == "1")
     }
@@ -111,7 +108,7 @@ struct SkinStorageTests {
         #expect(surface.call("storage.get", ["key": "unit"]) == .value(nil))
 
         // Over the limit: the receipt says so and the old value stays.
-        let full = Self.value(totalling: SkinStorage.limit)
+        let full = "\"" + String(repeating: "a", count: SkinStorage.limit - #"{"k":""}"#.utf8.count) + "\""
         #expect(surface.call("storage.set", ["key": "k", "value": full]) == .ok)
         #expect(surface.call("storage.set", ["key": "j", "value": "1"]) == .rejected(.storageFull))
         #expect(surface.call("storage.get", ["key": "k"]) == .value(full))
@@ -141,9 +138,13 @@ struct SkinStorageTests {
 
         // While the app runs: another account gets a new page, which reads nothing of the old one.
         f.state.applyConfig(VibeUsageConfig(apiKey: "two", apiUrl: "https://example.test"))
+        // Still on the same turn, before the panel has replaced the old page.
+        #expect(first.call("storage.get", ["key": "n"]) == .rejected(.unavailable))
+        #expect(first.call("storage.set", ["key": "late", "value": "3"]) == .rejected(.unavailable))
         try await waitForDashboard { f.host.surfaces.count == 2 && f.host.surfaces[1].shown != nil }
         f.host.surfaces[1].onPageEvent?(.ready)
         #expect(f.host.surfaces[1].call("storage.get", ["key": "n"]) == .value(nil))
+        #expect(f.host.surfaces[1].call("storage.get", ["key": "late"]) == .value(nil))
         #expect(again.call("storage.set", ["key": "n", "value": "1"]) == .ok)
 
         // Changed while the app was closed: another server clears it at the next read.
@@ -162,12 +163,50 @@ struct SkinStorageTests {
         try f.storage.set("m", json: "2", skin: SkinPanelFixture.wide, scope: f.state.accountFingerprint)
 
         let configFile = f.root.appending(path: "config.json")
-        SettingsModel(appState: f.state).resetConfig(configPath: configFile)
-        try await waitForDashboard { !FileManager.default.fileExists(atPath: f.storage.root.path) }
+        SettingsModel(appState: f.state).resetConfig(configPath: configFile, skinStorage: f.storage)
+        #expect(!FileManager.default.fileExists(atPath: f.storage.root.path))
+        #expect(surface.call("storage.set", ["key": "n", "value": "1"]) == .rejected(.unavailable))
 
         f.state.applyConfig(SkinManageFixture.account)
         #expect(f.storage.get("n", skin: SkinPanelFixture.narrow, scope: f.state.accountFingerprint) == nil)
         #expect(f.storage.get("m", skin: SkinPanelFixture.wide, scope: f.state.accountFingerprint) == nil)
+    }
+
+    @Test func resettingWithSkinsDisabledRemovesStoresFromAnEarlierLaunch() throws {
+        let domain = TestPreferences.makeDomain("SkinReset")
+        defer { TestPreferences.remove(domain) }
+        let folder = TemporaryFolder()
+        let storage = SkinStorage(root: folder.url.appending(path: "Storage"))
+        let state = AppState(initialConfig: SkinManageFixture.account, loadConfig: { nil },
+                             quotaDefaults: try #require(UserDefaults(suiteName: domain)))
+        let scope = state.accountFingerprint
+        try storage.set("n", json: "1", skin: "s", scope: scope)
+
+        // With the switch closed the app has Settings but no SkinPanel.
+        SettingsModel(appState: state).resetConfig(configPath: folder.url.appending(path: "config.json"), skinStorage: storage)
+        state.applyConfig(SkinManageFixture.account)
+        #expect(state.accountFingerprint == scope)
+        #expect(storage.get("n", skin: "s", scope: scope) == nil)
+    }
+
+    @Test func relinkingWithAnUnreadableConfigPreservesTheStores() async throws {
+        var readableConfig: VibeUsageConfig?
+        let f = SkinManageFixture(loadConfig: { readableConfig })
+        defer { f.clean() }
+        let page = try await f.showReady(SkinPanelFixture.narrow)
+        #expect(page.call("storage.set", ["key": "n", "value": "1"]) == .ok)
+        f.state.saveConfig = { _ in }
+        f.state.configure(apiKey: "fixture", server: UsageServer("https://example.test"))
+        #expect(!f.state.isConfigured)
+        // A template reads its preference as soon as the new page loads.
+        try await waitForDashboard { f.host.surfaces.count == 2 && f.host.surfaces[1].shown != nil }
+        let pending = f.host.surfaces[1]
+        #expect(pending.call("storage.get", ["key": "n"]) == .rejected(.unavailable))
+        #expect(pending.call("storage.set", ["key": "n", "value": "0"]) == .rejected(.unavailable))
+        readableConfig = SkinManageFixture.account
+        f.state.reloadConfig()
+        try await waitForDashboard { f.host.surfaces.count == 3 && f.host.surfaces[2].shown != nil }
+        #expect(f.host.surfaces[2].call("storage.get", ["key": "n"]) == .value("1"))
     }
 
     // MARK: The bridge
@@ -276,9 +315,9 @@ final class SkinManageFixture {
     var trash: URL { root.appending(path: "Trash") }
     var defaults: UserDefaults { UserDefaults(suiteName: domain)! }
 
-    convenience init() {
+    convenience init(loadConfig: @escaping () -> VibeUsageConfig? = { SkinManageFixture.account }) {
         self.init(root: FileManager.default.temporaryDirectory.appending(path: "SkinManage-\(UUID().uuidString)"),
-                  ownsRoot: true, initialConfig: Self.account)
+                  ownsRoot: true, initialConfig: Self.account, loadConfig: loadConfig)
     }
 
     /// Another launch of the app on the same files.
@@ -286,12 +325,13 @@ final class SkinManageFixture {
         self.init(root: other.root, ownsRoot: false, initialConfig: initialConfig)
     }
 
-    private init(root: URL, ownsRoot: Bool, initialConfig: VibeUsageConfig?) {
+    private init(root: URL, ownsRoot: Bool, initialConfig: VibeUsageConfig?,
+                 loadConfig: @escaping () -> VibeUsageConfig? = { SkinManageFixture.account }) {
         self.root = root
         self.ownsRoot = ownsRoot
         let defaults = UserDefaults(suiteName: domain)!
         state = AppState(
-            initialConfig: initialConfig, loadConfig: { Self.account },
+            initialConfig: initialConfig, loadConfig: loadConfig,
             usageFetcher: { _, _, _ in throw URLError(.notConnectedToInternet) },
             activityFetcher: { _, _, _, _, _ in throw URLError(.notConnectedToInternet) },
             quotaDefaults: defaults,
