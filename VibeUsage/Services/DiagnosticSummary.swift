@@ -12,6 +12,12 @@ import Foundation
 enum DiagnosticSummary {
     static let formatVersion = 1
 
+    enum SkinKind: String {
+        case defaultPanel = "无"
+        case builtIn = "内置"
+        case custom = "自制"
+    }
+
     struct Input {
         var generatedAt: Date
         var timeZone: TimeZone = .current
@@ -22,6 +28,8 @@ enum DiagnosticSummary {
         /// Only builds where the style can be chosen report it, so a release
         /// build keeps today's report until the new look is opened to everyone.
         var interfaceStyle: InterfaceStyle?
+        /// Only with web skins switched on, so a release keeps today's report until then.
+        var currentSkin: SkinKind?
         var osVersion: String
         var architecture: String
         var runtime: Runtime?
@@ -112,6 +120,9 @@ enum DiagnosticSummary {
         lines.append(environment)
         if let style = input.interfaceStyle {
             lines.append("界面样式：\(style.displayName)")
+        }
+        if let skin = input.currentSkin {
+            lines.append("当前皮肤：\(skin.rawValue)")
         }
         lines.append("自带 Node：\(bundledNodeText(input.bundledNode))")
         lines.append("CLI：\(cliText(input.cli, launcherPresent: input.launcherPresent, cachedVersion: input.cachedCLIVersion, records: input.syncRecords))")

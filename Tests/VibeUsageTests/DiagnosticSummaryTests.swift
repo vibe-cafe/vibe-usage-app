@@ -47,6 +47,7 @@ struct DiagnosticSummaryTests {
             buildNumber: "40",
             buildKind: "正式版",
             interfaceStyle: .classic,
+            currentSkin: .defaultPanel,
             osVersion: "macOS 26.1.0",
             architecture: "arm64",
             runtime: runtime,
@@ -120,6 +121,56 @@ struct DiagnosticSummaryTests {
     }
 
     // MARK: - Whole report
+
+    @Test
+    func currentSkinIsLeftOutWhileSkinsAreOff() {
+        var fields = input()
+        fields.currentSkin = nil
+        #expect(!DiagnosticSummary.render(fields).contains("当前皮肤"))
+    }
+
+    @Test
+    func currentSkinFollowsTheMainPanelThroughPreviewCopiesAndFallback() async throws {
+        let f = SkinManageFixture()
+        defer { f.clean() }
+        func expectSkin(_ kind: String, sourceLocation: SourceLocation = #_sourceLocation) {
+            var fields = input()
+            fields.currentSkin = f.panel.diagnosticSkinKind
+            let report = DiagnosticSummary.render(fields)
+            #expect(report.components(separatedBy: "\n").filter { $0.hasPrefix("当前皮肤：") } == ["当前皮肤：\(kind)"],
+                    sourceLocation: sourceLocation)
+        }
+
+        expectSkin("无")
+        await f.panel.importSkin(at: try f.source())
+        let imported = try #require(f.panel.skins.first { $0.id == "sample" })
+        let preview = try #require(f.panel.preview(imported))
+        defer { preview.close() }
+        try await waitForDashboard { preview.surface != nil }
+        preview.surface?.onPageEvent?(.ready)
+        try #require(preview.ready)
+        expectSkin("无")
+
+        let original = SkinPanelFixture.narrow
+        let page = try await f.showReady(original)
+        expectSkin("内置")
+        page.onPageEvent?(.terminated)
+        try #require(f.panel.showsFailureNotice && f.state.selectedSkinID == original)
+        expectSkin("无")
+
+        try await f.showReady(imported.id)
+        expectSkin("自制")
+        await f.panel.duplicateSkin(original)
+        let copy = try #require(f.panel.skins.first { $0.name.hasSuffix(" 副本") })
+        try await f.showReady(copy.id)
+        expectSkin("自制")
+        await f.panel.createSkin()
+        let created = try #require(f.panel.skins.first { $0.name == "新皮肤" })
+        try await f.showReady(created.id)
+        expectSkin("自制")
+        f.panel.select(nil)
+        expectSkin("无")
+    }
 
     @Test
     func reportNamesOnlyTheCurrentInterfaceStyle() {

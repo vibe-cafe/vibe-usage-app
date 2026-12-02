@@ -548,10 +548,10 @@ final class SettingsModel {
 
     // MARK: 关于
 
-    func copyDiagnosticSummary() async {
+    func copyDiagnosticSummary(currentSkin: DiagnosticSummary.SkinKind?) async {
         isGeneratingDiagnostics = true
         defer { isGeneratingDiagnostics = false }
-        let summary = await appState.diagnosticSummary()
+        let summary = await appState.diagnosticSummary(currentSkin: currentSkin)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(summary, forType: .string)
         copiedDiagnosticSummary = summary

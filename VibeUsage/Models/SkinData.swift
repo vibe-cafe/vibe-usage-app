@@ -364,7 +364,8 @@ extension AppState {
         )
     }
 
-    func skinActivity(at now: Date) -> SkinData.Activity {
+    func skinActivity(at now: Date, preview: Bool = false) -> SkinData.Activity {
+        let (activity, loading) = preview ? previewActivity : (self.activity, isLoadingActivity)
         let filters = skinUsageFilters
         let period = UsagePlotGrid(dataRange: currentQueryRange, now: now, calendar: .current)
         // The new panel's activity slots; the period's own when usage has none.
@@ -373,7 +374,7 @@ extension AppState {
         let coverageEnd = activity?.coverageEnd ?? .distantPast
         let summary = activity?.summary
         return SkinData.Activity(
-            loading: isLoadingActivity,
+            loading: loading,
             available: summary != nil,
             activeSeconds: summary?.activeSeconds,
             workSeconds: summary?.workSeconds,

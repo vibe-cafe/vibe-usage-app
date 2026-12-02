@@ -26,6 +26,23 @@ struct SkinStorage: Sendable {
 
     let root: URL
 
+    func perform(_ action: SkinAction, skin: String, scope: String) -> SkinActionReceipt {
+        switch action {
+        case .storageGet(let key):
+            return .value(get(key, skin: skin, scope: scope))
+        case .storageSet(let key, let json):
+            do {
+                try set(key, json: json, skin: skin, scope: scope)
+                return .ok
+            } catch Failure.full {
+                return .rejected(.storageFull)
+            } catch {
+                return .rejected(.unavailable)
+            }
+        default: return .rejected(.unavailable)
+        }
+    }
+
     init(root: URL = URL.applicationSupportDirectory.appending(path: "Vibe Usage/Skin Storage")) {
         self.root = root
     }

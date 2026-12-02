@@ -84,6 +84,10 @@ button.addEventListener('click', async () => {
 });
 ```
 
+### 预览窗口
+
+在「预览」窗口中，`resizeHeight` 调整当前预览的高度，小存储与同一皮肤的面板共享。其余已知动作返回 `unavailable`，动作名显示在窗口下方。预览按手动筛选显示已有用量和活跃时长。内存中没有对应周期和筛选条件的活跃时长时，`activity.available` 为 `false`。
+
 ## 小存储
 
 每个皮肤有一份自己的小存储，用来记用户的选择，比如显示美元还是人民币。页面自己的 `localStorage` 在切换皮肤、退回默认面板、换账号或重启 App 之后就没了，要长期保存请用小存储。代码在 `VibeUsage/Services/Skins/SkinStorage.swift`，测试在 `Tests/VibeUsageTests/SkinStorageTests.swift`。
@@ -326,6 +330,8 @@ if (!receipt.ok) console.warn(receipt.reason);
 `null` 表示没有要说明的原因。读到了数字、但实时读取失败时，`read.state` 仍是 `normal`，`read.reason` 给出失败原因，`read.source` 说明数字的来源。
 
 ## 隐私
+
+皮肤运行在断网的网页视图里，拿不到账号和密钥。
 
 - 快照里没有：账号令牌、API Key、设备码、登录邮箱、服务器地址、本机路径、配置文件内容、IP 和网络出口地区。
 - 项目名和电脑名给真名，和默认面板一致。项目名是项目文件夹的名字。

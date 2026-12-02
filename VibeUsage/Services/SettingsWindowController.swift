@@ -36,7 +36,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         // ActivationCoordinator remains the single policy touch point; while
         // Settings is visible it keeps the app `.regular` even if the user
         // has hidden the Dock icon.
-        ActivationCoordinator.shared.settingsDidOpen()
+        ActivationCoordinator.shared.windowDidOpen(.settings)
         NSApp.activate(ignoringOtherApps: true)
 
         if let window, window.isVisible {
@@ -120,7 +120,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        ActivationCoordinator.shared.settingsDidClose()
+        ActivationCoordinator.shared.windowDidClose(.settings)
         // Drop the closed window's content so nothing it showed (the 通用
         // preview's desktop picture included) stays in memory; the next
         // `show` builds a fresh window anyway.

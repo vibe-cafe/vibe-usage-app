@@ -7,6 +7,7 @@ struct SettingsAboutPage: View {
     @Environment(SettingsModel.self) private var model
     @EnvironmentObject private var updaterViewModel: UpdaterViewModel
     @Environment(\.settingsTheme) private var theme
+    @Environment(\.skinPanel) private var skinPanel
 
     var body: some View {
         SettingsPageScroll {
@@ -126,7 +127,7 @@ struct SettingsAboutPage: View {
             SettingsRowLabel(title: "复制诊断信息")
             Spacer(minLength: 8)
             Button {
-                Task { await model.copyDiagnosticSummary() }
+                Task { await model.copyDiagnosticSummary(currentSkin: skinPanel?.diagnosticSkinKind) }
             } label: {
                 if model.isGeneratingDiagnostics {
                     HStack(spacing: 5) {

@@ -11,11 +11,11 @@ enum DashboardOpenRequest {
 }
 
 /// Centralizes `NSApplication.activationPolicy` and Dock presentation
-/// management across the menu-bar popup and the Settings window.
+/// management across the menu-bar popup, Settings and skin previews.
 ///
 /// The policy follows the user's "show in Dock" preference (`.regular` when
-/// shown, `.accessory` when hidden), with one exception: while the Settings
-/// window is visible the app is always promoted to `.regular`, so Settings
+/// shown, `.accessory` when hidden). While a Settings or preview window is
+/// open the app is promoted to `.regular`, so that window
 /// keeps a main menu and a Cmd-Tab entry even when the Dock icon is off.
 /// The coordinator owns the only `setActivationPolicy` call site so
 /// popup/settings transitions and preference changes cannot fight each other.
@@ -23,7 +23,8 @@ enum DashboardOpenRequest {
 final class ActivationCoordinator {
     static let shared = ActivationCoordinator()
 
-    private var settingsVisible = false
+    enum EditorWindow: Hashable { case settings, preview(String) }
+    private var editorWindows: Set<EditorWindow> = []
     private var updateModalVisible = false
 
     /// Policy last applied by `reconcile()`. Policy and Dock icon are only
@@ -35,10 +36,8 @@ final class ActivationCoordinator {
 
     private lazy var dockIcon: NSImage? = loadDockIcon()
 
-    /// Invoked whenever Settings visibility changes. MenuBarController uses this
-    /// to lower the popup's window level while Settings is visible, so standard
-    /// z-ordering lets Settings come to the front on click.
-    var onSettingsVisibilityChange: ((Bool) -> Void)?
+    /// Lower the popup while any Settings or preview window can take focus.
+    var onEditorVisibilityChange: ((Bool) -> Void)?
 
     /// Invoked around a Sparkle update session. `true` = update UI about to
     /// show — the "checking" progress window, the update-available window, or
@@ -60,18 +59,17 @@ final class ActivationCoordinator {
         reconcile()
     }
 
-    func settingsDidOpen() {
-        let changed = !settingsVisible
-        settingsVisible = true
+    func windowDidOpen(_ window: EditorWindow) {
+        let wasEmpty = editorWindows.isEmpty
+        editorWindows.insert(window)
         reconcile()
-        if changed { onSettingsVisibilityChange?(true) }
+        if wasEmpty { onEditorVisibilityChange?(true) }
     }
 
-    func settingsDidClose() {
-        let changed = settingsVisible
-        settingsVisible = false
+    func windowDidClose(_ window: EditorWindow) {
+        guard editorWindows.remove(window) != nil else { return }
         reconcile()
-        if changed { onSettingsVisibilityChange?(false) }
+        if editorWindows.isEmpty { onEditorVisibilityChange?(false) }
     }
 
     func updateModalVisibilityDidChange(_ visible: Bool) {
@@ -84,7 +82,7 @@ final class ActivationCoordinator {
     }
 
     var dashboardIsUnobstructed: Bool {
-        !settingsVisible && !updateModalVisible
+        editorWindows.isEmpty && !updateModalVisible
     }
 
     /// Applies the user's Dock visibility preference: at launch (before any
@@ -101,7 +99,7 @@ final class ActivationCoordinator {
     }
 
     private func reconcile() {
-        let policy: NSApplication.ActivationPolicy = (showInDock || settingsVisible) ? .regular : .accessory
+        let policy: NSApplication.ActivationPolicy = (showInDock || !editorWindows.isEmpty) ? .regular : .accessory
         guard policy != appliedPolicy else { return }
         appliedPolicy = policy
 

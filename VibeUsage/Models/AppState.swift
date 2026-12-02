@@ -131,6 +131,7 @@ final class AppState {
     }
     private let usageCache = RangeReadCache<UsageQueryRange, UsageResponse>()
     private let activityCache = RangeReadCache<ActivityQuery, ActivityReport>()
+    private var activityCacheRevision: UInt = 0
     @ObservationIgnored var usageNow: () -> Date = Date.init
     private var cacheDay: Date?
     private var lastPrefetchOpen: Date?
@@ -149,6 +150,7 @@ final class AppState {
     private(set) var usageReadsFinished: UInt = 0
     /// The range the newest usage read asked for (nil after an account change).
     private var attemptedUsageRange: UsageQueryRange?
+    private var failedClassicRange: UsageQueryRange?
 
     /// The selected period has not been asked for yet: it just changed and
     /// its read follows in a task, or the day rolled over. Cards treat this
@@ -161,7 +163,7 @@ final class AppState {
     /// The latest finished read of the selected period failed (modern usage
     /// rules; figures from an earlier success may still be shown).
     var usageReadFailed: Bool {
-        usageCache.lastReadFailed(for: currentQueryRange)
+        usesModernUsageRules ? usageCache.lastReadFailed(for: currentQueryRange) : failedClassicRange == currentQueryRange
     }
 
     var isInitialDataLoad: Bool {
@@ -798,6 +800,7 @@ final class AppState {
             hasAnyData = false
             loadedUsageRange = nil
             attemptedUsageRange = nil
+            failedClassicRange = nil
             buckets = []
             usageNames = nil
         }
@@ -1028,6 +1031,7 @@ final class AppState {
             return ActivityReport(result, rangeStart: start, hourly: hourly, coverageEnd: coverageEnd)
         } finished: { [weak self] report in
             guard let self else { return }
+            self.activityCacheRevision &+= 1
             self.expireHourlyResults()
             guard self.activityRange == range,
                   self.lastActivityFilterItems == query.items else { return }
@@ -1131,6 +1135,7 @@ final class AppState {
             let response = try await usageFetcher(usageServer, apiKey, queryRange)
             guard generation == usageFetchGeneration else { return }
             withAnimation(.easeInOut(duration: 0.25)) {
+                failedClassicRange = nil
                 buckets = response.buckets
                 hasAnyData = response.hasAnyData
                 loadedUsageRange = queryRange
@@ -1139,6 +1144,7 @@ final class AppState {
         } catch {
             guard generation == usageFetchGeneration else { return }
             // Silently fail — dashboard shows stale data or empty state
+            failedClassicRange = queryRange
             print("Failed to fetch usage data: \(error)")
         }
     }
@@ -1149,6 +1155,20 @@ final class AppState {
         guard usesModernUsageRules else { return filters }
         let effective = skinOwnsPanel ? skinUsageFilters : modernPanel.usageFilters(filters, enabled: quotaCardProviders)
         return FilterState(sources: effective.sources, hostnames: effective.hostnames)
+    }
+
+    /// The preview has no read of its own. Prefer the displayed report when its
+    /// actual query matches, otherwise look up the manual selection in memory.
+    var previewActivity: (report: ActivityReport?, loading: Bool) {
+        let range = currentQueryRange
+        let manual = FilterState(sources: filters.sources, hostnames: filters.hostnames)
+        let query = ActivityQuery(range: range, items: manual.activityQueryItems)
+        if activityRange == range, lastActivityFilterItems == query.items {
+            return (activity, activity == nil && isLoadingActivity)
+        }
+        _ = activityCacheRevision
+        let report = activityCache[query]
+        return (report, report == nil && activityCache.inFlight(for: query) != nil)
     }
 
     /// Hour periods for today and the rolling day; in the new panel also for

@@ -106,9 +106,9 @@ struct SkinManagementTests {
         let source = try f.source()
         await f.panel.importSkin(at: source)
         let builtIn = SkinPanelFixture.narrow
-        #expect(f.panel.menuItems(for: builtIn) == [.duplicate])
-        #expect(f.panel.menuItems(for: "sample") == [.showInFinder, .duplicate, .delete])
-        #expect(f.panel.menuItems(for: "sample").map(\.title) == ["在 Finder 中显示", "复制为新皮肤", "删除"])
+        #expect(f.panel.menuItems(for: builtIn) == [.preview, .duplicate])
+        #expect(f.panel.menuItems(for: "sample") == [.preview, .showInFinder, .duplicate, .delete])
+        #expect(f.panel.menuItems(for: "sample").map(\.title) == ["预览", "在 Finder 中显示", "复制为新皮肤", "删除"])
 
         await f.panel.showInFinder(builtIn)
         #expect(f.finder.shown.isEmpty)
@@ -126,7 +126,7 @@ struct SkinManagementTests {
         let copy = try #require(f.panel.skins.first { !before.contains($0.id) })
         let original = try #require(f.panel.skins.first { $0.id == builtIn })
         #expect(copy.name == original.name + " 副本")
-        #expect(f.panel.menuItems(for: copy.id) == [.showInFinder, .duplicate, .delete])
+        #expect(f.panel.menuItems(for: copy.id) == [.preview, .showInFinder, .duplicate, .delete])
         #expect(f.storage.get("unit", skin: copy.id, scope: f.state.accountFingerprint) == nil)
         #expect(f.storage.get("unit", skin: builtIn, scope: f.state.accountFingerprint) == #""cny""#)
     }
