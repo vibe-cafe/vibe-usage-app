@@ -20,6 +20,9 @@ struct SettingsSkinsPage: View {
     @Environment(\.skinPanel) private var skinPanel
     @Environment(\.settingsTheme) private var theme
     @State private var dropTargeted = false
+    /// The guide's copy: `true` copied, `false` failed, shown on the button for a moment.
+    @State private var guideCopied: Bool?
+    @State private var guideCopies = 0
 
     var body: some View {
         let unsupported = skinPanel?.unsupported == true
@@ -78,11 +81,34 @@ struct SettingsSkinsPage: View {
                     .foregroundStyle(theme.secondaryText)
                     .padding(.horizontal, theme.cardPadding.leading + theme.rowLeading)
             }
-            Text("右键菜单栏图标可恢复默认面板")
-                .font(theme.caption)
-                .foregroundStyle(theme.secondaryText)
-                .padding(.horizontal, theme.cardPadding.leading + theme.rowLeading)
-                .padding(.top, 8)
+            HStack(spacing: 8) {
+                Text("右键菜单栏图标可恢复默认面板")
+                Spacer(minLength: 0)
+                Button {
+                    guideCopied = SkinAuthorGuide.copy()
+                    guideCopies += 1
+                    let copy = guideCopies
+                    Task {
+                        try? await Task.sleep(for: .seconds(2))
+                        if guideCopies == copy { guideCopied = nil }
+                    }
+                } label: {
+                    switch guideCopied {
+                    case true?:
+                        HStack(spacing: 5) {
+                            SettingsCheckMark()
+                            Text("已复制")
+                        }
+                    case false?: Text("复制失败")
+                    case nil: Text("复制给 AI 的说明")
+                    }
+                }
+                .buttonStyle(.settings)
+            }
+            .font(theme.caption)
+            .foregroundStyle(theme.secondaryText)
+            .padding(.horizontal, theme.cardPadding.leading + theme.rowLeading)
+            .padding(.top, 8)
         }
         .dropDestination(for: URL.self) { urls, _ in
             guard !urls.isEmpty, let skinPanel else { return false }
@@ -123,6 +149,8 @@ struct SettingsSkinsPage: View {
         guard let skinPanel else { return }
         Task {
             switch item {
+            case .preview:
+                if let skin = skinPanel.skins.first(where: { $0.id == id }) { skinPanel.preview(skin)?.showWindow() }
             case .showInFinder: await skinPanel.showInFinder(id)
             case .duplicate: await skinPanel.duplicateSkin(id)
             case .delete: await skinPanel.deleteSkin(id)

@@ -60,7 +60,7 @@ protocol SkinPanelSurface: AnyObject {
     /// The page's action calls from its current entry document (`SkinSurface.receive`).
     var onAction: ((Any) -> SkinActionReceipt)? { get set }
     /// Installs the data bridge and the action channel and starts loading the package's entry page.
-    func show(_ package: SkinPackage) throws
+    func show(_ package: SkinPackage, preview: Bool) throws
     /// Hands the page one full snapshot (`SkinInterface.json`).
     func deliver(_ payload: Data)
     /// Runs a trivial script in the page's process and calls `answered` when
@@ -84,9 +84,10 @@ extension SkinHost: SkinViewHost {
 extension SkinSurface: SkinPanelSurface {
     var view: NSView { webView }
 
-    func show(_ package: SkinPackage) throws {
-        webView.configuration.userContentController.addUserScript(SkinBridge.script())
+    func show(_ package: SkinPackage, preview: Bool = false) throws {
+        webView.configuration.userContentController.addUserScript(SkinBridge.script(preview: preview))
         installActionChannel()
+        installDiagnostics()
         try load(entry: package.manifest.entry, files: SkinBridge.resources(package.files))
     }
 
@@ -179,10 +180,13 @@ final class SkinPanel {
     /// The last management action that failed, in one line (the 皮肤 page).
     var manageError: String?
     var showsFirstDropNotice = false
+    @ObservationIgnored private(set) var previews: [String: SkinPreview] = [:]
+    @ObservationIgnored private var watches: [String: SkinFileWatch] = [:]
     /// This open shows the base panel because the selected skin failed (or
     /// is no longer tried this run): the base panel's first line says so,
     /// with 「重试」.
     private(set) var showsFailureNotice = false
+    @ObservationIgnored private(set) var lastScriptError: String?
 
     /// The height the page asked for (`resizeHeight`) for as long as its view
     /// lives; nil keeps the manifest's.
@@ -200,6 +204,14 @@ final class SkinPanel {
         return skins.first(where: { $0.id == id })
     }
 
+    /// 「当前皮肤」 in 「复制诊断信息」: what the main panel uses, so a fallback
+    /// (this open, `useDefaultPanel` included), a stopped skin or a failed host
+    /// check reads 无; a skin chosen but not opened yet counts. Previews do not.
+    var diagnosticSkinKind: DiagnosticSummary.SkinKind {
+        guard let id = appState.selectedSkinID, !unsupported, !fellBack, !health.isStopped(id) else { return .defaultPanel }
+        return library.isBuiltIn(id) ? .builtIn : .custom
+    }
+
     /// `resizeHeight` never makes the panel shorter than this.
     static let minimumHeight: CGFloat = 200
 
@@ -211,9 +223,9 @@ final class SkinPanel {
     @ObservationIgnored let template: URL?
     /// Shows an installed skin's folder in Finder.
     @ObservationIgnored let revealInFinder: @MainActor (URL) -> Void
-    @ObservationIgnored private let host: any SkinViewHost
-    @ObservationIgnored private let updateVersion: @MainActor () -> String?
-    @ObservationIgnored private let appearance: @MainActor () -> SkinData.Appearance
+    @ObservationIgnored let host: any SkinViewHost
+    @ObservationIgnored fileprivate let updateVersion: @MainActor () -> String?
+    @ObservationIgnored fileprivate let appearance: @MainActor () -> SkinData.Appearance
     @ObservationIgnored private let pushInterval: Duration
     @ObservationIgnored private let tickInterval: Duration
     /// Paces the pushes: the 250 ms spacing and the 30-second tick.
@@ -243,11 +255,7 @@ final class SkinPanel {
     @ObservationIgnored private var pushOwed = false
     @ObservationIgnored private var tick: Task<Void, Never>?
     /// The last snapshot worked out for the current view.
-    @ObservationIgnored private var snapshot: SkinData?
-    /// Its blocks that changed since.
-    @ObservationIgnored private var stale = Block.all
-    /// Blocks whose app state is observed: its next change marks the block stale.
-    @ObservationIgnored private var watched: Set<Block> = []
+    @ObservationIgnored private var snapshot = SkinSnapshot()
     @ObservationIgnored private var kept: [AnyObject] = []
     /// Commits in this view. A heartbeat reply belongs to the document that was asked.
     @ObservationIgnored private var document = 0
@@ -341,6 +349,7 @@ final class SkinPanel {
     /// with a skin selected run the host's check once the app is idle.
     func start(idleDelay: Duration = .seconds(2)) async {
         await refreshList()
+        updateWatches()
         preflightWhenIdle(after: idleDelay)
     }
 
@@ -375,6 +384,7 @@ final class SkinPanel {
             record(.chosen(skin: id))
         }
         appState.selectSkin(id)
+        updateWatches()
         if id == nil {
             host.releaseIdleSurface()
         } else {
@@ -396,22 +406,51 @@ final class SkinPanel {
         if isVisible { showSelectedSkin() }
     }
 
+    /// An import upgraded or replaced the skin. A watched skin (selected or
+    /// previewed) also reloads through its watch; any skin drops its old
+    /// reason and count, which an unwatched one would otherwise keep.
+    func skinWasReinstalled(_ id: String) {
+        record(.filesChanged(skin: id))
+        problems[id] = nil
+    }
+
     /// The skin's files changed on disk (the library's file watch reports
     /// it): its count starts over, and a failure within 2 s, a half-saved
     /// skin, does not count.
     func skinFilesDidChange(_ id: String) {
         record(.filesChanged(skin: id))
+        problems[id] = nil
+        previews[id]?.reload()
+        guard id == appState.selectedSkinID, !fellBack || showsFailureNotice else { return }
+        discardSurface()
+        fellBack = false
+        showsFailureNotice = false
+        if isVisible { showSelectedSkin() }
     }
 
-    /// New files were installed for this skin (an upgrade, 「替换」): its
-    /// reason and count start over, and a selected skin's page is built
-    /// again from them, at once while the panel shows.
-    func skinWasReinstalled(_ id: String) {
-        problems[id] = nil
-        skinFilesDidChange(id)
-        guard id == appState.selectedSkinID, surface != nil || loadTask != nil else { return }
-        discardSurface()
-        if isVisible { showSelectedSkin() }
+    private func updateWatches() {
+        var ids = Set(previews.keys)
+        if let id = appState.selectedSkinID { ids.insert(id) }
+        ids = ids.filter { !library.isBuiltIn($0) && !unsupported }
+        for id in watches.keys where !ids.contains(id) { watches.removeValue(forKey: id)?.stop() }
+        for id in ids where watches[id] == nil {
+            watches[id] = SkinFileWatch(slot: library.slot(id)) { [weak self] in self?.skinFilesDidChange(id) }
+        }
+    }
+
+    func preview(_ skin: SkinManifest) -> SkinPreview? {
+        guard !unsupported else { return nil }
+        if let existing = previews[skin.id] { return existing }
+        let preview = SkinPreview(skin: skin, panel: self)
+        previews[skin.id] = preview
+        updateWatches()
+        preview.reload()
+        return preview
+    }
+
+    func closePreview(_ id: String) {
+        previews.removeValue(forKey: id)?.stop()
+        updateWatches()
     }
 
     // MARK: - Panel
@@ -449,7 +488,8 @@ final class SkinPanel {
     /// (`app`). Pushed while the panel shows, worked out again at the next
     /// push either way.
     func dataDidChange(_ blocks: Set<Block> = Block.all) {
-        stale.formUnion(blocks)
+        for preview in previews.values { preview.dataDidChange(blocks) }
+        snapshot.stale.formUnion(blocks)
         schedulePush()
     }
 
@@ -493,7 +533,7 @@ final class SkinPanel {
                 guard generation == self.generation else { return }
                 loadTask = nil
                 attach(surface, skin: id, generation: generation)
-                try surface.show(package)
+                try surface.show(package, preview: false)
                 startLoadDeadline(skin: id, generation: generation)
             } catch {
                 guard generation == self.generation else { return }
@@ -542,6 +582,12 @@ final class SkinPanel {
             startBeats()
         case .failed:
             record(.loadFailed(generation: generation))
+        case .issue(let issue):
+            // Record only the safe classification and location. Health is unchanged.
+            if issue.kind == .script {
+                lastScriptError = issue.copyText
+                record(.scriptError(generation: generation))
+            }
         case .terminated:
             // Hidden, a reclaimed process is no failure: the next open rebuilds.
             record(.terminated(generation: generation))
@@ -629,10 +675,11 @@ final class SkinPanel {
         surface?.view.removeFromSuperview()
         surface = nil
         pageAccount = nil
-        snapshot = nil
+        snapshot = SkinSnapshot()
         document = 0
         dropPageRequests()
         pageHeight = nil
+        lastScriptError = nil
         phase = .base
     }
 
@@ -660,10 +707,12 @@ final class SkinPanel {
     private func hostFailed() {
         guard !unsupported else { return }
         unsupported = true
+        for preview in previews.values { preview.hostFailed() }
         discardSurface()
         preflight?.cancel()
         preflight = nil
         appState.selectSkin(nil, remember: false)
+        updateWatches()
     }
 
     private func observeAccount() {
@@ -681,6 +730,7 @@ final class SkinPanel {
 
     /// The page saw the previous account's figures: a new view for the new one.
     private func accountDidChange() {
+        for preview in previews.values { preview.accountDidChange() }
         guard let pageAccount, pageAccount != appState.usageAccount else { return }
         discardSurface()
         if isVisible { showSelectedSkin() }
@@ -749,19 +799,10 @@ final class SkinPanel {
             checkForUpdates()
         case .quit:
             quit()
-        case .storageGet(let key):
+        case .storageGet, .storageSet:
             // Account changes retire the surface on the next main-actor turn.
             guard let storage, let scope = binding.scope, binding.account == appState.usageAccount else { return .rejected(.unavailable) }
-            return .value(storage.get(key, skin: binding.skin, scope: scope))
-        case .storageSet(let key, let json):
-            guard let storage, let scope = binding.scope, binding.account == appState.usageAccount else { return .rejected(.unavailable) }
-            do {
-                try storage.set(key, json: json, skin: binding.skin, scope: scope)
-            } catch SkinStorage.Failure.full {
-                return .rejected(.storageFull)
-            } catch {
-                return .rejected(.unavailable)
-            }
+            return storage.perform(action, skin: binding.skin, scope: scope)
         }
         if action.name.reachesOutside { activations.use(action.name) }
         return .ok
@@ -811,53 +852,16 @@ final class SkinPanel {
 
     // MARK: - Push
 
-    /// The snapshot at `usageNow()`: stale blocks worked out again, the rest
-    /// as last pushed. `generatedAt` is always now.
-    private func payload() -> Data? {
-        let now = appState.usageNow()
-        let last = snapshot
-        func block<Value>(_ block: Block, _ kept: Value?, _ build: () -> Value) -> Value {
-            if let kept, !stale.contains(block) { return kept }
-            // Still observed from an earlier build: one observation at a time.
-            guard watched.insert(block).inserted else { return build() }
-            return withObservationTracking(build) { [weak self] in
-                // An immutable reference: the weak capture's box must not be
-                // sent into the closures below (Swift 6.2 rejects that).
-                guard let self else { return }
-                // Marked at once (the observed state is all main-actor), so
-                // every block one change touches is stale before the push,
-                // which waits until the change is done.
-                MainActor.assumeIsolated {
-                    self.watched.remove(block)
-                    self.stale.insert(block)
-                }
-                Task { @MainActor in self.schedulePush() }
-            }
-        }
-        var data = SkinData(
-            meta: block(.meta, last?.meta) { appState.skinMeta(at: now, appearance: appearance()) },
-            app: block(.app, last?.app) { appState.skinApp(updateVersion: updateVersion()) },
-            account: block(.account, last?.account) { appState.skinAccount() },
-            sync: block(.sync, last?.sync) { appState.skinSync() },
-            usage: block(.usage, last?.usage) { appState.skinUsage(at: now) },
-            activity: block(.activity, last?.activity) { appState.skinActivity(at: now) },
-            quota: block(.quota, last?.quota) { appState.skinQuota(at: now) }
-        )
-        data.meta.generatedAt = now
-        snapshot = data
-        stale = []
-        return try? SkinInterface.current.json(data)
-    }
 
     private func schedulePush() {
         // Nothing stale: an earlier push of the same change already went out.
-        guard isVisible, phase == .ready, !stale.isEmpty else { return }
+        guard isVisible, phase == .ready, !snapshot.stale.isEmpty else { return }
         if cooldown == nil { pushNow() } else { pushOwed = true }
     }
 
     /// A real open or a newly loaded page: every block worked out, pushed at once.
     private func pushAfresh() {
-        stale = Block.all
+        snapshot.stale = Block.all
         pushNow()
     }
 
@@ -867,7 +871,7 @@ final class SkinPanel {
         guard isVisible, phase == .ready, let surface, surface.isVerified else { return }
         // Reopening can reload the config before its observation callback runs.
         guard pageAccount == appState.usageAccount else { return accountDidChange() }
-        guard let payload = payload() else { return }
+        guard let payload = snapshot.payload(for: self, changed: { [weak self] in self?.schedulePush() }) else { return }
         surface.deliver(payload)
         startCooldown()
         startTick()
@@ -887,8 +891,10 @@ final class SkinPanel {
     private func startTick() {
         guard tick == nil else { return }
         tick = Self.every(tickInterval, on: pushClock) { [weak self] in
-            self?.dataDidChange([.quota])
-            return self != nil
+            guard let self else { return false }
+            snapshot.stale.insert(.quota)
+            schedulePush()
+            return true
         }
     }
 
@@ -928,6 +934,55 @@ final class SkinPanel {
         pushOwed = false
         tick?.cancel()
         tick = nil
+    }
+}
+
+/// Each visible consumer has its own block cache and subscriptions.
+@MainActor
+final class SkinSnapshot {
+    typealias Block = SkinPanel.Block
+    var stale = Block.all
+    private var snapshot: SkinData?
+    private var watched: Set<Block> = []
+
+    /// The snapshot at `usageNow()`: stale blocks worked out again, the rest
+    /// as last pushed. `generatedAt` is always now.
+    func payload(for panel: SkinPanel, preview: Bool = false,
+                 changed: @escaping @MainActor @Sendable () -> Void) -> Data? {
+        let appState = panel.appState
+        let now = appState.usageNow()
+        let last = snapshot
+        func block<Value>(_ block: Block, _ kept: Value?, _ build: () -> Value) -> Value {
+            if let kept, !stale.contains(block) { return kept }
+            // Still observed from an earlier build: one observation at a time.
+            guard watched.insert(block).inserted else { return build() }
+            return withObservationTracking(build) { [weak self] in
+                // An immutable reference: the weak capture's box must not be
+                // sent into the closures below (Swift 6.2 rejects that).
+                guard let self else { return }
+                // Marked at once (the observed state is all main-actor), so
+                // every block one change touches is stale before the push,
+                // which waits until the change is done.
+                MainActor.assumeIsolated {
+                    self.watched.remove(block)
+                    self.stale.insert(block)
+                }
+                Task { @MainActor in changed() }
+            }
+        }
+        var data = SkinData(
+            meta: block(.meta, last?.meta) { appState.skinMeta(at: now, appearance: panel.appearance()) },
+            app: block(.app, last?.app) { appState.skinApp(updateVersion: panel.updateVersion()) },
+            account: block(.account, last?.account) { appState.skinAccount() },
+            sync: block(.sync, last?.sync) { appState.skinSync() },
+            usage: block(.usage, last?.usage) { appState.skinUsage(at: now) },
+            activity: block(.activity, last?.activity) { appState.skinActivity(at: now, preview: preview) },
+            quota: block(.quota, last?.quota) { appState.skinQuota(at: now) }
+        )
+        data.meta.generatedAt = now
+        snapshot = data
+        stale = []
+        return try? SkinInterface.current.json(data)
     }
 }
 

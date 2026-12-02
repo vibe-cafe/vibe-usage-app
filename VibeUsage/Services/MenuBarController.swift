@@ -422,11 +422,11 @@ final class MenuBarController: NSObject {
     /// they can overlap (e.g. an update session started from Settings). Each
     /// callback flips its own flag; the panel level is derived from both, so
     /// one surface closing can't prematurely restore `.popUpMenu` for the other.
-    private var settingsWindowVisible = false
+    private var editorWindowVisible = false
     private var updateSessionVisible = false
 
     private func reconcilePanelLevel() {
-        panel?.level = (settingsWindowVisible || updateSessionVisible) ? .normal : .popUpMenu
+        panel?.level = (editorWindowVisible || updateSessionVisible) ? .normal : .popUpMenu
     }
 
     private static let panelWidth = PopoverPanelSize.baseWidth
@@ -480,8 +480,8 @@ final class MenuBarController: NSObject {
         // Popup sits at .popUpMenu level (above everything) normally. Lower to
         // .normal while Settings is visible so clicking/dragging Settings can
         // bring it to the front through standard z-ordering.
-        ActivationCoordinator.shared.onSettingsVisibilityChange = { [weak self] visible in
-            self?.settingsWindowVisible = visible
+        ActivationCoordinator.shared.onEditorVisibilityChange = { [weak self] visible in
+            self?.editorWindowVisible = visible
             self?.reconcilePanelLevel()
         }
 
@@ -808,7 +808,7 @@ final class MenuBarController: NSObject {
         panel.hasShadow = true
         // Honor any lowering request already in effect (e.g. panel first
         // created while Settings or an update session is up).
-        panel.level = (settingsWindowVisible || updateSessionVisible) ? .normal : .popUpMenu
+        panel.level = (editorWindowVisible || updateSessionVisible) ? .normal : .popUpMenu
         panel.hidesOnDeactivate = false
         panel.animationBehavior = .none
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
