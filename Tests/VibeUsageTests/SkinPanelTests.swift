@@ -12,6 +12,7 @@ final class StubSkinSurface: SkinPanelSurface {
     let view = NSView()
     var isVerified = true
     var onPageEvent: ((SkinPageEvent) -> Void)?
+    var onAction: ((Any) -> SkinActionReceipt)?
     private(set) var shown: SkinPackage?
     private(set) var delivered: [Data] = []
 
@@ -26,6 +27,13 @@ final class StubSkinSurface: SkinPanelSurface {
         heartbeats += 1
         guard answersHeartbeats else { return }
         Task { @MainActor in answered() }
+    }
+
+    /// What the page's `vibeUsage.action(name, args)` gets back; the real
+    /// surface refuses a page the panel no longer listens to.
+    func call(_ name: String, _ args: [String: Any]? = nil) -> SkinActionReceipt {
+        let payload: Any = args.map { $0 as Any } ?? NSNull()
+        return onAction?(["name": name, "args": payload]) ?? .rejected(.unavailable)
     }
 
     /// The `data` of the last snapshot handed over.
@@ -132,6 +140,25 @@ final class ManualClock: Clock, @unchecked Sendable {
     }
 }
 
+/// The user's inputs in the skin's view, sent by the test.
+@MainActor
+final class StubSkinInput: SkinInputSource {
+    private(set) weak var watched: NSView?
+    private var report: (@MainActor (SkinUserInput) -> Void)?
+
+    func watch(_ view: NSView, report: @escaping @MainActor (SkinUserInput) -> Void) {
+        watched = view
+        self.report = report
+    }
+
+    func stop() {
+        watched = nil
+        report = nil
+    }
+
+    func send(_ input: SkinUserInput) { report?(input) }
+}
+
 private final class NoZCodeKeyStore: ZCodeAPIKeyStoring {
     func load(for region: ZCodeQuotaRegion) throws -> String? { nil }
     func store(_ value: String?, for region: ZCodeQuotaRegion) throws {}
@@ -159,12 +186,21 @@ final class SkinPanelFixture {
         var update: String?
     }
 
+    /// The browser the panel would open, and the clock its presses are timed by.
+    final class World {
+        var opened: [URL] = []
+        var now = ContinuousClock.now
+    }
+
     let domain = TestPreferences.makeDomain("SkinPanel")
     let root = FileManager.default.temporaryDirectory.appending(path: "SkinPanel-\(UUID().uuidString)")
     let host = StubSkinHost()
     let reads = Reads()
     let inputs = Inputs()
     let clock = ManualClock()
+    /// The user's presses in the skin's view.
+    let user = StubSkinInput()
+    let world = World()
     /// Day changes go here only, never to the process's other tests.
     let notifications = NotificationCenter()
     let state: AppState
@@ -218,7 +254,8 @@ final class SkinPanelFixture {
             appState: state,
             library: SkinLibrary(root: root, builtIns: BuiltInSkins.folders(includingFixtures: true), interface: .current),
             host: host, updateVersion: { inputs.update }, appearance: { inputs.appearance },
-            loadTimeout: loadTimeout, heartbeat: heartbeat, pushClock: clock, notificationCenter: notifications
+            loadTimeout: loadTimeout, heartbeat: heartbeat, pushClock: clock, notificationCenter: notifications,
+            inputSource: user, openURL: { [world] in world.opened.append($0) }, now: { [world] in world.now }
         )
     }
 
@@ -261,6 +298,7 @@ final class SkinPanelFixture {
         let count = host.surfaces.count
         try await waitForDashboard { host.surfaces.count == count + 1 && host.surfaces.last?.shown != nil }
         let surface = try #require(host.surfaces.last)
+        surface.onPageEvent?(.loading)
         surface.onPageEvent?(.ready)
         try #require(panel.phase == .ready)
         return surface
@@ -288,7 +326,9 @@ struct SkinPanelTests {
         let script = SkinBridge.script()
         #expect(script.injectionTime == .atDocumentStart && script.isForMainFrameOnly)
         #expect(script.source.contains("interfaceVersion: 1,"))
-        #expect(script.source.contains(#"capabilities: freeze(["account","activity","app","meta","quota","sync","usage"])"#))
+        #expect(script.source.contains(
+            #"capabilities: freeze(["account","activity","app","meta","openWeb","quota","resizeHeight","sync","usage","useDefaultPanel"])"#))
+        #expect(script.source.contains(#"const outside = freeze(["openWeb"]);"#))
         let files = SkinBridge.resources(["index.html": Data("<p>".utf8), "js/app.mjs": Data(), "fonts/a.woff2": Data()])
         #expect(files["index.html"]?.mimeType == "text/html" && files["index.html"]?.data == Data("<p>".utf8))
         #expect(files["js/app.mjs"]?.mimeType == "text/javascript")
@@ -416,6 +456,26 @@ struct SkinPanelTests {
         f.panel.panelWillOpen()
         #expect(f.panel.phase == .loading)
         try await waitForDashboard { f.host.surfaces.count == 2 }
+    }
+
+    @Test func aReloadThatNeverFinishesStopsPushesAndFallsBack() async throws {
+        let f = SkinPanelFixture(loadTimeout: .milliseconds(500))
+        defer { f.clean() }
+        let surface = try await f.showReady(SkinPanelFixture.narrow)
+        let pushes = surface.delivered.count
+        f.panel.dataDidChange() // A push is owed to the outgoing document.
+        f.user.send(.pressed)
+        surface.onPageEvent?(.loading)
+        try #require(f.panel.phase == .loading)
+        #expect(surface.call("openWeb", ["id": "dashboard"]) == .rejected(.needsUserActivation))
+        f.panel.dataDidChange()
+        await f.advance(.milliseconds(250))
+        #expect(surface.delivered.count == pushes)
+
+        try await waitForDashboard { f.panel.phase == .base }
+        #expect(f.panel.showsFailureNotice && f.panel.surface == nil)
+        #expect(f.panel.problems[SkinPanelFixture.narrow] == "加载超时")
+        #expect(f.state.selectedSkinID == SkinPanelFixture.narrow && f.world.opened.isEmpty)
     }
 
     /// A destroyed view leaves the window at once, without waiting for the

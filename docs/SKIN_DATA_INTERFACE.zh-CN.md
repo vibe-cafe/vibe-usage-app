@@ -5,11 +5,12 @@
 | 键 | 内容 |
 |---|---|
 | `vibeUsage.interfaceVersion` | 接口版本，现在是 `1` |
-| `vibeUsage.capabilities` | 本 App 支持的字段组名和动作名。v1 的字段组是 `meta`、`app`、`account`、`sync`、`usage`、`activity`、`quota`；动作名随动作上线追加。按名字排序。用 `capabilities.includes(名字)` 判断；皮肤清单的 `requires` 也按这个列表核对 |
+| `vibeUsage.capabilities` | 本 App 支持的字段组名和动作名。v1 的字段组是 `meta`、`app`、`account`、`sync`、`usage`、`activity`、`quota`；现有动作是 `openWeb`、`resizeHeight`、`useDefaultPanel`，其余动作上线时追加。按名字排序。用 `capabilities.includes(名字)` 判断；皮肤清单的 `requires` 也按这个列表核对 |
 | `vibeUsage.data` | 只读快照，结构见下文；收到第一份推送之前是 `null` |
 | `vibeUsage.onUpdate(callback)` | 每收到一份新快照就调用一次 `callback(data)`，见「推送」 |
+| `vibeUsage.action(name, args)` | 请 App 做一件事，返回带回执的 Promise，见「动作」 |
 
-动作和小存储在同一个对象上，随对应功能上线另写。
+小存储在同一个对象上，随对应功能上线另写。
 
 快照只包含面板上本来就有的数字，统一按新版面板的统计口径生成，和用户选的「新版 / 经典」无关。生成快照不会触发任何读取。代码在 `VibeUsage/Models/SkinData.swift`，测试在 `Tests/VibeUsageTests/SkinDataTests.swift`。
 
@@ -25,6 +26,47 @@
 ```js
 vibeUsage.onUpdate(render);
 if (vibeUsage.data) render(vibeUsage.data);
+```
+
+## 动作
+
+`vibeUsage.action(name, args)` 返回 Promise，结果是 App 的回执（冻结对象）。被拒也是正常返回，Promise 不会 reject。代码在 `VibeUsage/Services/Skins/SkinActions.swift`，测试在 `Tests/VibeUsageTests/SkinActionTests.swift`、`SkinWebKitTests.swift` 和 `SkinInputMonitorTests.swift`。
+
+- `{ ok: true }`：App 已受理。
+- `{ ok: false, reason }`：被拒，`reason` 见下表。
+
+| `reason` | 含义 |
+|---|---|
+| `needsUserActivation` | 要在用户刚操作过皮肤之后调用，这次不算 |
+| `cooldown` | 冷却中，稍后再试（现有动作不会返回） |
+| `invalidArgs` | 参数不对 |
+| `unknownAction` | 本 App 没有这个动作，先用 `capabilities.includes(名字)` 判断 |
+| `unavailable` | 当前不可用，例如面板已关闭，或这个页面已被替换 |
+
+### 两类动作
+
+- **不碰外界的**：`resizeHeight`、`useDefaultPanel`。随时可调，包括页面刚加载时和 `onUpdate` 回调里。
+- **会碰外界的**：`openWeb`，以及以后的同步、刷新额度、打开设置、更新、退出。只有 App 自己看到用户刚操作过皮肤，才会执行：
+  - 1 秒内在皮肤里按下鼠标或按键（Esc 和 ⌘ 组合键不算），或者在皮肤弹出的原生菜单里做出选择（下拉框、日期选择）。菜单开着多久都行，以选中的那一刻为准；取消菜单不算。
+  - 一次操作里，每种动作最多执行一次：一个按钮可以先后调两个不同的动作，同一个动作第二次会被拒。
+  - 页面加载中、面板关着、`onUpdate` 回调执行中调用，一律拒绝。脚本模拟的点击（`click()`、`dispatchEvent`）App 看不到，不算。
+  - 所以请在 `click`、`change` 这类事件的处理函数里直接调用。
+
+App 只认面板里当前这个页面的主框架发来的调用，参数在 App 这边再校验一遍。页面重新加载、面板关闭、切换皮肤或退回默认面板之后，之前的操作和还没生效的调高一律作废。
+
+不要用 `history.pushState` / `replaceState` 改路径或查询参数，改了以后动作一律返回 `unavailable`。只改 `#` 后面的部分不受影响，请用 `history.replaceState(null, '', '#…')`；直接给 `location.hash` 赋值会被拦下，地址不变。
+
+| 动作 | `args` | 效果 |
+|---|---|---|
+| `resizeHeight` | `{ height: 数字 }`，单位 pt | 调整面板高度：不低于 200，不超过屏幕可用高度。连着调用只按最后一次；面板关着时调用，下次打开时生效。调过的高度保留到这个页面被替换 |
+| `useDefaultPanel` | 不传，或 `{}` | 这次打开改用默认面板，下次打开仍是这个皮肤（不取消皮肤选择）。面板关着时返回 `unavailable` |
+| `openWeb` | `{ id: "dashboard" }` 或 `{ id: "leaderboard" }` | 在浏览器打开网页版或排行榜，地址由 App 按当前服务器决定 |
+
+```js
+button.addEventListener('click', async () => {
+  const receipt = await vibeUsage.action('openWeb', { id: 'dashboard' });
+  if (!receipt.ok) console.warn(receipt.reason);
+});
 ```
 
 ## 通用约定

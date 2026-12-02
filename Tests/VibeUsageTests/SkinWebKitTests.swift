@@ -129,6 +129,145 @@ final class SkinWebKitTests: XCTestCase {
         XCTAssertEqual(second["replaced"] as? Bool, true)
     }
 
+    /// #194 with real calls: a skin's own script gets a frozen receipt for
+    /// each action; nothing opens the browser at start-up, in an update
+    /// callback (refused by the bridge although a press is fresh), from a
+    /// subframe, after a reload, after the panel closed or after falling
+    /// back. The press is the stand-in's; `SkinInputMonitorTests` covers
+    /// the real one.
+    func testActionsAnswerRealCallsWithReceipts() async throws {
+        let domain = TestPreferences.makeDomain("SkinWebKitActions")
+        defer { TestPreferences.remove(domain) }
+        let state = AppState(
+            initialConfig: VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test"), loadConfig: { nil },
+            usageFetcher: { _, _, _ in throw URLError(.notConnectedToInternet) },
+            activityFetcher: { _, _, _, _, _ in throw URLError(.notConnectedToInternet) },
+            quotaDefaults: UserDefaults(suiteName: domain)!,
+            interfaceStyle: InterfaceStylePreference(domain: domain, rollout: .externalTest))
+        let skin = directory.appending(path: "ActionSkin")
+        try FileManager.default.createDirectory(at: skin, withIntermediateDirectories: true)
+        try Data("""
+            {"id":"test.actions","name":"Actions","author":"Test","version":"1","interfaceVersion":1,
+             "entry":"index.html","width":360,"height":420}
+            """.utf8).write(to: skin.appending(path: "manifest.json"))
+        try Data("""
+            <title>actions</title><script>
+            window.receipts = [];
+            const keep = (label, promise) => promise.then(r => receipts.push([label, r.ok, r.reason ?? null, Object.isFrozen(r)]));
+            keep('start openWeb', vibeUsage.action('openWeb', {id: 'dashboard'}));
+            keep('start resizeHeight', vibeUsage.action('resizeHeight', {height: 300}));
+            vibeUsage.onUpdate(() => {
+              keep('update openWeb', vibeUsage.action('openWeb', {id: 'dashboard'}));
+              keep('update resizeHeight', vibeUsage.action('resizeHeight', {height: 300}));
+            });
+            </script>
+            """.utf8).write(to: skin.appending(path: "index.html"))
+        let library = SkinLibrary(root: directory.appending(path: "Library"), builtIns: ["test.actions": skin], interface: .current)
+        let input = StubSkinInput()
+        var opened: [URL] = []
+        let instant = ContinuousClock.now
+        let panel = SkinPanel(appState: state, library: library, host: try SkinWebKitFixture.makeHost(in: directory),
+                              appearance: { .dark }, inputSource: input, openURL: { opened.append($0) }, now: { instant })
+        await panel.refreshList()
+        panel.select("test.actions")
+        panel.panelWillOpen()
+        defer { panel.panelDidClose() }
+        try await Self.wait { panel.phase == .ready }
+        let view = try XCTUnwrap(panel.surface?.view as? WKWebView)
+        func run(_ script: String) async throws -> Any? {
+            try await view.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page)
+        }
+        func receipts() async throws -> [[Any]] { try await run("return receipts;") as? [[Any]] ?? [] }
+        func call(_ name: String, _ args: String = "undefined") async throws -> [String: Any] {
+            let reply = try await run("const r = await vibeUsage.action('\(name)', \(args)); return {...r, frozen: Object.isFrozen(r)};")
+            return try XCTUnwrap(reply as? [String: Any])
+        }
+        func expect(_ reply: [String: Any], _ reason: String?, line: UInt = #line) {
+            XCTAssertEqual(reply["ok"] as? Bool, reason == nil, line: line)
+            XCTAssertEqual(reply["reason"] as? String, reason, line: line)
+            XCTAssertEqual(reply["frozen"] as? Bool, true, line: line)
+        }
+
+        // Start-up and the first update: the size is taken, nothing opens.
+        var seen: [[Any]] = []
+        try await Self.wait { seen = (try? await receipts()) ?? []; return seen.count >= 4 }
+        XCTAssertEqual(seen.map { "\($0[0]) \($0[1]) \($0[2])" },
+                       ["start openWeb 0 needsUserActivation", "start resizeHeight 1 <null>",
+                        "update openWeb 0 needsUserActivation", "update resizeHeight 1 <null>"])
+        XCTAssertTrue(seen.allSatisfy { $0[3] as? Bool == true })
+        try await Self.wait { panel.size == CGSize(width: 360, height: 300) }
+
+        // A fresh press: refused inside an update callback, accepted once right after it.
+        input.send(.pressed)
+        panel.dataDidChange()
+        try await Self.wait { ((try? await receipts()) ?? []).count >= 6 }
+        let inUpdate = try await receipts().last { $0[0] as? String == "update openWeb" }?[2] as? String
+        XCTAssertEqual(inUpdate, "needsUserActivation")
+        XCTAssertTrue(opened.isEmpty)
+        expect(try await call("openWeb", "{id: 'leaderboard'}"), nil)
+        XCTAssertEqual(opened, [URL(string: "https://example.test/rank")!])
+        expect(try await call("openWeb", "{id: 'dashboard'}"), "needsUserActivation")
+        expect(try await call("refreshQuotas"), "unknownAction")
+        expect(try await call("openWeb", "{id: 'https://example.invalid'}"), "invalidArgs")
+        expect(try await call("resizeHeight", "{height: () => 500}"), "invalidArgs")
+
+        // The app checks again what the bridge would: posting past it changes nothing.
+        let bypass = try await run("""
+            return await webkit.messageHandlers.\(SkinBridge.channel).postMessage({name: 'openWeb', args: {id: 'dashboard'}});
+            """) as? [String: Any]
+        XCTAssertEqual(bypass?["reason"] as? String, "needsUserActivation")
+        // A child frame sees the channel too, but is not the main frame.
+        let child = try await run("""
+            const frame = document.createElement('iframe');
+            document.body.appendChild(frame);
+            const channel = frame.contentWindow.webkit.messageHandlers.\(SkinBridge.channel);
+            return await channel.postMessage({name: 'resizeHeight', args: {height: 500}});
+            """) as? [String: Any]
+        XCTAssertEqual(child?["reason"] as? String, "unavailable")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(panel.size, CGSize(width: 360, height: 300))
+
+        // Changing only the fragment stays in the same document; another path or query does not.
+        expect(try await call("resizeHeight", "(history.replaceState(null, '', '#settings'), {height: 310})"), nil)
+        try await Self.wait { panel.size == CGSize(width: 360, height: 310) }
+        expect(try await call("resizeHeight", "(history.pushState(null, '', '#ranks'), {height: 300})"), nil)
+        expect(try await call("resizeHeight", "(history.pushState(null, '', '?tab=1'), {height: 320})"), "unavailable")
+        expect(try await call("resizeHeight", "(history.pushState(null, '', 'other.html'), {height: 320})"), "unavailable")
+        _ = try await run("history.replaceState(null, '', location.pathname.replace('other.html', 'index.html')); return 0;")
+        try await Self.wait { panel.size == CGSize(width: 360, height: 300) }
+
+        // The page reloads itself right after a press: its new document starts with none.
+        input.send(.pressed)
+        _ = try await run("window.before = true; setTimeout(() => location.reload(), 0); return 0;")
+        try await Self.wait { (try? await run("return window.before === undefined && receipts.length >= 2;")) as? Bool == true }
+        let restarted = try await receipts().first.map { "\($0[0]) \($0[2])" }
+        XCTAssertEqual(restarted, "start openWeb needsUserActivation")
+
+        // After the panel closed, with a press just before.
+        input.send(.pressed)
+        panel.panelDidClose()
+        expect(try await call("openWeb", "{id: 'dashboard'}"), "unavailable")
+
+        // Falling back for this open keeps the choice; the old page can do nothing more.
+        panel.panelWillOpen()
+        expect(try await call("useDefaultPanel"), nil)
+        XCTAssertEqual(panel.phase, .base)
+        XCTAssertEqual(state.selectedSkinID, "test.actions")
+        input.send(.pressed)
+        expect(try await call("openWeb", "{id: 'dashboard'}"), "unavailable")
+        XCTAssertEqual(opened.count, 1)
+    }
+
+    private static func wait(timeout: Duration = .seconds(10), _ condition: () async -> Bool) async throws {
+        let end = ContinuousClock.now + timeout
+        while ContinuousClock.now < end {
+            if await condition() { return }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTFail("Timed out")
+        throw SkinWebKitFixture.FixtureError.title(nil)
+    }
+
     /// #193: the shipped 「全部数据（开发参考）」 skin, loaded by the panel
     /// through the real host, draws one row per field of the snapshot it was
     /// pushed, with its value, in each of the six states.
@@ -173,6 +312,20 @@ final class SkinWebKitTests: XCTestCase {
             panel.select(nil)
         }
         await states.finish()
+    }
+
+    func testEntryWithFragmentSetDuringStartupBecomesReady() async throws {
+        let shown = try await showSkin(page: """
+            <!doctype html><script>
+            history.replaceState(null, '', '#settings');
+            vibeUsage.onUpdate(() => { document.title = location.hash; });
+            </script>
+            """)
+        defer { shown.close() }
+        try await Self.wait { shown.panel.phase == .ready || shown.panel.showsFailureNotice }
+        XCTAssertEqual(shown.panel.phase, .ready)
+        let view = try XCTUnwrap(shown.panel.surface?.view as? WKWebView)
+        try await SkinWebKitFixture.waitForTitle("#settings", in: view)
     }
 
     /// #195, the real heartbeat: it runs in a world of its own but on the
