@@ -45,8 +45,8 @@ struct SettingsQuotaPage: View {
                     .help("重新检测本机产品")
                 }
                 SettingsCard {
-                    SettingsRow(tall: true) {
-                        SettingsRowLabel(title: "在面板中显示订阅配额", caption: "各订阅仍按下方设置刷新")
+                    SettingsRow {
+                        SettingsRowLabel(title: "在面板中显示订阅配额")
                         Spacer(minLength: 8)
                         Toggle("在面板中显示订阅配额", isOn: Binding(
                             get: { appState.showQuotaSection },
