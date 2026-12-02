@@ -139,6 +139,69 @@ struct SkinPreviewTests {
         #expect((f.panel.surface as? StubSkinSurface)?.shown?.files[skin.entry] == Data("final".utf8))
     }
 
+    @Test func fullPackageReloadsAfterAnInPlaceWriteToItsLastFile() async throws {
+        let f = SkinManageFixture()
+        defer { f.clean() }
+        let source = try f.source()
+        let assets = source.appending(path: "assets")
+        try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
+        for number in 3...200 { // The manifest and entry account for two files.
+            try Data("before".utf8).write(to: assets.appending(path: "\(number).js"))
+        }
+        await f.panel.importSkin(at: source)
+        let skin = try #require(f.panel.skins.first { $0.id == "sample" })
+        let preview = try #require(f.panel.preview(skin))
+        defer { preview.close() }
+        try await waitForDashboard { preview.surface != nil }
+        let page = try #require(preview.surface as? StubSkinSurface)
+        let folder = await f.panel.library.folder(for: skin.id)
+        page.onPageEvent?(.ready)
+        // The filesystem's last entry can differ from the last name in lexical or creation order.
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.appending(path: "assets").path)
+        let name = "assets/" + (try #require(names.last))
+        #expect(page.shown?.files.count == 200 && page.shown?.files[name] == Data("before".utf8))
+        try Data("after".utf8).write(to: folder.appending(path: name))
+        try await waitForDashboard {
+            (preview.surface as? StubSkinSurface)?.shown?.files[name] == Data("after".utf8)
+        }
+    }
+
+    @Test func watchIgnoresEditorFilesAndExternalTargetsAndStopsOnRequest() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let slot = root.appending(path: "Library/slot")
+        let package = slot.appending(path: "Package")
+        let other = root.appending(path: "Library/slot-other/Package")
+        for directory in [package, other] {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let link = package.appending(path: "linked")
+        try fm.createSymbolicLink(at: link, withDestinationURL: other)
+        var changes = 0
+        let watch = SkinFileWatch(slot: slot) { changes += 1 }
+        defer { watch.stop() }
+        let entry = package.appending(path: "index.html")
+        try Data("first".utf8).write(to: entry)
+        try await waitForDashboard { changes == 1 }
+
+        for path in [".DS_Store", ".index.swp", ".editor/a.js", "node_modules/lib/a.js", "__MACOSX/a.js"] {
+            let file = package.appending(path: path)
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("ignored".utf8).write(to: file)
+        }
+        try fm.removeItem(at: package.appending(path: ".index.swp"))
+        try Data("external".utf8).write(to: link.appending(path: "main.js"))
+        try await Task.sleep(for: .milliseconds(650))
+        #expect(changes == 1)
+
+        try Data("pending".utf8).write(to: entry)
+        watch.stop()
+        try Data("stopped".utf8).write(to: entry)
+        try await Task.sleep(for: .milliseconds(650))
+        #expect(changes == 1)
+    }
+
     @Test func previewTimeoutIsLocalAndRevocationIsShared() async throws {
         let f = SkinPanelFixture()
         defer { f.clean() }
