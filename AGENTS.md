@@ -30,6 +30,7 @@ vibe-usage-app/                    # SwiftUI macOS menu bar app (SPM, Swift 6, m
 │   │   ├── UsageRanking.swift     # Top three, full remainder and rank colors for a single metric
 │   │   ├── UsageFigures.swift     # What a new-panel usage card shows: figures, faded, loading or 「—」 (shared rule)
 │   │   ├── SkinData.swift         # Skin data interface v1 (#189): the snapshot skins read, projected from AppState; contract in docs/SKIN_DATA_INTERFACE.zh-CN.md
+│   │   ├── SkinAuthorGuide.swift  # 「复制给 AI 的说明」 (#200): the fictional example snapshot, field table and the copied text (template + the v1 contract)
 │   │   ├── Config.swift           # Shared ~/.vibe-usage config; app-owned fields + unknown CLI-field-preserving writes
 │   │   └── SyncHistory.swift      # Last 10 sync summaries (typed fields only) in the app's preferences
 │   ├── BuiltInSkins/              # Skins shipped in the app, one folder each (`.copy`, keeps the tree): minimal (draft), all-data (「全部数据（开发参考）」), fixture-360 / fixture-640 (Debug only); template (「新建皮肤」 copies it, never listed)
@@ -90,6 +91,7 @@ vibe-usage-app/                    # SwiftUI macOS menu bar app (SPM, Swift 6, m
 │   └── Resources/
 │       ├── Assets.xcassets/       # App icon, menu bar icon
 │       ├── Fonts/                 # Schibsted Grotesk 400/500/600, JetBrains Mono 300/400/500 (OFL, see ThirdPartyNotices.txt)
+│       ├── SkinAuthorGuide.zh-CN.md # The guide's template; docs/SKIN_DATA_INTERFACE.zh-CN.md is bundled and appended as is
 │       └── cli-bootstrap.mjs      # CLI launcher — byte-for-byte copy of vibe-usage-windows src-tauri/resources/
 ├── scripts/
 │   ├── measure-skin-memory.swift  # Standalone AppKit fixture, visible / just hidden / hidden for one hour, RSS and phys_footprint
@@ -103,7 +105,7 @@ vibe-usage-app/                    # SwiftUI macOS menu bar app (SPM, Swift 6, m
 │   └── generate-appcast.sh        # Generate and validate the stable or preview Sparkle feeds
 ├── Tests/VibeUsageTests/
 │   ├── SkinHostTests.swift        # Receipt, navigation, configuration and loopback socket tests
-│   ├── SkinWebKitTests.swift      # Opt-in WebKit controls, per-view isolation, local fixture rendering, the fixture skin reading pushed snapshots, the 「全部数据」 skin drawing every field in six states, the real heartbeat (a page stuck in a loop, a load timeout while hidden), action receipts from real calls, the 「全部数据」 skin's action buttons, the small store and a template skin with real calls
+│   ├── SkinWebKitTests.swift      # Opt-in WebKit controls, per-view isolation, local fixture rendering, the fixture skin reading pushed snapshots, the 「全部数据」 skin drawing every field in six states, the real heartbeat (a page stuck in a loop, a load timeout while hidden), action receipts from real calls, the 「全部数据」 skin's action buttons, the small store and a template skin with real calls, the guide's example in a real preview (`VIBE_USAGE_TEST_SKIN_GUIDE_PACKAGE=<folder or zip>` checks an AI's first output instead)
 │   ├── SkinLibraryTests.swift     # Folder and ZIP imports, loads and library operations using temporary fixtures; built-in skins keep their folders
 │   ├── SkinManagementTests.swift  # The 皮肤 page's operations on temporary folders: import and its reasons, the same-id question, copies, delete, template, Finder, broken skins, a refused Trash
 │   ├── SkinStorageTests.swift     # The small store: 64 KB exactly and one byte over, files, account and server, reset, the receipt channel, the bridge in JavaScriptCore
@@ -117,6 +119,7 @@ vibe-usage-app/                    # SwiftUI macOS menu bar app (SPM, Swift 6, m
 │   ├── SkinFallbackTests.swift    # Status item clicks, the panel's keys, the pause line
 │   ├── SkinFallbackRenderTests.swift # Opt-in renders of the fallback notice and the pause line
 │   ├── SkinDataTests.swift        # Skin data v1: figures rules, activity, rankings, quota, privacy sentinels, golden paths, both base styles, no reads
+│   ├── SkinAuthorGuideTests.swift # The copied guide byte for byte, its example imported and rendered, every leaf of the example read by 「全部数据」
 │   └── SkinLockdown*.swift        # Lockdown regression: samples and verdicts, fixture, listeners and both groups, tests
 └── dist/                          # Build output (gitignored)
     ├── Vibe Usage.app             # Contents/Helpers/node = bundled Node
@@ -286,6 +289,8 @@ The factory disables WebRTC with the private preference and checks its getter on
 3. The page reports its loopback fetch rejected and a separate listener observes zero connections through one second after the reply. An incomplete reply, unexpected connection or expired deadline fails preflight.
 
 ### Skin data interface v1 (#189)
+
+The contract file is bundled and appended as is to 「复制给 AI 的说明」 (`SkinAuthorGuide`, #200): editing `docs/SKIN_DATA_INTERFACE.zh-CN.md` changes the text users hand to an AI.
 
 `AppState.skinData(appearance:updateVersion:)` projects the state already in memory at `usageNow()` into `SkinData` (one builder per top-level key, `skinMeta` … `skinQuota`, so the panel can keep blocks apart); `SkinInterface.current.json` writes `{interfaceVersion, capabilities, data}` with sorted keys and ISO 8601 instants. `SkinInterface.current` is also what `SkinLibrary` checks a manifest's `interfaceVersion` and `requires` against, so a page and the import check never disagree. It starts no read and reloads no config. The contract (fields, units, null and zero, enums) is frozen in `docs/SKIN_DATA_INTERFACE.zh-CN.md`: later versions only add keys, enum values and capabilities, and every listed key is written, `null` when unknown (`ExplicitNull`). `capabilities` lists the field groups and the names of the shipped actions (`SkinAction.Name.capability`), including the shared `storage` capability for `storage.get` and `storage.set`. The list is sorted by name and gains new capabilities as they ship.
 
