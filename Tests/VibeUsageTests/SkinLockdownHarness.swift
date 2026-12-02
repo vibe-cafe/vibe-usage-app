@@ -283,7 +283,8 @@ final class LockdownHarness {
         let previousPolicy = NSApp.activationPolicy()
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
-        other.orderFront(nil)
+        other.orderFrontRegardless()
+        window.orderFrontRegardless()
         window.makeKeyAndOrderFront(nil)
         defer {
             window.orderOut(nil)

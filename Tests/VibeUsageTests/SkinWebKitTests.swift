@@ -808,6 +808,8 @@ final class SkinWebKitTests: XCTestCase {
         defer { settings.skins = SkinFeature(); panel.closePreview("sample") }
         let updater = UpdaterViewModel()
         settings.show(appState: f.state, updaterViewModel: updater, destination: .page(.skins))
+        // Activation and key status arrive as AppKit events.
+        try await HandTestEvents.wait(for: .seconds(5)) { NSApp.keyWindow != nil }
         let settingsWindow = try XCTUnwrap(NSApp.keyWindow)
         defer { if settingsWindow.isVisible { settingsWindow.close() } }
         NSWorkspace.shared.activateFileViewerSelecting([source])

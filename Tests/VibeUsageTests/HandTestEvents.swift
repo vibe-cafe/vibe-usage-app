@@ -1,4 +1,5 @@
 import AppKit
+import XCTest
 
 /// XCTest does not run NSApplication's event loop. Dispatch real input while
 /// leaving WebKit replies and other main-actor work a turn between events.
@@ -6,7 +7,8 @@ import AppKit
 enum HandTestEvents {
     enum WaitError: Error { case timedOut }
 
-    static func wait(for duration: Duration, until condition: (() -> Bool)? = nil) async throws {
+    static func wait(for duration: Duration, file: StaticString = #filePath, line: UInt = #line,
+                     until condition: (() -> Bool)? = nil) async throws {
         let deadline = ContinuousClock.now + duration
         while ContinuousClock.now < deadline {
             try Task.checkCancellation()
@@ -19,6 +21,9 @@ enum HandTestEvents {
             NSApp.updateWindows()
             await Task.yield()
         }
-        if let condition, !condition() { throw WaitError.timedOut }
+        if let condition, !condition() {
+            XCTFail("Timed out waiting for the person's step", file: file, line: line)
+            throw WaitError.timedOut
+        }
     }
 }
