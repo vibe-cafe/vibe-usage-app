@@ -18,6 +18,8 @@ final class SkinFileWatch {
         deinit { source.cancel() }
     }
 
+    /// A package holds at most 200 files; anything past this goes unwatched.
+    static let maxNodes = 128
     private let slot: URL
     private let changed: @MainActor () -> Void
     /// Keys are relative to the library root, which has key "".
@@ -36,6 +38,8 @@ final class SkinFileWatch {
         var next: [String: Node] = [:]
         var replaced = false
         func visit(_ path: String, name: String, parent: Int32) {
+            // One descriptor per entry: stay well under the process's open-file limit.
+            guard next.count < Self.maxNodes else { return }
             var info = stat()
             guard fstatat(parent, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { return }
             let type = info.st_mode & S_IFMT
@@ -81,7 +85,7 @@ final class SkinFileWatch {
                     let name = withUnsafeBytes(of: record.d_name) {
                         String(decoding: $0.prefix(length), as: UTF8.self)
                     }
-                    if !name.hasPrefix("."), name != "__MACOSX" {
+                    if !name.hasPrefix("."), name != "__MACOSX", name != "node_modules" {
                         visit(path + "/" + name, name: name, parent: fd)
                     }
                 }

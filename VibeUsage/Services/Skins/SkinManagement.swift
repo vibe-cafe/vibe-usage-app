@@ -60,8 +60,10 @@ extension SkinPanel {
         await refreshList()
         setManagementFeedback(firstDropOnly: firstDropOnly)
         switch result {
-        case .installed, .duplicate, .upgraded:
+        case .installed, .duplicate:
             break
+        case .upgraded(let manifest):
+            skinWasReinstalled(manifest.id)
         case .needsDecision(let package):
             let installed = skins.first { $0.id == package.manifest.id }?.name ?? package.manifest.name
             pendingConflict = SkinConflict(package: package, installedName: installed)
@@ -73,8 +75,9 @@ extension SkinPanel {
         pendingConflict = nil
         guard choice != .cancel else { return }
         do {
-            _ = try await library.resolve(conflict.package, as: choice == .replace ? .replace : .saveAsNew)
+            let manifest = try await library.resolve(conflict.package, as: choice == .replace ? .replace : .saveAsNew)
             await refreshList()
+            if choice == .replace { skinWasReinstalled(manifest.id) }
             setManagementFeedback()
         } catch {
             setManagementFeedback(error: "导入失败：" + SkinImportError.reason(error))

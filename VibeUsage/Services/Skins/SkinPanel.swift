@@ -398,6 +398,14 @@ final class SkinPanel {
         if isVisible { showSelectedSkin() }
     }
 
+    /// An import upgraded or replaced the skin. A watched skin (selected or
+    /// previewed) also reloads through its watch; any skin drops its old
+    /// reason and count, which an unwatched one would otherwise keep.
+    func skinWasReinstalled(_ id: String) {
+        record(.filesChanged(skin: id))
+        problems[id] = nil
+    }
+
     /// The skin's files changed on disk (the library's file watch reports
     /// it): its count starts over, and a failure within 2 s, a half-saved
     /// skin, does not count.
