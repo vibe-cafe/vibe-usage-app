@@ -204,6 +204,14 @@ final class SkinPanel {
         return skins.first(where: { $0.id == id })
     }
 
+    /// 「当前皮肤」 in 「复制诊断信息」: what the main panel uses, so a fallback
+    /// (this open, `useDefaultPanel` included), a stopped skin or a failed host
+    /// check reads 无; a skin chosen but not opened yet counts. Previews do not.
+    var diagnosticSkinKind: DiagnosticSummary.SkinKind {
+        guard let id = appState.selectedSkinID, !unsupported, !fellBack, !health.isStopped(id) else { return .defaultPanel }
+        return library.isBuiltIn(id) ? .builtIn : .custom
+    }
+
     /// `resizeHeight` never makes the panel shorter than this.
     static let minimumHeight: CGFloat = 200
 
