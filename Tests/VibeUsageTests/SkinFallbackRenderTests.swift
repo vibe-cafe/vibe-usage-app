@@ -183,9 +183,7 @@ private final class RenderSkinSurface: SkinPanelSurface {
 private final class RenderSkinHost: SkinViewHost {
     let surface = RenderSkinSurface()
     var failure: SkinHostError? { nil }
-    func preflightWhenIdle() async throws {}
     func makeSurface() async throws -> any SkinPanelSurface { surface }
-    func releaseIdleSurface() {}
 }
 
 /// A borderless window never ordered on screen; `cacheDisplay` draws the hosting view.

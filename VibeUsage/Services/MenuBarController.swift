@@ -733,8 +733,7 @@ final class MenuBarController: NSObject {
         // products are read on their usual per-provider interval. Before
         // positioning, so the new panel is sized for the reset content.
         appState.panelWillOpen()
-        // A selected skin takes the panel (its view is built on the first
-        // open), so the panel is placed at the skin's size.
+        // Apply the skin's prepared height before positioning the panel.
         skinPanel?.panelWillOpen()
         positionPanel(panel)
 

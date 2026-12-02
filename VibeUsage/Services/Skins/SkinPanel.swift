@@ -75,7 +75,7 @@ enum BuiltInSkins {
 /// What the panel needs from a verified skin view: `SkinSurface` in the app,
 /// a stand-in in tests.
 @MainActor
-protocol SkinPanelSurface: AnyObject {
+protocol SkinPanelSurface: AnyObject, Sendable {
     var view: NSView { get }
     var isVerified: Bool { get }
     var onPageEvent: ((SkinPageEvent) -> Void)? { get set }
@@ -94,9 +94,7 @@ protocol SkinPanelSurface: AnyObject {
 @MainActor
 protocol SkinViewHost: AnyObject {
     var failure: SkinHostError? { get }
-    func preflightWhenIdle() async throws
     func makeSurface() async throws -> any SkinPanelSurface
-    func releaseIdleSurface()
 }
 
 extension SkinHost: SkinViewHost {
@@ -134,9 +132,9 @@ extension SkinSurface: SkinPanelSurface {
 /// The menu-bar panel's skin branch (#192): which skin owns the panel, the
 /// life of its web view, and the snapshots pushed into it.
 ///
-/// - A choice made while the panel is closed is only saved; the view is
-///   built at the next open. With a skin selected, the host's check runs
-///   while the app is idle, so the first open does not wait for it.
+/// - A choice prepares the panel's own verified view and entry page, even
+///   while closed. Launch gives a restored choice a short idle delay.
+///   An open during preparation joins it; a ready page gets fresh data.
 /// - Switching or clearing the skin, or an account or server change,
 ///   destroys the view. Everything an old view reports afterwards is ignored
 ///   (`generation`), and the panel's size is read from here when applied.
@@ -271,9 +269,11 @@ final class SkinPanel {
     @ObservationIgnored private var fellBack = false
     @ObservationIgnored private var health: SkinHealth
     @ObservationIgnored private var loadTask: Task<Void, Never>?
+    /// While the host is checking an empty view, successive choices can wait
+    /// for that one check. Only the current generation may load a package.
+    @ObservationIgnored private var pendingSurface: Task<any SkinPanelSurface, Error>?
     @ObservationIgnored private var loadTimer: Task<Void, Never>?
     @ObservationIgnored private var beatTask: Task<Void, Never>?
-    @ObservationIgnored private var preflight: Task<Void, Never>?
     /// Runs for `pushInterval` after a push; a change meanwhile waits for its end.
     @ObservationIgnored private var cooldown: Task<Void, Never>?
     @ObservationIgnored private var pushOwed = false
@@ -370,12 +370,17 @@ final class SkinPanel {
     }
 
     /// After launch: list the skins, drop a saved choice that is gone, and
-    /// with a skin selected run the host's check once the app is idle.
+    /// prepare a restored skin once the app is idle. A choice or an open
+    /// during the delay takes care of its own load.
     func start(idleDelay: Duration = .seconds(2)) async {
+        let generation = generation
         await refreshList()
         guard !Task.isCancelled else { return }
         updateWatches()
-        preflightWhenIdle(after: idleDelay)
+        guard appState.selectedSkinID != nil, phase == .base, !isVisible else { return }
+        if idleDelay > .zero { try? await Task.sleep(for: idleDelay) }
+        guard !Task.isCancelled, generation == self.generation else { return }
+        prepareSelectedSkin()
     }
 
     fileprivate func resumeForChannel() {
@@ -389,8 +394,6 @@ final class SkinPanel {
         suspended = true
         startTask?.cancel()
         startTask = nil
-        preflight?.cancel()
-        preflight = nil
         panelDidClose()
         discardSurface()
         appState.applySkinSelection(nil, refreshVisiblePanel: false)
@@ -399,7 +402,6 @@ final class SkinPanel {
         for preview in previews.values { preview.stop() }
         previews.removeAll()
         updateWatches()
-        host.releaseIdleSurface()
     }
 
     func refreshList() async {
@@ -413,9 +415,8 @@ final class SkinPanel {
     // MARK: - Choice
 
     /// The 皮肤 page. `nil` is the default panel. Takes effect at once; while
-    /// the panel is closed the choice is only saved. Choosing the selected
-    /// skin again (still checked after it fell back) clears its reason and
-    /// count and, while the panel shows, tries it again.
+    /// the panel is closed its page prepares for the next open. Choosing the
+    /// selected skin again clears its reason and count and retries a failed page.
     func select(_ id: String?) {
         guard !suspended, id == nil || !unsupported else { return }
         setManagementFeedback()
@@ -434,12 +435,7 @@ final class SkinPanel {
         }
         appState.selectSkin(id)
         updateWatches()
-        if id == nil {
-            host.releaseIdleSurface()
-        } else {
-            preflightWhenIdle(after: .zero)
-            if isVisible { showSelectedSkin() }
-        }
+        prepareSelectedSkin()
     }
 
     /// 「重试」 on the base panel's notice: the selected skin again, at once,
@@ -452,7 +448,7 @@ final class SkinPanel {
         guard surface == nil, loadTask == nil else { return }
         fellBack = false
         showsFailureNotice = false
-        if isVisible { showSelectedSkin() }
+        prepareSelectedSkin()
     }
 
     /// An import upgraded or replaced the skin. A watched skin (selected or
@@ -474,7 +470,7 @@ final class SkinPanel {
         discardSurface()
         fellBack = false
         showsFailureNotice = false
-        if isVisible { showSelectedSkin() }
+        if isVisible { prepareSelectedSkin() }
     }
 
     private func updateWatches() {
@@ -510,8 +506,10 @@ final class SkinPanel {
         fellBack = false
         showsFailureNotice = false
         record(.shown)
+        // A relink may have completed before its observer got a turn.
+        if let pageAccount, pageAccount != appState.usageAccount { discardSurface() }
         if surface == nil {
-            showSelectedSkin()
+            prepareSelectedSkin()
         } else {
             // Before the panel is placed, so it opens at the page's height.
             applyPendingHeight()
@@ -556,18 +554,21 @@ final class SkinPanel {
 
     // MARK: - View lifecycle
 
-    private func showSelectedSkin() {
+    private func prepareSelectedSkin() {
         guard let id = appState.selectedSkinID, !unsupported, !fellBack, surface == nil, loadTask == nil else { return }
         // Failed three times in a row: not tried again on its own this run.
         guard !health.isStopped(id) else {
-            fellBack = true
-            showsFailureNotice = true
+            if isVisible {
+                fellBack = true
+                showsFailureNotice = true
+            }
             return
         }
         let generation = generation
         pageAccount = appState.usageAccount
+        if !isVisible { record(.preparingForOpen) }
         phase = .loading
-        loadTask = Task { [library, host] in
+        loadTask = Task {
             do {
                 // Validated again on every load: the files may have changed.
                 let package = try await library.load(id)
@@ -578,9 +579,12 @@ final class SkinPanel {
                 } else {
                     skins.append(package.manifest)
                 }
-                let surface = try await host.makeSurface()
+                let surface = try await verifiedSurface()
                 guard generation == self.generation else { return }
+                guard pageAccount == appState.usageAccount else { return accountDidChange() }
                 loadTask = nil
+                // Before the first open there may be no window to lay out the page.
+                if !isVisible, let size { surface.view.setFrameSize(size) }
                 attach(surface, skin: id, generation: generation)
                 try surface.show(package, preview: false)
                 startLoadDeadline(skin: id, generation: generation)
@@ -591,6 +595,16 @@ final class SkinPanel {
                 record(.packageFailed(skin: id, reason: SkinImportError.reason(error)))
             }
         }
+    }
+
+    private func verifiedSurface() async throws -> any SkinPanelSurface {
+        if let pendingSurface { return try await pendingSurface.value }
+        let check = Task {
+            defer { pendingSurface = nil }
+            return try await host.makeSurface()
+        }
+        pendingSurface = check
+        return try await check.value
     }
 
     private func attach(_ surface: any SkinPanelSurface, skin: String, generation: Int) {
@@ -732,18 +746,6 @@ final class SkinPanel {
         phase = .base
     }
 
-    private func preflightWhenIdle(after delay: Duration) {
-        guard appState.selectedSkinID != nil, !unsupported, preflight == nil else { return }
-        preflight = Task { [host] in
-            if delay > .zero { try? await Task.sleep(for: delay) }
-            guard !Task.isCancelled else { return }
-            if appState.selectedSkinID != nil { try? await host.preflightWhenIdle() }
-            if !Task.isCancelled { preflight = nil }
-            // Deselected meanwhile: keep no verified view for nothing.
-            if appState.selectedSkinID == nil { host.releaseIdleSurface() }
-        }
-    }
-
     private func observeHost() {
         withObservationTracking { _ = host.failure } onChange: { [weak self] in
             Task { @MainActor in
@@ -759,8 +761,6 @@ final class SkinPanel {
         unsupported = true
         for preview in previews.values { preview.hostFailed() }
         discardSurface()
-        preflight?.cancel()
-        preflight = nil
         appState.selectSkin(nil, remember: false)
         updateWatches()
     }
@@ -783,7 +783,7 @@ final class SkinPanel {
         for preview in previews.values { preview.accountDidChange() }
         guard let pageAccount, pageAccount != appState.usageAccount else { return }
         discardSurface()
-        if isVisible { showSelectedSkin() }
+        prepareSelectedSkin()
     }
 
     // MARK: - Actions
@@ -793,7 +793,9 @@ final class SkinPanel {
     /// only when accepted.
     private func perform(_ body: Any, generation: Int,
                          binding: (skin: String, scope: String?, account: UInt)) -> SkinActionReceipt {
-        guard generation == self.generation, surface != nil else { return .rejected(.unavailable) }
+        guard generation == self.generation, surface != nil, binding.account == appState.usageAccount else {
+            return .rejected(.unavailable)
+        }
         let action: SkinAction
         switch SkinAction.parse(body, today: appState.usageNow()) {
         case .success(let parsed): action = parsed
@@ -801,9 +803,7 @@ final class SkinPanel {
         }
         let instant = now()
         if action.name.reachesOutside {
-            // A page built for an earlier account or server acts for no one
-            // until the change callback replaces it.
-            guard isVisible, binding.account == appState.usageAccount else { return .rejected(.unavailable) }
+            guard isVisible else { return .rejected(.unavailable) }
             guard phase == .ready, activations.allows(action.name, at: instant) else {
                 return .rejected(.needsUserActivation)
             }
@@ -850,8 +850,7 @@ final class SkinPanel {
         case .quit:
             quit()
         case .storageGet, .storageSet:
-            // Account changes retire the surface on the next main-actor turn.
-            guard let storage, let scope = binding.scope, binding.account == appState.usageAccount else { return .rejected(.unavailable) }
+            guard let storage, let scope = binding.scope else { return .rejected(.unavailable) }
             return storage.perform(action, skin: binding.skin, scope: scope)
         }
         if action.name.reachesOutside { activations.use(action.name) }

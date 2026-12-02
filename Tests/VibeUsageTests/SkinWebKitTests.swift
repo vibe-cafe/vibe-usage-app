@@ -107,15 +107,19 @@ final class SkinWebKitTests: XCTestCase {
                                   builtIns: BuiltInSkins.folders(includingFixtures: true), interface: .current)
         let panel = SkinPanel(appState: state, library: library, host: host, appearance: { .dark })
         await panel.refreshList()
-        panel.select(BuiltInSkins.fixtures.keys.sorted().first)
+        let id = "vibe-usage.fixture-360"
+        panel.select(id)
+        let coldOpen = ContinuousClock.now
         panel.panelWillOpen()
         defer { panel.panelDidClose() }
         let end = ContinuousClock.now + .seconds(12)
         while panel.phase != .ready && ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(25)) }
         XCTAssertEqual(panel.phase, .ready)
+        let coldReady = ContinuousClock.now - coldOpen
         let view = try XCTUnwrap(panel.surface?.view as? WKWebView)
 
         let first = try await Self.receipt(in: view, updates: 1)
+        print("[skin-open] 立即打开：ready \(coldReady)，页面收到首份快照 \(ContinuousClock.now - coldOpen)")
         XCTAssertEqual(first["frozen"] as? Bool, true)
         XCTAssertEqual(first["current"] as? Bool, true)
         XCTAssertEqual(first["keys"] as? String, "account,activity,app,meta,quota,sync,usage")
@@ -127,6 +131,20 @@ final class SkinWebKitTests: XCTestCase {
         XCTAssertEqual(second["frozen"] as? Bool, true)
         XCTAssertEqual(second["current"] as? Bool, true)
         XCTAssertEqual(second["replaced"] as? Bool, true)
+
+        panel.panelDidClose()
+        panel.select(nil)
+        panel.select(id)
+        try await Self.wait { panel.phase == .ready }
+        let prepared = try XCTUnwrap(panel.surface?.view as? WKWebView)
+        XCTAssertFalse(prepared === view)
+        let warmOpen = ContinuousClock.now
+        panel.panelWillOpen()
+        let warmReady = ContinuousClock.now - warmOpen
+        XCTAssertEqual(panel.phase, .ready)
+        XCTAssertTrue(panel.surface?.view === prepared)
+        _ = try await Self.receipt(in: prepared, updates: 1)
+        print("[skin-open] 预加载后打开：ready \(warmReady)，页面收到首份快照 \(ContinuousClock.now - warmOpen)")
     }
 
     /// #194 with real calls: a skin's own script gets a frozen receipt for
