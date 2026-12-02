@@ -20,7 +20,9 @@ struct SettingsSkinsPage: View {
     @Environment(\.skinPanel) private var skinPanel
     @Environment(\.settingsTheme) private var theme
     @State private var dropTargeted = false
-    @State private var copyFeedback: String?
+    /// The guide's copy: `true` copied, `false` failed, shown on the button for a moment.
+    @State private var guideCopied: Bool?
+    @State private var guideCopies = 0
 
     var body: some View {
         let unsupported = skinPanel?.unsupported == true
@@ -82,9 +84,24 @@ struct SettingsSkinsPage: View {
             HStack(spacing: 8) {
                 Text("右键菜单栏图标可恢复默认面板")
                 Spacer(minLength: 0)
-                if let copyFeedback { Text(copyFeedback) }
-                Button("复制给 AI 的说明") {
-                    copyFeedback = SkinAuthorGuide.copy() ? "已复制" : "复制失败"
+                Button {
+                    guideCopied = SkinAuthorGuide.copy()
+                    guideCopies += 1
+                    let copy = guideCopies
+                    Task {
+                        try? await Task.sleep(for: .seconds(2))
+                        if guideCopies == copy { guideCopied = nil }
+                    }
+                } label: {
+                    switch guideCopied {
+                    case true?:
+                        HStack(spacing: 5) {
+                            SettingsCheckMark()
+                            Text("已复制")
+                        }
+                    case false?: Text("复制失败")
+                    case nil: Text("复制给 AI 的说明")
+                    }
                 }
                 .buttonStyle(.settings)
             }

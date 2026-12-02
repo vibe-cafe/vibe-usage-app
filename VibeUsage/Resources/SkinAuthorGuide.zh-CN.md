@@ -65,6 +65,8 @@ Vibe Usage 的网页皮肤是接管菜单栏弹出面板的离线网页，请按
 
 ## 虚构快照
 
+下面是 `vibeUsage` 去掉方法后的样子；`onUpdate` 回调和 `vibeUsage.data` 拿到的是其中的 `data`。
+
 ```json
 {{snapshot}}
 ```
