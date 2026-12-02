@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Observation
+import SwiftUI
 import Testing
 import WebKit
 @testable import VibeUsage
@@ -328,16 +329,141 @@ final class SkinPanelFixture {
 struct SkinPanelTests {
     // MARK: Switch
 
-    @Test func theSwitchIsClosedUnlessADebugBuildAsks() {
-        #expect(!AppConfig.skinsReleased)
-        #expect(!SkinFeature.isEnabled(environment: [:]))
-        #if DEBUG
-        #expect(SkinFeature.isEnabled(environment: ["VIBE_USAGE_SKINS": "1"]))
-        #else
-        #expect(!SkinFeature.isEnabled(environment: ["VIBE_USAGE_SKINS": "1"]))
-        #endif
+    @Test func rolloutCoversBothChannels() {
+        for (released, preview, stableOn, previewOn) in [
+            (false, false, false, false), (false, true, false, true),
+            (true, false, true, true), (true, true, true, true)
+        ] {
+            for (channel, enabled) in [(UpdateChannel.stable, stableOn), (.preview, previewOn)] {
+                #expect(SkinFeature.isEnabled(channel: channel, released: released, preview: preview,
+                                              debugOverride: false) == enabled)
+                #expect(SkinFeature.isEnabled(channel: channel, released: released, preview: preview,
+                                              debugOverride: true))
+            }
+        }
         #expect(SettingsPage.sidebar(skins: false) == [.general, .quotas, .sync, .directories, .about])
         #expect(SettingsPage.sidebar(skins: true) == [.general, .skins, .quotas, .sync, .directories, .about])
+    }
+
+    @Test func aBuildWithoutAFeedUsesStableAndOnlyDebugHonorsTheEnvironment() {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        f.defaults.set("preview", forKey: "updateChannel")
+        let updater = UpdaterViewModel(defaults: f.defaults)
+        #expect(!updater.isAvailable && updater.updateChannel == .preview)
+        for (debug, value, enabled) in [(false, "1", false), (true, "0", false), (true, "1", true)] {
+            let feature = SkinFeature(updater: updater, released: false, preview: true, debug: debug,
+                                      environment: ["VIBE_USAGE_SKINS": value]) { f.panel }
+            #expect((feature.panel != nil) == enabled)
+        }
+        let released = SkinFeature(updater: updater, released: true, preview: false, environment: [:]) { f.panel }
+        #expect(released.panel === f.panel)
+        let build = SkinFeature(updater: updater, released: false, preview: false,
+                                environment: ["VIBE_USAGE_SKINS": "1"]) { f.panel }
+        #expect((build.panel != nil) == AppConfig.isDev)
+    }
+
+    @Test(arguments: [InterfaceStyle.classic, .modern])
+    func changingChannelRestoresAndSuspendsTheVisibleSkin(style: InterfaceStyle) async throws {
+        let id = SkinPanelFixture.narrow
+        let f = SkinPanelFixture(style: style, savedSkin: id)
+        defer { f.clean() }
+        let updateHost = try UpdateTestHost(domain: f.domain)
+        let updater = UpdaterViewModel(defaults: f.defaults, updater: updateHost.makeUpdater())
+        var creations = 0
+        let feature = SkinFeature(updater: updater, released: false, preview: true, environment: [:]) {
+            creations += 1
+            return f.panel
+        }
+        f.state.rateLimitPanelVisibilityChanged(visible: true)
+        #expect(creations == 0 && f.state.selectedSkinID == nil)
+        #expect(!SettingsPage.sidebar(skins: feature.panel != nil).contains(.skins))
+        #expect(feature.panel?.diagnosticSkinKind == nil)
+        #expect(f.host.preflights == 0 && f.host.surfaces.isEmpty)
+
+        // The chosen channel applies even while Sparkle still uses the old feed.
+        updater.sessionDidChange(true)
+        updater.selectUpdateChannel(.preview)
+        #expect(creations == 1 && f.state.selectedSkinID == id)
+        #expect(SettingsPage.sidebar(skins: feature.panel != nil).contains(.skins))
+        try await waitForDashboard { f.host.surfaces.first?.shown != nil }
+        let page = try #require(f.host.surfaces.first)
+        page.onPageEvent?(.ready)
+        #expect(f.panel.phase == .ready && f.state.skinOwnsPanel)
+        #expect(feature.panel?.diagnosticSkinKind == .builtIn)
+        let manifest = try #require(f.panel.skins.first { $0.id == id })
+        let preview = try #require(f.panel.preview(manifest))
+        try await waitForDashboard { preview.surface != nil }
+        let oldAction = try #require(page.onAction)
+
+        let preflights = f.host.preflights
+        updater.selectUpdateChannel(.stable)
+        #expect(!SettingsPage.sidebar(skins: feature.panel != nil).contains(.skins))
+        #expect(feature.panel?.diagnosticSkinKind == nil)
+        #expect(f.state.selectedSkinID == nil && f.state.interfaceStyle.current == style)
+        #expect(f.panel.phase == .base && !f.state.skinOwnsPanel && f.panel.surface == nil)
+        #expect(f.panel.previews.isEmpty && preview.surface == nil)
+        #expect(oldAction(["name": "resizeHeight", "args": ["height": 300]]) == .rejected(.unavailable))
+        #expect(f.defaults.string(forKey: AppState.selectedSkinKey) == id)
+        await f.settle()
+        #expect(f.host.preflights == preflights && f.host.surfaces.count == 2)
+
+        updater.selectUpdateChannel(.preview)
+        #expect(creations == 1 && f.state.selectedSkinID == id)
+        try await waitForDashboard { f.host.surfaces.count == 3 && f.host.surfaces.last?.shown != nil }
+        updater.selectUpdateChannel(.stable)
+        #expect(f.reads.usage == 0 && f.reads.activity == 0)
+    }
+
+    @Test func openSettingsSidebarGainsAndLosesTheSkinsRow() async throws {
+        _ = NSApplication.shared
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        let updateHost = try UpdateTestHost(domain: f.domain)
+        let updater = UpdaterViewModel(defaults: f.defaults, updater: updateHost.makeUpdater())
+        let feature = SkinFeature(updater: updater, released: false, preview: true, environment: [:]) { f.panel }
+        let sidebar = NSHostingView(rootView: SettingsSidebar()
+            .environment(f.state)
+            .environment(SettingsNavigation())
+            .modifier(SkinFeatureEnvironment(skins: feature))
+            .frame(width: 180)
+            .fixedSize(horizontal: false, vertical: true))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 180, height: 460),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = sidebar
+        sidebar.layoutSubtreeIfNeeded()
+        let stableHeight = sidebar.fittingSize.height
+        updater.selectUpdateChannel(.preview)
+        try await waitForDashboard { sidebar.fittingSize.height > stableHeight }
+        updater.selectUpdateChannel(.stable)
+        try await waitForDashboard { sidebar.fittingSize.height == stableHeight }
+        #expect(f.host.preflights == 0 && f.host.surfaces.isEmpty)
+        withExtendedLifetime(window) {}
+    }
+
+    @Test func closingSkinsLeavesTheSkinsPageAndClearsTheOldDiagnosticPreview() async throws {
+        _ = NSApplication.shared
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        f.defaults.set("preview", forKey: "updateChannel")
+        let updateHost = try UpdateTestHost(domain: f.domain)
+        let updater = UpdaterViewModel(defaults: f.defaults, updater: updateHost.makeUpdater())
+        let feature = SkinFeature(updater: updater, released: false, preview: true, environment: [:]) { f.panel }
+        let navigation = SettingsNavigation()
+        navigation.page = .skins
+        let model = SettingsModel(appState: f.state)
+        model.copiedDiagnosticSummary = "当前皮肤：内置"
+        let host = NSHostingView(rootView: SettingsWindowContent()
+            .environment(f.state).environment(model).environment(navigation).environmentObject(updater)
+            .environment(\.settingsStaticPreview, true)
+            .modifier(SkinFeatureEnvironment(skins: feature)))
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: SettingsTheme.windowSize),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        updater.selectUpdateChannel(.stable)
+        try await waitForDashboard { navigation.page == .general && model.copiedDiagnosticSummary == nil }
+        withExtendedLifetime(window) {}
     }
 
     @Test func theBridgeCarriesThisInterfaceAndServesEachFileType() {
