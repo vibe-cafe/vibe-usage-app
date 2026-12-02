@@ -22,9 +22,9 @@ enum SkinBridge {
     static let channel = "vibeUsageAction"
 
     @MainActor
-    static func script(_ interface: SkinInterface = .current) -> WKUserScript {
+    static func script(_ interface: SkinInterface = .current, preview: Bool = false) -> WKUserScript {
         let capabilities = json(interface.capabilities.sorted())
-        let outside = json(SkinAction.Name.allCases.filter(\.reachesOutside).map(\.rawValue))
+        let outside = json(preview ? [] : SkinAction.Name.allCases.filter(\.reachesOutside).map(\.rawValue))
         let source = """
             (() => {
               const freeze = Object.freeze, keys = Object.keys, parse = JSON.parse, stringify = JSON.stringify;

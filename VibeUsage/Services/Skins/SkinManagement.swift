@@ -11,10 +11,11 @@ struct SkinConflict {
 
 /// What a skin's menu on the 皮肤 page offers.
 enum SkinMenuItem: Equatable {
-    case showInFinder, duplicate, delete
+    case preview, showInFinder, duplicate, delete
 
     var title: String {
         switch self {
+        case .preview: "预览"
         case .showInFinder: "在 Finder 中显示"
         case .duplicate: "复制为新皮肤"
         case .delete: "删除"
@@ -42,7 +43,8 @@ extension SkinPanel {
 
     /// A built-in skin is only copied: its files are inside the app.
     func menuItems(for id: String) -> [SkinMenuItem] {
-        library.isBuiltIn(id) ? [.duplicate] : [.showInFinder, .duplicate, .delete]
+        let edits: [SkinMenuItem] = library.isBuiltIn(id) ? [.duplicate] : [.showInFinder, .duplicate, .delete]
+        return unsupported ? edits : [.preview] + edits
     }
 
     /// A folder or ZIP the user chose or dropped.
@@ -58,10 +60,8 @@ extension SkinPanel {
         await refreshList()
         setManagementFeedback(firstDropOnly: firstDropOnly)
         switch result {
-        case .installed, .duplicate:
+        case .installed, .duplicate, .upgraded:
             break
-        case .upgraded(let manifest):
-            skinWasReinstalled(manifest.id)
         case .needsDecision(let package):
             let installed = skins.first { $0.id == package.manifest.id }?.name ?? package.manifest.name
             pendingConflict = SkinConflict(package: package, installedName: installed)
@@ -73,9 +73,8 @@ extension SkinPanel {
         pendingConflict = nil
         guard choice != .cancel else { return }
         do {
-            let manifest = try await library.resolve(conflict.package, as: choice == .replace ? .replace : .saveAsNew)
+            _ = try await library.resolve(conflict.package, as: choice == .replace ? .replace : .saveAsNew)
             await refreshList()
-            if choice == .replace { skinWasReinstalled(manifest.id) }
             setManagementFeedback()
         } catch {
             setManagementFeedback(error: "导入失败：" + SkinImportError.reason(error))
@@ -98,6 +97,7 @@ extension SkinPanel {
     func deleteSkin(_ id: String) async {
         do {
             try await library.delete(id)
+            closePreview(id)
             if id == appState.selectedSkinID { select(nil) }
             storage?.remove(skin: id)
             setManagementFeedback()

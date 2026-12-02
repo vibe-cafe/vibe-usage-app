@@ -48,7 +48,7 @@ actor SkinLibrary {
     nonisolated func isBuiltIn(_ id: String) -> Bool { builtIns[id] != nil }
 
     // A skin id is opaque. It never becomes a filesystem path component.
-    private func slot(_ id: String) -> URL {
+    nonisolated func slot(_ id: String) -> URL {
         let key = SHA256.hash(data: Data(id.precomposedStringWithCanonicalMapping.utf8))
         return root.appending(path: key.map { String(format: "%02x", $0) }.joined())
     }

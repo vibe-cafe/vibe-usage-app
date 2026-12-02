@@ -34,7 +34,7 @@ struct SkinPanelView: View {
 }
 
 /// Puts the surface's own web view on screen; the surface keeps owning it.
-private struct SkinWebViewHost: NSViewRepresentable {
+struct SkinWebViewHost: NSViewRepresentable {
     let view: NSView
 
     func makeNSView(context: Context) -> NSView { view }

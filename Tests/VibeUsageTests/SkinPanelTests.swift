@@ -20,7 +20,7 @@ final class StubSkinSurface: SkinPanelSurface {
     var answersHeartbeats = true
     private(set) var heartbeats = 0
 
-    func show(_ package: SkinPackage) throws { shown = package }
+    func show(_ package: SkinPackage, preview: Bool) throws { shown = package }
     func deliver(_ payload: Data) { delivered.append(payload) }
 
     func heartbeat(_ answered: @escaping @MainActor () -> Void) {
