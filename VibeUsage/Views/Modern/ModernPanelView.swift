@@ -78,7 +78,7 @@ struct ModernPanelView: View {
                 } openSettings: {
                     SettingsWindowController.shared.show(appState: appState, updaterViewModel: updaterViewModel)
                 }
-                if enabled.count > 1 {
+                if appState.showQuotaSection && enabled.count > 1 {
                     ModernSubscriptionRow {
                         SettingsWindowController.shared.show(
                             appState: appState, updaterViewModel: updaterViewModel,
@@ -159,12 +159,14 @@ struct ModernPanelView: View {
                 }
             }
 
-            ModernCard(title: "订阅配额") {
-                if let scope = appState.modernPanel.quotaRefreshScope(enabled: enabled) {
-                    ModernRefreshQuotasButton(scope: scope)
+            if appState.showQuotaSection {
+                ModernCard(title: "订阅配额") {
+                    if let scope = appState.modernPanel.quotaRefreshScope(enabled: enabled) {
+                        ModernRefreshQuotasButton(scope: scope)
+                    }
+                } content: {
+                    ModernQuotaCardBody()
                 }
-            } content: {
-                ModernQuotaCardBody()
             }
 
             ModernCard(title: "近期消耗") {
