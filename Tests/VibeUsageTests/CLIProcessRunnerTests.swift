@@ -50,15 +50,16 @@ struct CLIProcessRunnerTests {
     func timeoutIsReportedEvenWhenProcessIgnoresTermination() async throws {
         let clock = ContinuousClock()
         let start = clock.now
-        // `exec` keeps SIGTERM ignored in sleep; left alone it would exit
-        // normally after its own time, so a signal means the deadline's
-        // SIGKILL ended it.
+        // Allow the shell time to install the trap on a busy CI runner.
+        // `exec` preserves the ignored SIGTERM disposition in sleep.
         let output = try await run(
             "trap '' TERM; printf 'Resolving dependencies' >&2; exec sleep \(Self.childSeconds)",
-            timeout: 0.1
+            timeout: 5
         )
         #expect(output.timedOut)
+        #expect(output.stderr == "Resolving dependencies")
         #expect(output.terminatedBySignal)
+        #expect(output.exitCode == SIGKILL)
         #expect(clock.now - start < Self.promptLimit)
         let result = await SyncEngine().interpret(output)
         guard case .failure(.timeout) = result else {
