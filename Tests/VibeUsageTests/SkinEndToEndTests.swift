@@ -41,7 +41,7 @@ final class SkinEndToEndTests: XCTestCase {
         panel.select(skin.id)
         let menu = MenuBarController(appState: f.state, updaterViewModel: UpdaterViewModel(defaults: f.defaults),
                                      skinPanel: panel)
-        menu.presentPanel()
+        menu.presentPanel(for: .reopen)
         defer { menu.dismissPanelForAppDeactivation() }
         try await MenuInputRig.wait { panel.phase == .ready && panel.surface?.view.window?.isVisible == true }
         let web = try XCTUnwrap(panel.surface?.view as? WKWebView)

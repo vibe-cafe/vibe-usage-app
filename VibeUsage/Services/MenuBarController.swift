@@ -676,12 +676,15 @@ final class MenuBarController: NSObject {
         let skinSelected = skinPanel != nil && appState.selectedSkinID != nil
         if StatusItemClick.action(type: event?.type, modifiers: event?.modifierFlags ?? [],
                                   skinSelected: skinSelected) == .showMenu {
-            return showSkinMenu()
+            showSkinMenu()
+            return
         }
         if panel?.isVisible == true {
             closePanel()
         } else {
-            presentPanel()
+            openPanel(activatesApplication: DashboardOpenRequest.statusItemClickRequiresActivation(
+                dashboardIsUnobstructed: ActivationCoordinator.shared.dashboardIsUnobstructed
+            ))
         }
     }
 
@@ -703,8 +706,8 @@ final class MenuBarController: NSObject {
 
     // MARK: - Panel lifecycle
 
-    func presentPanel() {
-        guard !isAnimating else { return }
+    func presentPanel(for request: DashboardOpenRequest) {
+        guard !isAnimating, ActivationCoordinator.shared.canPresentDashboard(for: request) else { return }
         if let panel, panel.isVisible {
             positionPanel(panel)
             ActivationCoordinator.shared.popupDidOpen()
@@ -713,12 +716,7 @@ final class MenuBarController: NSObject {
             installEventMonitors()
             return
         }
-        openPanel()
-    }
-
-    func presentPanel(for request: DashboardOpenRequest) {
-        guard ActivationCoordinator.shared.canPresentDashboard(for: request) else { return }
-        presentPanel()
+        openPanel(activatesApplication: true)
     }
 
     /// Close the popover because focus left the app for another one. Called
@@ -730,7 +728,7 @@ final class MenuBarController: NSObject {
         closePanel()
     }
 
-    private func openPanel() {
+    private func openPanel(activatesApplication: Bool) {
         guard !isAnimating else { return }
 
         let panel = ensurePanel()
@@ -747,7 +745,9 @@ final class MenuBarController: NSObject {
         // Keep activation policy reconciliation centralized. The app is
         // Dock-regular by default, and this call records popup visibility.
         ActivationCoordinator.shared.popupDidOpen()
-        NSApp.activate(ignoringOtherApps: true)
+        if activatesApplication {
+            NSApp.activate(ignoringOtherApps: true)
+        }
 
         panel.alphaValue = 0
         panel.makeKeyAndOrderFront(nil)

@@ -119,6 +119,8 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
         // The matching restore comes from standardUserDriverWillFinishUpdateSession
         // (every Sparkle session ends by dismissing the update installation).
         ActivationCoordinator.shared.updateModalVisibilityDidChange(true)
+        // Activate explicitly so Sparkle's windows come forward from the nonactivating panel.
+        NSApp.activate(ignoringOtherApps: true)
         updater.checkForUpdates()
     }
 
