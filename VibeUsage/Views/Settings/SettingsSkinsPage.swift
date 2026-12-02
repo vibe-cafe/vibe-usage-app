@@ -73,7 +73,7 @@ struct SettingsSkinsPage: View {
                     .padding(.top, 8)
             }
             if skinPanel?.showsFirstDropNotice == true {
-                Text("本次只处理了第一个文件。")
+                Text("一次只导入一个。")
                     .font(theme.caption)
                     .foregroundStyle(theme.secondaryText)
                     .padding(.horizontal, theme.cardPadding.leading + theme.rowLeading)
