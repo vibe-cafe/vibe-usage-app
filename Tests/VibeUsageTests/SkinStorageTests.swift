@@ -141,6 +141,8 @@ struct SkinStorageTests {
         // Still on the same turn, before the panel has replaced the old page.
         #expect(first.call("storage.get", ["key": "n"]) == .rejected(.unavailable))
         #expect(first.call("storage.set", ["key": "late", "value": "3"]) == .rejected(.unavailable))
+        // Nor may it act outside the panel for the new account.
+        #expect(first.call("openWeb", ["id": "dashboard"]) == .rejected(.unavailable))
         try await waitForDashboard { f.host.surfaces.count == 2 && f.host.surfaces[1].shown != nil }
         f.host.surfaces[1].onPageEvent?(.ready)
         #expect(f.host.surfaces[1].call("storage.get", ["key": "n"]) == .value(nil))
