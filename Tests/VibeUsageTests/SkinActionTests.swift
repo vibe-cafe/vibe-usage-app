@@ -55,7 +55,7 @@ struct SkinActionTests {
         let refused = SkinActionReceipt.rejected(.needsUserActivation).reply
         #expect(refused["ok"] as? Bool == false && refused["reason"] as? String == "needsUserActivation")
         #expect(SkinActionReceipt.Reason.allCases.map(\.rawValue)
-            == ["needsUserActivation", "cooldown", "invalidArgs", "unknownAction", "unavailable"])
+            == ["needsUserActivation", "cooldown", "invalidArgs", "unknownAction", "unavailable", "storageFull"])
     }
 
     @Test func theShippedActionsAreCapabilitiesAndOnlyOpenWebReachesOutside() {

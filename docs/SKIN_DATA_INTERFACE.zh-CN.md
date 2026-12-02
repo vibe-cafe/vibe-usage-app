@@ -5,12 +5,11 @@
 | 键 | 内容 |
 |---|---|
 | `vibeUsage.interfaceVersion` | 接口版本，现在是 `1` |
-| `vibeUsage.capabilities` | 本 App 支持的字段组名和动作名。v1 的字段组是 `meta`、`app`、`account`、`sync`、`usage`、`activity`、`quota`；现有动作是 `openWeb`、`resizeHeight`、`useDefaultPanel`，其余动作上线时追加。按名字排序。用 `capabilities.includes(名字)` 判断；皮肤清单的 `requires` 也按这个列表核对 |
+| `vibeUsage.capabilities` | 本 App 支持的字段组名和动作名。v1 的字段组是 `meta`、`app`、`account`、`sync`、`usage`、`activity`、`quota`；现有动作是 `openWeb`、`resizeHeight`、`useDefaultPanel`，小存储是 `storage`，其余动作上线时追加。按名字排序。用 `capabilities.includes(名字)` 判断；皮肤清单的 `requires` 也按这个列表核对 |
 | `vibeUsage.data` | 只读快照，结构见下文；收到第一份推送之前是 `null` |
 | `vibeUsage.onUpdate(callback)` | 每收到一份新快照就调用一次 `callback(data)`，见「推送」 |
 | `vibeUsage.action(name, args)` | 请 App 做一件事，返回带回执的 Promise，见「动作」 |
-
-小存储在同一个对象上，随对应功能上线另写。
+| `vibeUsage.storage.get(key)` / `set(key, value)` | 这个皮肤自己的小存储，返回带回执的 Promise，见「小存储」 |
 
 快照只包含面板上本来就有的数字，统一按新版面板的统计口径生成，和用户选的「新版 / 经典」无关。生成快照不会触发任何读取。代码在 `VibeUsage/Models/SkinData.swift`，测试在 `Tests/VibeUsageTests/SkinDataTests.swift`。
 
@@ -42,10 +41,11 @@ if (vibeUsage.data) render(vibeUsage.data);
 | `invalidArgs` | 参数不对 |
 | `unknownAction` | 本 App 没有这个动作，先用 `capabilities.includes(名字)` 判断 |
 | `unavailable` | 当前不可用，例如面板已关闭，或这个页面已被替换 |
+| `storageFull` | 小存储写不下，原来的值保留，见「小存储」 |
 
 ### 两类动作
 
-- **不碰外界的**：`resizeHeight`、`useDefaultPanel`。随时可调，包括页面刚加载时和 `onUpdate` 回调里。
+- **不碰外界的**：`resizeHeight`、`useDefaultPanel`，以及读写小存储。随时可调，包括页面刚加载时和 `onUpdate` 回调里。
 - **会碰外界的**：`openWeb`，以及以后的同步、刷新额度、打开设置、更新、退出。只有 App 自己看到用户刚操作过皮肤，才会执行：
   - 1 秒内在皮肤里按下鼠标或按键（Esc 和 ⌘ 组合键不算），或者在皮肤弹出的原生菜单里做出选择（下拉框、日期选择）。菜单开着多久都行，以选中的那一刻为准；取消菜单不算。
   - 一次操作里，每种动作最多执行一次：一个按钮可以先后调两个不同的动作，同一个动作第二次会被拒。
@@ -67,6 +67,28 @@ button.addEventListener('click', async () => {
   const receipt = await vibeUsage.action('openWeb', { id: 'dashboard' });
   if (!receipt.ok) console.warn(receipt.reason);
 });
+```
+
+## 小存储
+
+每个皮肤有一份自己的小存储，用来记用户的选择，比如显示美元还是人民币。页面自己的 `localStorage` 在切换皮肤、退回默认面板、换账号或重启 App 之后就没了，要长期保存请用小存储。代码在 `VibeUsage/Services/Skins/SkinStorage.swift`，测试在 `Tests/VibeUsageTests/SkinStorageTests.swift`。
+
+| 调用 | 回执 |
+|---|---|
+| `vibeUsage.storage.get(key)` | `{ ok: true, value }`；没有这个键时 `value` 是 `null` |
+| `vibeUsage.storage.set(key, value)` | `{ ok: true }`，或 `{ ok: false, reason }` |
+
+- `key` 是字符串。`value` 要能用 `JSON.stringify` 写成 JSON：对象、数组、字符串、数字、布尔、`null`。读回来的是 `JSON.parse` 的结果，所以日期会变成字符串。`undefined`、函数、循环引用、`BigInt` 返回 `invalidArgs`，什么也不写。
+- 存 `null` 等于删除这个键。
+- 每个皮肤合计不超过 64 KB（65536 字节）：所有键，加上各自的值经 `JSON.stringify` 之后的文字，按 UTF-8 字节数相加。写入后会超出时返回 `storageFull`，原来的值保留。
+- 随时可调，不需要用户刚操作过：页面刚加载时、`onUpdate` 回调里、面板关着时都可以。
+- 换了账号或服务器，下次读写时这份存储清空，因为皮肤可能在里面存过上一个账号的数字；「重置配置」时所有皮肤的存储一起清空。重启 App、升级同一个皮肤都保留。
+- 「复制为新皮肤」「另存为新皮肤」得到的新皮肤是空存储；删除皮肤时，它的存储一起删除。
+
+```js
+const { value } = await vibeUsage.storage.get('currency');
+const receipt = await vibeUsage.storage.set('currency', 'cny');
+if (!receipt.ok) console.warn(receipt.reason);
 ```
 
 ## 通用约定
@@ -292,3 +314,4 @@ button.addEventListener('click', async () => {
 - 项目名和电脑名给真名，和默认面板一致。项目名是项目文件夹的名字。
 - 服务器认不出的模型，名字是工具上报的原始 id；其中像本机路径、网址、邮箱或密钥的部分会被换成 `***`。打码后相同的名字在 `options`、`filters` 和排行里都合成一个值；筛选时传 `***`，等于选中所有打码后为 `***` 的模型。
 - 同步失败只给 `"failed"`，不给错误文字；暂停只给类型化的原因，不给地区。
+- 小存储只存在本机（`~/Library/Application Support/Vibe Usage/Skin Storage/`），不上传；旁边记的是账号和服务器的单向摘要，不是 Key 本身。

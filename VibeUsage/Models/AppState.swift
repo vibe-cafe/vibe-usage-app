@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SwiftUI
 
@@ -142,6 +143,9 @@ final class AppState {
     /// Changes whenever the account or server changes (link, relink, reset):
     /// figures a view kept from before belong to someone else.
     private(set) var usageAccount: UInt = 0
+    /// Counts 「重置配置」 (`applyConfig(nil)`) only. Unlike `usageAccount`,
+    /// the launch's first config read does not move it.
+    private(set) var configResets: UInt = 0
     /// Counts the usage reads that ended, success or failure (the newest one
     /// only). A view keyed on it sees every end, even when the loading flag
     /// went on and off between two of its updates.
@@ -548,6 +552,12 @@ final class AppState {
     private var config: VibeUsageConfig?
     private let loadConfig: () -> VibeUsageConfig?
     var usageServer: UsageServer { UsageServer(config?.apiUrl) }
+    /// A one-way tag of the linked key and its server, never either value:
+    /// it changes exactly when `usageAccount` would (skins' small store, #196).
+    var accountFingerprint: String {
+        let tag = SHA256.hash(data: Data(((config?.apiKey ?? "") + "\n" + usageServer.baseURL).utf8))
+        return tag.map { String(format: "%02x", $0) }.joined()
+    }
     private let usageFetcher: (UsageServer, String, UsageQueryRange) async throws -> UsageResponse
     /// Server, key, range, filters, and whether to ask for hour periods.
     private let activityFetcher: (UsageServer, String, UsageQueryRange, FilterState, Bool) async throws -> UsageActivity
@@ -778,6 +788,7 @@ final class AppState {
         if latest == nil {
             lastSuccessfulSyncAt = nil
             quotaDefaults.removeObject(forKey: Self.lastSuccessfulSyncKey)
+            configResets &+= 1
         }
     }
 

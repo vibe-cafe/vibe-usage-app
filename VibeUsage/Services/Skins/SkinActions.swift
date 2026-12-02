@@ -7,15 +7,29 @@ enum SkinAction: Equatable {
     case resizeHeight(CGFloat)
     case useDefaultPanel
     case openWeb(SkinWebPage)
+    /// `vibeUsage.storage.get(key)` (#196).
+    case storageGet(key: String)
+    /// `vibeUsage.storage.set(key, value)`: the value as JSON text, nil
+    /// (JSON `null`) to remove the key.
+    case storageSet(key: String, json: String?)
 
     enum Name: String, CaseIterable {
         case resizeHeight, useDefaultPanel, openWeb
+        case storageGet = "storage.get", storageSet = "storage.set"
 
         /// Opens, starts or asks for something outside the panel, so it runs
         /// only after a fresh user input in the skin (`SkinActivations`). The
         /// others may be called at any time, also while the page loads and
         /// inside an update callback.
         var reachesOutside: Bool { self == .openWeb }
+
+        /// What `capabilities` lists: the two storage calls are one, `storage`.
+        var capability: String {
+            switch self {
+            case .storageGet, .storageSet: "storage"
+            default: rawValue
+            }
+        }
     }
 
     var name: Name {
@@ -23,6 +37,8 @@ enum SkinAction: Equatable {
         case .resizeHeight: .resizeHeight
         case .useDefaultPanel: .useDefaultPanel
         case .openWeb: .openWeb
+        case .storageGet: .storageGet
+        case .storageSet: .storageSet
         }
     }
 
@@ -43,6 +59,16 @@ enum SkinAction: Equatable {
         case .openWeb:
             guard let id = fields?["id"] as? String, let page = SkinWebPage(rawValue: id) else { return .failure(.invalidArgs) }
             return .success(.openWeb(page))
+        case .storageGet:
+            guard let key = fields?["key"] as? String else { return .failure(.invalidArgs) }
+            return .success(.storageGet(key: key))
+        case .storageSet:
+            // The bridge sends `JSON.stringify(value)`; anything else posted
+            // to the channel must still be JSON.
+            guard let key = fields?["key"] as? String, let json = fields?["value"] as? String,
+                  let value = try? JSONSerialization.jsonObject(with: Data(json.utf8), options: .fragmentsAllowed)
+            else { return .failure(.invalidArgs) }
+            return .success(.storageSet(key: key, json: value is NSNull ? nil : json))
         }
     }
 
@@ -68,18 +94,23 @@ enum SkinWebPage: String {
 }
 
 /// What the page's promise resolves to: `{ok: true}` (accepted) or
-/// `{ok: false, reason}`.
+/// `{ok: false, reason}`; `storage.get` answers `{ok: true, value}`.
 enum SkinActionReceipt: Equatable {
     case ok
+    /// A stored value as JSON text, nil for a missing key (the bridge parses it).
+    case value(String?)
     case rejected(Reason)
 
     enum Reason: String, CaseIterable, Error {
         case needsUserActivation, cooldown, invalidArgs, unknownAction, unavailable
+        /// `storage.set` would take the skin's store over its limit.
+        case storageFull
     }
 
     var reply: [String: Any] {
         switch self {
         case .ok: ["ok": true]
+        case .value(let json): json.map { ["ok": true, "value": $0] } ?? ["ok": true]
         case .rejected(let reason): ["ok": false, "reason": reason.rawValue]
         }
     }
