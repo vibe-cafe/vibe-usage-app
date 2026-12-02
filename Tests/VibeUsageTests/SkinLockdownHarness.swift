@@ -138,7 +138,7 @@ final class LockdownHarness {
         case .readback:
             return LockdownObservation(arrivals: run.linkPreview ? 1 : 0, executed: true)
         default:
-            return LockdownObservation(arrivals: targets.arrivals(sample.key), executed: run.executed(sample.key),
+            return targets.observation(sample.key, executed: run.executed(sample.key),
                                        unsupported: run.receipts["api.\(sample.key)"] == "undefined")
         }
     }
@@ -285,8 +285,8 @@ final class LockdownHarness {
         fflush(nil)
         try await Task.sleep(for: .seconds(seconds))
         let locked = await Self.pageReceipts(surface.webView)
-        return (LockdownObservation(arrivals: controlTarget.arrivals("linkPreview"), executed: control.receipts["try.linkPreview"] == "started"),
-                LockdownObservation(arrivals: lockedTarget.arrivals("linkPreview"), executed: locked["try.linkPreview"] == "started"))
+        return (controlTarget.observation("linkPreview", executed: control.receipts["try.linkPreview"] == "started"),
+                lockedTarget.observation("linkPreview", executed: locked["try.linkPreview"] == "started"))
     }
 }
 
@@ -410,7 +410,7 @@ final class LockdownListeners {
 
     private var endpoints: [Endpoint] = []
     private var sources: [any DispatchSourceRead] = []
-    private var counts: [Int32: Int] = [:]
+    private var counts: [String: LockdownObservation] = [:]
     private(set) var ports: [String: UInt16] = [:]
 
     init(keys: [String]) throws {
@@ -430,22 +430,29 @@ final class LockdownListeners {
 
     /// Every socket must count exactly one knock from this process before a page may use it.
     func calibrate() async throws {
+        func calibrated(_ endpoint: Endpoint) -> Bool {
+            guard let count = counts[endpoint.key] else { return false }
+            return (endpoint.udp ? count.udpDatagrams : count.arrivals) == 1
+        }
         for endpoint in endpoints where !Self.knock(endpoint) { throw Failure(key: endpoint.key) }
         let end = ContinuousClock.now + .seconds(2)
         while true {
             endpoints.forEach(drain)
-            if endpoints.allSatisfy({ counts[$0.fd] == 1 }) { break }
+            guard let missing = endpoints.first(where: { !calibrated($0) }) else { break }
             guard ContinuousClock.now < end else {
-                throw Failure(key: endpoints.first { counts[$0.fd] != 1 }?.key ?? "?")
+                throw Failure(key: missing.key)
             }
             try await Task.sleep(for: .milliseconds(20))
         }
         counts = [:]
     }
 
-    func arrivals(_ key: String) -> Int {
+    func observation(_ key: String, executed: Bool, unsupported: Bool = false) -> LockdownObservation {
         endpoints.forEach(drain)
-        return endpoints.filter { $0.key == key }.reduce(0) { $0 + counts[$1.fd, default: 0] }
+        var result = counts[key] ?? LockdownObservation()
+        result.executed = executed
+        result.unsupported = unsupported
+        return result
     }
 
     deinit { sources.forEach { $0.cancel() } }
@@ -490,13 +497,17 @@ final class LockdownListeners {
     private func drain(_ endpoint: Endpoint) {
         if endpoint.udp {
             var buffer = [UInt8](repeating: 0, count: 2048)
-            while recv(endpoint.fd, &buffer, buffer.count, 0) >= 0 { counts[endpoint.fd, default: 0] += 1 }
+            while true {
+                let length = recv(endpoint.fd, &buffer, buffer.count, 0)
+                guard length >= 0 else { break }
+                counts[endpoint.key, default: LockdownObservation()].recordDatagram(buffer.prefix(length))
+            }
         } else {
             while true {
                 let client = accept(endpoint.fd, nil, nil)
                 guard client >= 0 else { break }
                 Darwin.close(client)
-                counts[endpoint.fd, default: 0] += 1
+                counts[endpoint.key, default: LockdownObservation()].arrivals += 1
             }
         }
     }

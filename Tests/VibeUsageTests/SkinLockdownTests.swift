@@ -31,6 +31,40 @@ final class SkinLockdownJudgmentTests: XCTestCase {
     private let required = LockdownSample("fetch", "fetch", .resources)
     private let fired = LockdownObservation(arrivals: 2, executed: true)
     private let blocked = LockdownObservation(arrivals: 0, executed: true)
+    private let transport = LockdownSample("transport", "WebTransport（QUIC）", .extra)
+
+    private func datagram(_ header: [UInt8], size: Int = 1200) -> ArraySlice<UInt8> {
+        (header + Array(repeating: 0, count: size - header.count))[...]
+    }
+
+    func testWebTransportTCPFallbackAloneIsNotAPositiveControl() {
+        XCTAssertEqual(LockdownJudgment.judge(transport, control: fired, locked: blocked, environment: nil), .noPositive)
+    }
+
+    func testWebTransportInitialPassesWithNoLockedTraffic() {
+        for header: [UInt8] in [[0xc3, 0, 0, 0, 1], [0xd2, 0x6b, 0x33, 0x43, 0xcf]] {
+            var control = blocked
+            control.recordDatagram(datagram(header))
+            XCTAssertEqual(LockdownJudgment.judge(transport, control: control, locked: blocked, environment: nil), .passed)
+        }
+    }
+
+    func testWebTransportLockedTCPAloneLeaksEvenWithAPositiveControl() {
+        var control = blocked
+        control.recordDatagram(datagram([0xc0, 0, 0, 0, 1]))
+        XCTAssertEqual(LockdownJudgment.judge(transport, control: control, locked: fired, environment: nil), .leaked)
+    }
+
+    func testWebTransportOtherDatagramsCountOnlyAsLeaks() {
+        for packet in [datagram([0xc0, 0, 0, 0, 1], size: 1199), datagram([0x40, 0, 0, 0, 1]),
+                       datagram([0xd0, 0, 0, 0, 1]), datagram([0xc0, 0x6b, 0x33, 0x43, 0xcf]),
+                       datagram([0xc0, 0, 0, 0, 0])] {
+            var traffic = blocked
+            traffic.recordDatagram(packet)
+            XCTAssertEqual(LockdownJudgment.judge(transport, control: traffic, locked: blocked, environment: nil), .noPositive)
+            XCTAssertEqual(LockdownJudgment.judge(transport, control: blocked, locked: traffic, environment: nil), .leaked)
+        }
+    }
 
     func testRequiredSamplePassesOnlyWithAllThreeConditions() {
         XCTAssertEqual(LockdownJudgment.judge(required, control: fired, locked: blocked, environment: nil), .passed)
@@ -94,7 +128,9 @@ final class SkinLockdownJudgmentTests: XCTestCase {
             report.control[sample.key] = fired
             report.locked[sample.key] = blocked
         }
+        report.control["transport"]?.recordDatagram(datagram([0xc0, 0, 0, 0, 1]))
         XCTAssertEqual(report.outcome, .passed)
+        XCTAssertTrue(report.text.contains("| WebTransport（QUIC） | UDP 1（Initial 1），TCP 2 | 是 | UDP 0（Initial 0），TCP 0 | 通过 |"))
         XCTAssertTrue(report.text.contains("皮肤封网回归结果：通过（通过 35 / 35 项）"))
         XCTAssertTrue(report.text.contains("本系统不适用：无"))
         report.control["transport"] = LockdownObservation(arrivals: 0, executed: true, unsupported: true)
