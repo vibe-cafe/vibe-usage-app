@@ -130,11 +130,11 @@ final class SkinWebKitTests: XCTestCase {
     }
 
     /// #194 with real calls: a skin's own script gets a frozen receipt for
-    /// each action; nothing opens the browser at start-up, in an update
-    /// callback (refused by the bridge although a press is fresh), from a
-    /// subframe, after a reload, after the panel closed or after falling
-    /// back. The press is the stand-in's; `SkinInputMonitorTests` covers
-    /// the real one.
+    /// each action, a cooldown too (#197); nothing opens the browser at
+    /// start-up, in an update callback (refused by the bridge although a
+    /// press is fresh), from a subframe, after a reload, after the panel
+    /// closed or after falling back. The press is the stand-in's;
+    /// `SkinInputMonitorTests` covers the real one.
     func testActionsAnswerRealCallsWithReceipts() async throws {
         let domain = TestPreferences.makeDomain("SkinWebKitActions")
         defer { TestPreferences.remove(domain) }
@@ -144,6 +144,11 @@ final class SkinWebKitTests: XCTestCase {
             activityFetcher: { _, _, _, _, _ in throw URLError(.notConnectedToInternet) },
             quotaDefaults: UserDefaults(suiteName: domain)!,
             interfaceStyle: InterfaceStylePreference(domain: domain, rollout: .externalTest))
+        var syncs = 0
+        state.runSync = {
+            syncs += 1
+            return (.failure(.timeout), nil)
+        }
         let skin = directory.appending(path: "ActionSkin")
         try FileManager.default.createDirectory(at: skin, withIntermediateDirectories: true)
         try Data("""
@@ -207,7 +212,7 @@ final class SkinWebKitTests: XCTestCase {
         expect(try await call("openWeb", "{id: 'leaderboard'}"), nil)
         XCTAssertEqual(opened, [URL(string: "https://example.test/rank")!])
         expect(try await call("openWeb", "{id: 'dashboard'}"), "needsUserActivation")
-        expect(try await call("refreshQuotas"), "unknownAction")
+        expect(try await call("renameSkin"), "unknownAction")
         expect(try await call("openWeb", "{id: 'https://example.invalid'}"), "invalidArgs")
         expect(try await call("resizeHeight", "{height: () => 500}"), "invalidArgs")
 
@@ -226,6 +231,12 @@ final class SkinWebKitTests: XCTestCase {
         XCTAssertEqual(child?["reason"] as? String, "unavailable")
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(panel.size, CGSize(width: 360, height: 300))
+
+        // The same press for another action; then a new press within the cooldown.
+        expect(try await call("syncUsage"), nil)
+        input.send(.pressed)
+        expect(try await call("syncUsage"), "cooldown")
+        try await Self.wait { syncs == 1 }
 
         // Changing only the fragment stays in the same document; another path or query does not.
         expect(try await call("resizeHeight", "(history.replaceState(null, '', '#settings'), {height: 310})"), nil)
@@ -312,6 +323,85 @@ final class SkinWebKitTests: XCTestCase {
             panel.select(nil)
         }
         await states.finish()
+    }
+
+    /// #197: the 「全部数据」 skin has one button per action, each showing
+    /// the receipt its call got. `quit` and `useDefaultPanel` are pressed by
+    /// hand in a real window only.
+    func testAllDataSkinHasAButtonForEachActionAndShowsItsReceipt() async throws {
+        let domain = TestPreferences.makeDomain("SkinWebKitAllDataActions")
+        defer { TestPreferences.remove(domain) }
+        let state = AppState(
+            initialConfig: VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test"), loadConfig: { nil },
+            usageFetcher: { _, _, _ in throw URLError(.notConnectedToInternet) },
+            activityFetcher: { _, _, _, _, _ in throw URLError(.notConnectedToInternet) },
+            quotaDefaults: UserDefaults(suiteName: domain)!,
+            interfaceStyle: InterfaceStylePreference(domain: domain, rollout: .externalTest))
+        var syncs = 0
+        state.runSync = {
+            syncs += 1
+            return (.failure(.timeout), nil)
+        }
+        let input = StubSkinInput()
+        var opened: [URL] = [], settings: [SettingsDestination] = [], updateChecks = 0, quits = 0
+        /// Sparkle's offer, changed by the test after the panel captured it.
+        final class Offer { var version: String? }
+        let offer = Offer()
+        let instant = ContinuousClock.now
+        let library = SkinLibrary(root: directory.appending(path: "Library"),
+                                  builtIns: BuiltInSkins.folders(includingFixtures: false), interface: .current)
+        let panel = SkinPanel(appState: state, library: library, host: try SkinWebKitFixture.makeHost(in: directory),
+                              updateVersion: { offer.version }, appearance: { .dark }, inputSource: input,
+                              openURL: { opened.append($0) }, openSettings: { settings.append($0) },
+                              checkForUpdates: { updateChecks += 1 }, quit: { quits += 1 }, now: { instant })
+        await panel.refreshList()
+        panel.select(AllDataSkin.id)
+        panel.panelWillOpen()
+        defer { panel.panelDidClose() }
+        try await Self.wait { panel.phase == .ready }
+        let view = try XCTUnwrap(panel.surface?.view as? WKWebView)
+        func run(_ script: String) async throws -> Any? {
+            try await view.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page)
+        }
+
+        let names = try await run("return [...document.querySelectorAll('.action')].map(row => row.dataset.action);")
+        XCTAssertEqual(names as? [String], SkinAction.Name.allCases.map(\.rawValue))
+        /// Presses `name`'s button (a script click, with the stand-in's press) and returns what its row shows.
+        func press(_ name: String) async throws -> String? {
+            input.send(.pressed)
+            _ = try await run("const row = document.querySelector('[data-action=\"\(name)\"]');"
+                + "row.querySelector('output').textContent = ''; row.querySelector('button').click(); return 0;")
+            var shown = ""
+            try await Self.wait {
+                shown = (try? await run("return document.querySelector('[data-action=\"\(name)\"] output').textContent;")) as? String ?? ""
+                return !shown.isEmpty
+            }
+            return shown
+        }
+        let receipts: [(String, String)] = [
+            ("resizeHeight", "ok"), ("openWeb", "ok"), ("setPeriod", "ok"), ("setFilters", "ok"), ("syncUsage", "ok"),
+            // The default selection (Codex, Claude); no quota coordinator runs in this test.
+            ("refreshQuotas", "ok"), ("openSettings", "ok"), ("checkForUpdates", "unavailable"),
+        ]
+        for (name, receipt) in receipts {
+            let shown = try await press(name)
+            XCTAssertEqual(shown, receipt, name)
+        }
+        offer.version = "9.9.9"
+        let offered = try await press("checkForUpdates")
+        XCTAssertEqual(offered, "ok")
+        // Arguments that are not JSON go as they are; the app answers.
+        _ = try await run("document.querySelector('[data-action=\"openSettings\"] input').value = 'billing'; return 0;")
+        let refused = try await press("openSettings")
+        XCTAssertEqual(refused, "invalidArgs")
+
+        try await Self.wait { panel.size == CGSize(width: 520, height: 640) && syncs == 1 }
+        XCTAssertEqual(opened, [URL(string: "https://example.test/usage")!])
+        XCTAssertEqual(settings, [.page(.sync)])
+        XCTAssertEqual(state.timeRange, .sevenDays)
+        XCTAssertEqual(updateChecks, 1)
+        XCTAssertEqual(quits, 0)
+        XCTAssertEqual(panel.phase, .ready)
     }
 
     /// #195, the real heartbeat: it runs in a world of its own but on the

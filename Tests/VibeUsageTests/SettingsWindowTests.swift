@@ -107,6 +107,26 @@ struct SettingsWindowTests {
         #expect(navigation.focusedProvider == nil)
     }
 
+    /// A skin's `openSettings` (#197) names any of the six pages: a new
+    /// window starts there, an open one moves there; ⌘, (`.standard`) still
+    /// keeps the open window's page.
+    @Test @MainActor
+    func eachPageOpensInANewWindowAndInTheOneAlreadyOpen() {
+        #expect(SettingsPage.allCases.map(\.rawValue) == ["general", "skins", "quotas", "sync", "directories", "about"])
+        for page in SettingsPage.allCases {
+            let fresh = SettingsNavigation()
+            fresh.open(.page(page), zCodeKeyConfigured: false)
+            #expect(fresh.page == page)
+
+            let open = SettingsNavigation()
+            open.page = page == .about ? .general : .about
+            open.open(.page(page), zCodeKeyConfigured: false)
+            #expect(open.page == page && open.focusedProvider == nil && open.expandedProviders.isEmpty)
+            open.open(.standard, zCodeKeyConfigured: false)
+            #expect(open.page == page)
+        }
+    }
+
     @Test @MainActor
     func panelGearOpensQuotasWithoutFocusingARow() {
         let navigation = SettingsNavigation()

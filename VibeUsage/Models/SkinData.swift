@@ -325,7 +325,8 @@ extension AppState {
         )
         return SkinData.Usage(
             period: SkinData.Period(range, now: now),
-            filters: .init(tools: filters.sources.sorted(), models: filters.models.map(SkinData.scrubbed).sorted(),
+            // Names masked alike are one value here too, as in the options.
+            filters: .init(tools: filters.sources.sorted(), models: Set(filters.models.map(SkinData.scrubbed)).sorted(),
                            terminals: filters.hostnames.sorted()),
             options: options,
             loading: loading,
