@@ -40,6 +40,10 @@ final class SkinMemoryMeasurementTests: XCTestCase {
         }
 
         report("Waiting for the visible fixture")
+        // Load into a window WebKit already sees as visible, as the panel does.
+        guard windowVisible(window, within: .seconds(5)) else {
+            throw MeasurementError("Fixture window is not visible. Run the measurement in a GUI login.")
+        }
         let html = """
             <style>body{background:#181818;color:white;font:24px system-ui}</style><p>Fixture · 42</p><canvas></canvas>
             <script>document.querySelector('canvas').getContext('2d').fillRect(0,0,240,32);
@@ -48,8 +52,9 @@ final class SkinMemoryMeasurementTests: XCTestCase {
         try surface.load(entry: "index.html", files: ["index.html": SkinResource(mimeType: "text/html", data: Data(html.utf8))])
         try await SkinWebKitFixture.waitForTitle("ready", in: view)
         try await Task.sleep(for: .seconds(5))
-        guard windowVisible(window, within: .seconds(5)) else {
-            throw MeasurementError("Fixture window is not visible. Run the measurement in a GUI login.")
+        // Deliver the events queued while settling and confirm the window stayed visible.
+        guard windowVisible(window, within: .zero) else {
+            throw MeasurementError("Fixture window stopped being visible while settling.")
         }
 
         var previous: [String: pid_t] = [:]
