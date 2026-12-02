@@ -25,7 +25,9 @@ import Foundation
 ///   skin again (「重试」 included), a change to its files or a relaunch
 ///   clears the count; `failuresToStop` in a row stop automatic attempts for
 ///   this run. A failure within `fileChangeGrace` of a change to the skin's
-///   files (a half-saved skin) does not count.
+///   files (a half-saved skin) does not count. A page prepared while the
+///   panel is closed that fails is dropped without counting; the next open
+///   tries again under these rules.
 struct SkinHealth {
     typealias Instant = ContinuousClock.Instant
 
