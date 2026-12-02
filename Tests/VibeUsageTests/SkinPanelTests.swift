@@ -315,6 +315,7 @@ final class SkinPanelFixture {
         let count = host.surfaces.count
         try await waitForDashboard { host.surfaces.count == count + 1 && host.surfaces.last?.shown != nil }
         let surface = try #require(host.surfaces.last)
+        surface.onPageEvent?(.loading)
         surface.onPageEvent?(.ready)
         try #require(panel.phase == .ready)
         return surface
@@ -474,6 +475,26 @@ struct SkinPanelTests {
         f.panel.panelWillOpen()
         #expect(f.panel.phase == .loading)
         try await waitForDashboard { f.host.surfaces.count == 2 }
+    }
+
+    @Test func aReloadThatNeverFinishesStopsPushesAndFallsBack() async throws {
+        let f = SkinPanelFixture(loadTimeout: .milliseconds(500))
+        defer { f.clean() }
+        let surface = try await f.showReady(SkinPanelFixture.narrow)
+        let pushes = surface.delivered.count
+        f.panel.dataDidChange() // A push is owed to the outgoing document.
+        f.user.send(.pressed)
+        surface.onPageEvent?(.loading)
+        try #require(f.panel.phase == .loading)
+        #expect(surface.call("openWeb", ["id": "dashboard"]) == .rejected(.needsUserActivation))
+        f.panel.dataDidChange()
+        await f.advance(.milliseconds(250))
+        #expect(surface.delivered.count == pushes)
+
+        try await waitForDashboard { f.panel.phase == .base }
+        #expect(f.panel.showsFailureNotice && f.panel.surface == nil)
+        #expect(f.panel.problems[SkinPanelFixture.narrow] == "加载超时")
+        #expect(f.state.selectedSkinID == SkinPanelFixture.narrow && f.world.opened.isEmpty)
     }
 
     /// A destroyed view leaves the window at once, without waiting for the
