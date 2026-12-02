@@ -3,6 +3,15 @@ import Testing
 @testable import VibeUsage
 
 struct CLIProcessRunnerTests {
+    /// How long the children of the timing tests would run on their own. Those
+    /// tests check the outcome itself (the signal that ended the child, a
+    /// descendant still alive), which no slow machine can fake, and allow half
+    /// of this for the run: a CI machine that stalls for a few seconds (#208)
+    /// stays far inside, while a runner that waited for the child, its
+    /// descendant or its output would take the full time.
+    private static let childSeconds = 30
+    private static let promptLimit = Duration.seconds(childSeconds / 2)
+
     private func run(_ script: String, timeout: TimeInterval = 5) async throws -> CLIProcessRunner.Output {
         try await CLIProcessRunner.run(
             executable: "/bin/sh", arguments: ["-c", script],
@@ -39,10 +48,19 @@ struct CLIProcessRunnerTests {
 
     @Test
     func timeoutIsReportedEvenWhenProcessIgnoresTermination() async throws {
-        let start = Date()
-        let output = try await run("trap '' TERM; printf 'Resolving dependencies' >&2; while :; do :; done", timeout: 0.1)
+        let clock = ContinuousClock()
+        let start = clock.now
+        // Allow the shell time to install the trap on a busy CI runner.
+        // `exec` preserves the ignored SIGTERM disposition in sleep.
+        let output = try await run(
+            "trap '' TERM; printf 'Resolving dependencies' >&2; exec sleep \(Self.childSeconds)",
+            timeout: 5
+        )
         #expect(output.timedOut)
-        #expect(Date().timeIntervalSince(start) < 4)
+        #expect(output.stderr == "Resolving dependencies")
+        #expect(output.terminatedBySignal)
+        #expect(output.exitCode == SIGKILL)
+        #expect(clock.now - start < Self.promptLimit)
         let result = await SyncEngine().interpret(output)
         guard case .failure(.timeout) = result else {
             Issue.record("Deadline was reported as Bun dependency failure")
@@ -52,11 +70,20 @@ struct CLIProcessRunnerTests {
 
     @Test
     func descendantKeepingOutputOpenDoesNotDelayCompletion() async throws {
-        let start = Date()
-        let output = try await run("sleep 2 & printf done")
+        let clock = ContinuousClock()
+        let start = clock.now
+        // The background sleep inherits stdout and stderr and holds them open;
+        // its pid goes to stderr.
+        let output = try await run("sleep \(Self.childSeconds) & printf '%s' $! >&2; printf done")
+        let elapsed = clock.now - start
+        let descendant = pid_t(output.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
+        // The run returned while the descendant still held the output open.
+        let descendantAlive = descendant.map { $0 > 1 && kill($0, 0) == 0 } ?? false
+        if descendantAlive, let descendant { kill(descendant, SIGKILL) }
         #expect(output.exitCode == 0)
         #expect(output.stdout == "done")
-        #expect(Date().timeIntervalSince(start) < 1.5)
+        #expect(descendantAlive)
+        #expect(elapsed < Self.promptLimit)
     }
 
     @Test
@@ -111,17 +138,21 @@ struct CLIProcessRunnerTests {
 
     @Test
     func aStreamedLineCanStopTheChild() async throws {
-        let start = Date()
+        let clock = ContinuousClock()
+        let start = clock.now
         let lines = LineRecorder()
         let output = try await CLIProcessRunner.run(
             executable: "/bin/sh",
-            arguments: ["-c", "printf 'open\\n'; sleep 30; printf 'never\\n'"],
-            environment: ["PATH": "/usr/bin:/bin"], timeout: 60,
+            // `exec` so stopping the shell ends the sleep too, leaving no orphan on the pipe.
+            arguments: ["-c", "printf 'open\\n'; exec sleep \(Self.childSeconds)"],
+            environment: ["PATH": "/usr/bin:/bin"], timeout: TimeInterval(Self.childSeconds * 2),
             onStdoutLine: { lines.append($0); return false }
         )
         #expect(!output.timedOut)
+        // Stopped, not finished: left alone the sleep exits normally after its time.
+        #expect(output.terminatedBySignal)
         #expect(lines.all == ["open"])
-        #expect(Date().timeIntervalSince(start) < 5)
+        #expect(clock.now - start < Self.promptLimit)
     }
 }
 

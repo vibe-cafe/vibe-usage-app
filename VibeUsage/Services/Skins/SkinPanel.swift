@@ -239,8 +239,8 @@ final class SkinPanel {
     /// Blocks whose app state is observed: its next change marks the block stale.
     @ObservationIgnored private var watched: Set<Block> = []
     @ObservationIgnored private var kept: [AnyObject] = []
-    /// The page's document has committed but not finished loading.
-    @ObservationIgnored private var pageLoading = false
+    /// Commits in this view. A heartbeat reply belongs to the document that was asked.
+    @ObservationIgnored private var document = 0
     @ObservationIgnored private var activations = SkinActivations()
     /// The latest `resizeHeight` not applied yet: on the next turn while the
     /// panel shows, else at the next open.
@@ -468,8 +468,7 @@ final class SkinPanel {
                 loadTask = nil
                 attach(surface, skin: id, generation: generation)
                 try surface.show(package)
-                record(.delivered(skin: id, generation: generation))
-                armLoadTimer(generation: generation)
+                startLoadDeadline(skin: id, generation: generation)
             } catch {
                 guard generation == self.generation else { return }
                 loadTask = nil
@@ -495,13 +494,18 @@ final class SkinPanel {
         case .loading:
             // A new document (the first, or the page's own reload): nothing
             // the previous one was granted or asked for carries over.
-            pageLoading = true
+            document += 1
             dropPageRequests()
+            // The first commit keeps the deadline set when the package was handed over.
+            if document == 1 && phase == .loading { return }
+            phase = .loading
+            stopPushing()
+            stopBeats()
+            if let id = appState.selectedSkinID { startLoadDeadline(skin: id, generation: generation) }
         case .ready:
             record(.ready(generation: generation))
             loadTimer?.cancel()
             loadTimer = nil
-            pageLoading = false
             // Loaded this time: an earlier timeout is no longer the skin's state.
             if let id = appState.selectedSkinID { problems[id] = nil }
             phase = .ready
@@ -526,6 +530,11 @@ final class SkinPanel {
         case .fallBack(let failure): fallBack(failure)
         case .dropView: discardSurface()
         }
+    }
+
+    private func startLoadDeadline(skin: String, generation: Int) {
+        record(.delivered(skin: skin, generation: generation))
+        armLoadTimer(generation: generation)
     }
 
     /// Fires at the loading page's deadline (moved by a wake, which arms it again).
@@ -562,8 +571,11 @@ final class SkinPanel {
     }
 
     private func sendBeat(_ beat: Int) {
-        let generation = generation
-        surface?.heartbeat { [weak self] in self?.record(.answered(generation: generation, beat: beat)) }
+        let generation = generation, document = document
+        surface?.heartbeat { [weak self] in
+            guard let self, self.document == document else { return }
+            record(.answered(generation: generation, beat: beat))
+        }
     }
 
     /// This open shows the base panel with the notice; the 皮肤 page says
@@ -591,7 +603,7 @@ final class SkinPanel {
         surface?.view.removeFromSuperview()
         surface = nil
         snapshot = nil
-        pageLoading = false
+        document = 0
         dropPageRequests()
         pageHeight = nil
         phase = .base
@@ -661,7 +673,7 @@ final class SkinPanel {
         let instant = now()
         if action.name.reachesOutside {
             guard isVisible else { return .rejected(.unavailable) }
-            guard phase == .ready, !pageLoading, activations.allows(action.name, at: instant) else {
+            guard phase == .ready, activations.allows(action.name, at: instant) else {
                 return .rejected(.needsUserActivation)
             }
         }
@@ -702,7 +714,7 @@ final class SkinPanel {
 
     /// A press counts only while the page is shown and loaded.
     private func userDid(_ input: SkinUserInput) {
-        guard isVisible, phase == .ready, !pageLoading else { return }
+        guard isVisible, phase == .ready else { return }
         switch input {
         case .pressed: activations.press(at: now())
         case .held: activations.hold(at: now())
