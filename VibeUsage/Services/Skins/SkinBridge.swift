@@ -8,7 +8,10 @@ import WebKit
 /// `action(name, args)`, which posts `{name, args}` to the `channel` message
 /// handler and resolves to the app's frozen receipt. While update callbacks
 /// run, an action that reaches outside the panel is refused here without
-/// asking the app (#194). Installed at document start in the page world,
+/// asking the app (#194). `storage.get(key)` / `storage.set(key, value)`
+/// (#196) post the actions `storage.get` / `storage.set` on the same channel,
+/// `set` with `JSON.stringify(value)`; `get` resolves to `{ok: true, value}`,
+/// `null` for a missing key. Installed at document start in the page world,
 /// before any skin script runs; the object and its delivery function are
 /// non-writable and non-configurable, so a page cannot redirect a push. A
 /// page can only ever lie to itself: the app checks every action again.
@@ -24,7 +27,8 @@ enum SkinBridge {
         let outside = json(SkinAction.Name.allCases.filter(\.reachesOutside).map(\.rawValue))
         let source = """
             (() => {
-              const freeze = Object.freeze, keys = Object.keys, parse = JSON.parse, later = setTimeout;
+              const freeze = Object.freeze, keys = Object.keys, parse = JSON.parse, stringify = JSON.stringify;
+              const later = setTimeout;
               const handlers = window.webkit && window.webkit.messageHandlers;
               const channel = handlers && handlers.\(channel);
               const post = channel && channel.postMessage.bind(channel);
@@ -33,6 +37,26 @@ enum SkinBridge {
               const receipt = reply => freeze(reply && reply.ok === true ? {ok: true}
                 : {ok: false, reason: reply && typeof reply.reason === 'string' ? reply.reason : 'unavailable'});
               const refused = reason => Promise.resolve(receipt({ok: false, reason}));
+              // The app's raw reply; never rejects.
+              const send = (name, args) => {
+                if (!post) return Promise.resolve({ok: false, reason: 'unavailable'});
+                try { return post({name, args}).then(reply => reply, () => null); }
+                catch { return Promise.resolve({ok: false, reason: 'invalidArgs'}); } // Not something a message can carry.
+              };
+              const decode = text => { try { return parse(text); } catch { return null; } };
+              const storage = freeze({
+                get(key) {
+                  return send('storage.get', {key}).then(reply => reply && reply.ok === true
+                    ? freeze({ok: true, value: typeof reply.value === 'string' ? decode(reply.value) : null})
+                    : receipt(reply));
+                },
+                set(key, value) {
+                  let json;
+                  try { json = stringify(value); } catch { return refused('invalidArgs'); } // A cycle, a BigInt.
+                  if (typeof json !== 'string') return refused('invalidArgs'); // undefined, a function.
+                  return send('storage.set', {key, value: json}).then(receipt);
+                },
+              });
               const deepFreeze = value => {
                 if (value !== null && typeof value === 'object') {
                   const names = keys(value);
@@ -52,12 +76,9 @@ enum SkinBridge {
                   if (updating > 0) {
                     for (let i = 0; i < outside.length; i++) if (outside[i] === name) return refused('needsUserActivation');
                   }
-                  if (!post) return refused('unavailable');
-                  let sent;
-                  try { sent = post({name, args: args === undefined ? null : args}); }
-                  catch { return refused('invalidArgs'); } // Not something a message can carry.
-                  return sent.then(receipt, () => receipt(null));
+                  return send(name, args === undefined ? null : args).then(receipt);
                 },
+                storage,
               });
               Object.defineProperty(window, 'vibeUsage', { value: api, enumerable: true });
               Object.defineProperty(window, '__vibeUsageDeliver', { value(payload) {

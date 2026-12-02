@@ -94,14 +94,14 @@ struct SkinLibraryTests {
         _ = try await library.importSkin(at: f.source)
         try f.manifest(["id": "other"])
         _ = try await library.importSkin(at: f.source)
-        #expect(try await library.list().map(\.id) == ["other", "sample"])
+        #expect(try await library.list().map(\.manifest.id) == ["other", "sample"])
 
         let folder = await library.folder(for: "other")
         let receipt = folder.deletingLastPathComponent().appending(path: "receipt.json")
         try f.fm.removeItem(at: receipt)
-        #expect(try await library.list().map(\.id) == ["sample"])
+        #expect(try await library.list().map(\.manifest.id) == ["sample"])
         try Data("invalid JSON".utf8).write(to: receipt)
-        #expect(try await library.list().map(\.id) == ["sample"])
+        #expect(try await library.list().map(\.manifest.id) == ["sample"])
     }
 
     @Test func finderArchiveProvidesOwnedBytesAfterDownloadIsDeleted() async throws {
@@ -172,7 +172,7 @@ struct SkinLibraryTests {
         #expect(try await library.load("sample").manifest.version == "3")
         #expect(try Data(contentsOf: entry) == Data("<html>Hello</html>".utf8))
         try await library.delete("sample")
-        #expect(try await library.list().map(\.id) == [copy.id])
+        #expect(try await library.list().map(\.manifest.id) == [copy.id])
     }
 
     @Test(arguments: ["name", "author"])
@@ -434,7 +434,7 @@ struct SkinLibraryTests {
         #expect(Set(BuiltInSkins.folders(includingFixtures: false).keys) == ["vibe-usage.minimal", "vibe-usage.all-data"])
 
         let library = SkinLibrary(root: root, builtIns: folders, interface: .current)
-        let sizes = try await library.list().map { "\($0.id) \($0.width)x\($0.height)" }
+        let sizes = try await library.list().map { "\($0.manifest.id) \($0.manifest.width)x\($0.manifest.height)" }
         #expect(Set(sizes) == ["vibe-usage.minimal 360x240", "vibe-usage.all-data 520x620",
                                "vibe-usage.fixture-360 360x420", "vibe-usage.fixture-640 640x420"])
         var entries = Set<Data>()

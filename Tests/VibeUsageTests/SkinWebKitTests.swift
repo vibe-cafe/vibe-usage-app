@@ -258,6 +258,84 @@ final class SkinWebKitTests: XCTestCase {
         XCTAssertEqual(opened.count, 1)
     }
 
+    /// #196 with real calls: `vibeUsage.storage` keeps JSON values per
+    /// skin across the skin's views, tells a page when a value does not fit
+    /// and refuses what JSON cannot hold; every answer is a frozen receipt.
+    /// A skin made with 「新建皮肤」 runs and keeps its choice there.
+    func testSmallStoreRoundTripsThroughTheRealBridge() async throws {
+        let domain = TestPreferences.makeDomain("SkinWebKitStorage")
+        defer { TestPreferences.remove(domain) }
+        let state = AppState(
+            initialConfig: VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test"), loadConfig: { nil },
+            usageFetcher: { _, _, _ in throw URLError(.notConnectedToInternet) },
+            activityFetcher: { _, _, _, _, _ in throw URLError(.notConnectedToInternet) },
+            quotaDefaults: UserDefaults(suiteName: domain)!,
+            interfaceStyle: InterfaceStylePreference(domain: domain, rollout: .externalTest))
+        let library = SkinLibrary(root: directory.appending(path: "Library"),
+                                  builtIns: BuiltInSkins.folders(includingFixtures: true), interface: .current)
+        let panel = SkinPanel(appState: state, library: library, host: try SkinWebKitFixture.makeHost(in: directory),
+                              appearance: { .dark }, storage: SkinStorage(root: directory.appending(path: "Storage")),
+                              revealInFinder: { _ in })
+        let skins = BuiltInSkins.fixtures.keys.sorted()
+        await panel.refreshList()
+        defer { panel.panelDidClose() }
+        func show(_ id: String) async throws {
+            panel.panelDidClose()
+            panel.select(id)
+            panel.panelWillOpen()
+            try await Self.wait { panel.phase == .ready }
+        }
+        func call(_ expression: String) async throws -> String {
+            let view = try XCTUnwrap(panel.surface?.view as? WKWebView)
+            let reply = try await view.callAsyncJavaScript(
+                "const r = await \(expression); return JSON.stringify([r, Object.isFrozen(r)]);",
+                arguments: [:], in: nil, contentWorld: .page)
+            let text = try XCTUnwrap(reply as? String)
+            XCTAssertTrue(text.hasSuffix(",true]"), "frozen: \(text)")
+            return String(text.dropFirst().dropLast(6))
+        }
+        func expect(_ expression: String, _ receipt: String, line: UInt = #line) async throws {
+            let answer = try await call(expression)
+            XCTAssertEqual(answer, receipt, line: line)
+        }
+
+        try await show(skins[0])
+        try await expect("vibeUsage.storage.get('unit')", #"{"ok":true,"value":null}"#)
+        try await expect("vibeUsage.storage.set('unit', {currency: 'cny', n: [1.5, true, null]})", #"{"ok":true}"#)
+        try await expect("vibeUsage.storage.get('unit')", #"{"ok":true,"value":{"currency":"cny","n":[1.5,true,null]}}"#)
+        // What JSON.stringify makes of it: a date becomes its text; undefined and a cycle are refused.
+        try await expect("vibeUsage.storage.set('when', new Date(0))", #"{"ok":true}"#)
+        try await expect("vibeUsage.storage.get('when')", #"{"ok":true,"value":"1970-01-01T00:00:00.000Z"}"#)
+        try await expect("vibeUsage.storage.set('unit', undefined)", #"{"ok":false,"reason":"invalidArgs"}"#)
+        try await expect("(() => { const c = {}; c.c = c; return vibeUsage.storage.set('unit', c); })()", #"{"ok":false,"reason":"invalidArgs"}"#)
+        // null removes a key; one byte beyond the full JSON object is refused.
+        try await expect("vibeUsage.storage.set('when', null)", #"{"ok":true}"#)
+        try await expect("vibeUsage.storage.set('unit', null)", #"{"ok":true}"#)
+        let length = SkinStorage.limit - #"{"k":""}"#.utf8.count
+        try await expect("vibeUsage.storage.set('k', 'a'.repeat(\(length)))", #"{"ok":true}"#)
+        try await expect("vibeUsage.storage.set('k', 'a'.repeat(\(length + 1)))", #"{"ok":false,"reason":"storageFull"}"#)
+        let kept = try await call("vibeUsage.storage.get('k').then(r => Object.freeze({ok: r.ok, length: r.value.length}))")
+        XCTAssertEqual(kept, #"{"ok":true,"length":\#(length)}"#)
+
+        // Another skin has its own store; the first one's survives its view.
+        try await show(skins[1])
+        try await expect("vibeUsage.storage.get('k')", #"{"ok":true,"value":null}"#)
+        try await show(skins[0])
+        let again = try await call("vibeUsage.storage.get('k').then(r => Object.freeze({ok: r.ok, length: r.value.length}))")
+        XCTAssertEqual(again, kept)
+
+        // The template: clicking the amount switches to yuan and the store keeps it.
+        let before = Set(panel.skins.map(\.id))
+        await panel.createSkin()
+        let created = try XCTUnwrap(panel.skins.first { !before.contains($0.id) })
+        try await show(created.id)
+        try await expect("vibeUsage.storage.get('currency')", #"{"ok":true,"value":null}"#)
+        try await expect("(document.getElementById('cost').click(), vibeUsage.storage.get('currency'))",
+                         #"{"ok":true,"value":"cny"}"#)
+        let view = try XCTUnwrap(panel.surface?.view as? WKWebView)
+        XCTAssertEqual(view.title, "新皮肤")
+    }
+
     private static func wait(timeout: Duration = .seconds(10), _ condition: () async -> Bool) async throws {
         let end = ContinuousClock.now + timeout
         while ContinuousClock.now < end {

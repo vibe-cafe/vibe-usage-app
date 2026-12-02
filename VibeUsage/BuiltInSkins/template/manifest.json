@@ -1,0 +1,11 @@
+{
+  "id": "vibe-usage.template",
+  "name": "新皮肤",
+  "author": "我",
+  "version": "0.1.0",
+  "interfaceVersion": 1,
+  "requires": ["storage"],
+  "entry": "index.html",
+  "width": 360,
+  "height": 200
+}

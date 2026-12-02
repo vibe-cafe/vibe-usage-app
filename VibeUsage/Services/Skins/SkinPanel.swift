@@ -43,6 +43,11 @@ enum BuiltInSkins {
         false
         #endif
     }
+
+    /// 「新建皮肤」 copies this folder under a new id (#196); it is never listed.
+    static func template(bundle: Bundle = .appResources) -> URL? {
+        bundle.url(forResource: "BuiltInSkins", withExtension: nil)?.appending(path: "template", directoryHint: .isDirectory)
+    }
 }
 
 /// What the panel needs from a verified skin view: `SkinSurface` in the app,
@@ -136,6 +141,9 @@ extension SkinSurface: SkinPanelSurface {
 ///   second (`SkinActivations`, `SkinInputMonitor`), once per action. A new
 ///   document, closing the panel or destroying the view voids every press
 ///   and a height not yet applied.
+/// - The 皮肤 page's management (#196, `SkinManagement.swift`) and each
+///   skin's small store (`SkinStorage`, the `storage.get` / `storage.set`
+///   actions), which 「重置配置」 clears.
 @MainActor
 @Observable
 final class SkinPanel {
@@ -158,6 +166,15 @@ final class SkinPanel {
     private(set) var unsupported = false
     /// Why a skin last fell back, by id (the 皮肤 page shows it under the skin).
     private(set) var problems: [String: String] = [:]
+    /// Why a listed skin's package does not load, by id (the library's
+    /// check; `problems` are what happened when it ran).
+    var loadErrors: [String: String] = [:]
+    /// An import whose id is installed and that needs the user's decision
+    /// (`SkinManagement.swift`).
+    var pendingConflict: SkinConflict?
+    /// The last management action that failed, in one line (the 皮肤 page).
+    var manageError: String?
+    var showsFirstDropNotice = false
     /// This open shows the base panel because the selected skin failed (or
     /// is no longer tried this run): the base panel's first line says so,
     /// with 「重试」.
@@ -182,8 +199,14 @@ final class SkinPanel {
     /// `resizeHeight` never makes the panel shorter than this.
     static let minimumHeight: CGFloat = 200
 
-    @ObservationIgnored private let appState: AppState
-    @ObservationIgnored private let library: SkinLibrary
+    @ObservationIgnored let appState: AppState
+    @ObservationIgnored let library: SkinLibrary
+    /// Each skin's small store; nil answers `unavailable`.
+    @ObservationIgnored let storage: SkinStorage?
+    /// What 「新建皮肤」 copies.
+    @ObservationIgnored let template: URL?
+    /// Shows an installed skin's folder in Finder.
+    @ObservationIgnored let revealInFinder: @MainActor (URL) -> Void
     @ObservationIgnored private let host: any SkinViewHost
     @ObservationIgnored private let updateVersion: @MainActor () -> String?
     @ObservationIgnored private let appearance: @MainActor () -> SkinData.Appearance
@@ -234,9 +257,14 @@ final class SkinPanel {
          pushClock: any Clock<Duration> = ContinuousClock(), notificationCenter: NotificationCenter = .default,
          inputSource: any SkinInputSource = SkinInputMonitor(),
          openURL: @escaping @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) },
-         now: @escaping @MainActor () -> ContinuousClock.Instant = { .now }) {
+         now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
+         storage: SkinStorage? = nil, template: URL? = BuiltInSkins.template(),
+         revealInFinder: @escaping @MainActor (URL) -> Void = SkinPanel.revealInFinder) {
         self.appState = appState
         self.library = library
+        self.storage = storage
+        self.template = template
+        self.revealInFinder = revealInFinder
         self.host = host
         self.updateVersion = updateVersion
         self.appearance = appearance
@@ -261,9 +289,10 @@ final class SkinPanel {
     static func live(appState: AppState, updater: UpdaterViewModel) -> SkinPanel {
         let panel = SkinPanel(
             appState: appState,
-            library: SkinLibrary(builtIns: BuiltInSkins.folders(), interface: .current),
+            library: SkinLibrary(builtIns: BuiltInSkins.folders(), interface: .current, trash: SkinLibrary.moveToTrash),
             host: SkinHost.shared,
-            updateVersion: { updater.availableUpdate?.displayVersionString }
+            updateVersion: { updater.availableUpdate?.displayVersionString },
+            storage: SkinStorage()
         )
         // Found, skipped, installed or gone: Sparkle publishes each.
         panel.kept.append(updater.$availableUpdate.dropFirst().sink { [weak panel] _ in
@@ -295,8 +324,10 @@ final class SkinPanel {
 
     func refreshList() async {
         guard let list = try? await library.list() else { return }
-        skins = list
-        if let id = appState.selectedSkinID, !list.contains(where: { $0.id == id }) { select(nil) }
+        skins = list.map(\.manifest)
+        loadErrors = Dictionary(list.compactMap { listing in listing.problem.map { (listing.manifest.id, $0) } },
+                                uniquingKeysWith: { first, _ in first })
+        if let id = appState.selectedSkinID, !skins.contains(where: { $0.id == id }) { select(nil) }
     }
 
     // MARK: - Choice
@@ -307,6 +338,7 @@ final class SkinPanel {
     /// count and, while the panel shows, tries it again.
     func select(_ id: String?) {
         guard id == nil || !unsupported else { return }
+        setManagementFeedback()
         guard id != appState.selectedSkinID else {
             // An automatic fallback can leave a saved choice behind.
             guard let id else { return appState.selectSkin(nil) }
@@ -347,6 +379,17 @@ final class SkinPanel {
     /// skin, does not count.
     func skinFilesDidChange(_ id: String) {
         record(.filesChanged(skin: id))
+    }
+
+    /// New files were installed for this skin (an upgrade, 「替换」): its
+    /// reason and count start over, and a selected skin's page is built
+    /// again from them, at once while the panel shows.
+    func skinWasReinstalled(_ id: String) {
+        problems[id] = nil
+        skinFilesDidChange(id)
+        guard id == appState.selectedSkinID, surface != nil || loadTask != nil else { return }
+        discardSurface()
+        if isVisible { showSelectedSkin() }
     }
 
     // MARK: - Panel
@@ -418,6 +461,7 @@ final class SkinPanel {
                 // Validated again on every load: the files may have changed.
                 let package = try await library.load(id)
                 guard generation == self.generation else { return }
+                loadErrors[id] = nil
                 if let index = skins.firstIndex(where: { $0.id == id }) {
                     skins[index] = package.manifest
                 } else {
@@ -426,21 +470,25 @@ final class SkinPanel {
                 let surface = try await host.makeSurface()
                 guard generation == self.generation else { return }
                 loadTask = nil
-                attach(surface, generation: generation)
+                attach(surface, skin: id, generation: generation)
                 try surface.show(package)
                 startLoadDeadline(skin: id, generation: generation)
             } catch {
                 guard generation == self.generation else { return }
                 loadTask = nil
                 if host.failure != nil { return hostFailed() }
-                record(.packageFailed(skin: id, reason: (error as? SkinImportError)?.errorDescription ?? "包有问题"))
+                record(.packageFailed(skin: id, reason: SkinImportError.reason(error)))
             }
         }
     }
 
-    private func attach(_ surface: any SkinPanelSurface, generation: Int) {
+    private func attach(_ surface: any SkinPanelSurface, skin: String, generation: Int) {
+        let scope = appState.skinStorageScopeKnown ? appState.accountFingerprint : nil
+        let binding = (skin, scope, appState.usageAccount)
         surface.onPageEvent = { [weak self] event in self?.pageEvent(event, generation: generation) }
-        surface.onAction = { [weak self] body in self?.perform(body, generation: generation) ?? .rejected(.unavailable) }
+        surface.onAction = { [weak self] body in
+            self?.perform(body, generation: generation, binding: binding) ?? .rejected(.unavailable)
+        }
         self.surface = surface
     }
 
@@ -597,7 +645,10 @@ final class SkinPanel {
     }
 
     private func observeAccount() {
-        withObservationTracking { _ = appState.usageAccount } onChange: { [weak self] in
+        withObservationTracking {
+            _ = appState.usageAccount
+            _ = appState.skinStorageScopeKnown
+        } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
                 self.accountDidChange()
@@ -616,7 +667,8 @@ final class SkinPanel {
     // MARK: - Actions
 
     /// One call from the current page (the surface checked where it came from).
-    private func perform(_ body: Any, generation: Int) -> SkinActionReceipt {
+    private func perform(_ body: Any, generation: Int,
+                         binding: (skin: String, scope: String?, account: UInt)) -> SkinActionReceipt {
         guard generation == self.generation, surface != nil else { return .rejected(.unavailable) }
         let action: SkinAction
         switch SkinAction.parse(body) {
@@ -643,6 +695,19 @@ final class SkinPanel {
             guard let url = appState.usageServer.url(for: page.path) else { return .rejected(.unavailable) }
             activations.use(.openWeb)
             openURL(url)
+        case .storageGet(let key):
+            // Account changes retire the surface on the next main-actor turn.
+            guard let storage, let scope = binding.scope, binding.account == appState.usageAccount else { return .rejected(.unavailable) }
+            return .value(storage.get(key, skin: binding.skin, scope: scope))
+        case .storageSet(let key, let json):
+            guard let storage, let scope = binding.scope, binding.account == appState.usageAccount else { return .rejected(.unavailable) }
+            do {
+                try storage.set(key, json: json, skin: binding.skin, scope: scope)
+            } catch SkinStorage.Failure.full {
+                return .rejected(.storageFull)
+            } catch {
+                return .rejected(.unavailable)
+            }
         }
         return .ok
     }

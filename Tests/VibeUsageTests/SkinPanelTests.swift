@@ -329,7 +329,7 @@ struct SkinPanelTests {
         #expect(script.injectionTime == .atDocumentStart && script.isForMainFrameOnly)
         #expect(script.source.contains("interfaceVersion: 1,"))
         #expect(script.source.contains(
-            #"capabilities: freeze(["account","activity","app","meta","openWeb","quota","resizeHeight","sync","usage","useDefaultPanel"])"#))
+            #"capabilities: freeze(["account","activity","app","meta","openWeb","quota","resizeHeight","storage","sync","usage","useDefaultPanel"])"#))
         #expect(script.source.contains(#"const outside = freeze(["openWeb"]);"#))
         let files = SkinBridge.resources(["index.html": Data("<p>".utf8), "js/app.mjs": Data(), "fonts/a.woff2": Data()])
         #expect(files["index.html"]?.mimeType == "text/html" && files["index.html"]?.data == Data("<p>".utf8))
