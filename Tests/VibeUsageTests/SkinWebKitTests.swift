@@ -804,8 +804,8 @@ final class SkinWebKitTests: XCTestCase {
         let panel = SkinPanel(appState: f.state, library: f.panel.library,
                               host: try SkinWebKitFixture.makeHost(in: directory), storage: f.storage)
         let settings = SettingsWindowController.shared
-        settings.skinPanel = panel
-        defer { settings.skinPanel = nil; panel.closePreview("sample") }
+        settings.skins = SkinFeature(panel: panel)
+        defer { settings.skins = SkinFeature(); panel.closePreview("sample") }
         let updater = UpdaterViewModel()
         settings.show(appState: f.state, updaterViewModel: updater, destination: .page(.skins))
         let settingsWindow = try XCTUnwrap(NSApp.keyWindow)
@@ -818,7 +818,7 @@ final class SkinWebKitTests: XCTestCase {
         try await Self.wait(timeout: .seconds(180)) {
             preview.ready && preview.issues.isEmpty && NSApp.isActive && preview.surface?.view.window?.isKeyWindow == true
         }
-        let menu = MenuBarController(appState: f.state, updaterViewModel: updater, skinPanel: panel)
+        let menu = MenuBarController(appState: f.state, updaterViewModel: updater, skins: settings.skins)
         menu.presentPanel(for: .activation)
         XCTAssertFalse(ActivationCoordinator.shared.canPresentDashboard(for: .reopen))
         XCTAssertTrue(preview.surface?.view.window?.isKeyWindow == true)
@@ -899,7 +899,8 @@ final class SkinWebKitTests: XCTestCase {
                               loadTimeout: loadTimeout)
         await panel.refreshList()
         let hosting = NSHostingView(rootView: AnyView(
-            PanelRootView(layout: ModernPanelLayout(), skin: panel)
+            PanelRootView(layout: ModernPanelLayout())
+                .environment(\.skinPanel, panel)
                 .environment(state)
                 .environmentObject(UpdaterViewModel())
         ))

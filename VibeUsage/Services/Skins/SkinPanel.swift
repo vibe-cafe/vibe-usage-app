@@ -4,20 +4,42 @@ import Observation
 import SwiftUI
 import WebKit
 
-/// The web-skin switch (#186, #192), like `AppConfig.interfaceStyleReleased`
-/// before #113. Closed, the app has no 皮肤 page, never creates the skin host
-/// and ignores a saved skin choice. Debug builds open it with
-/// `VIBE_USAGE_SKINS=1`; tests build a `SkinPanel` themselves.
-enum SkinFeature {
-    static var isEnabled: Bool { isEnabled(environment: ProcessInfo.processInfo.environment) }
+/// Both windows follow the user's choice immediately, even during a Sparkle session.
+@MainActor @Observable
+final class SkinFeature {
+    private(set) var panel: SkinPanel?
+    @ObservationIgnored private var subscription: AnyCancellable?
 
-    static func isEnabled(environment: [String: String]) -> Bool {
-        if AppConfig.skinsReleased { return true }
-        #if DEBUG
-        return environment["VIBE_USAGE_SKINS"] == "1"
-        #else
-        return false
-        #endif
+    init(panel: SkinPanel? = nil) { self.panel = panel }
+
+    init(updater: UpdaterViewModel, released: Bool = AppConfig.skinsReleased,
+         preview: Bool = AppConfig.skinsPreview, debug: Bool = AppConfig.isDev,
+         environment: [String: String] = ProcessInfo.processInfo.environment,
+         makePanel: @escaping () -> SkinPanel) {
+        let hasFeed = updater.isAvailable
+        let debugOverride = debug && environment["VIBE_USAGE_SKINS"] == "1"
+        // Retain per-run state (host failure, action cooldowns) across channel changes.
+        var cached: SkinPanel?
+        subscription = updater.$updateChannel
+            .map { Self.isEnabled(channel: hasFeed ? $0 : .stable, released: released,
+                                  preview: preview, debugOverride: debugOverride) }
+            .removeDuplicates()
+            .sink { [weak self] enabled in
+                guard let self else { return }
+                if enabled {
+                    let active = cached ?? makePanel()
+                    cached = active
+                    panel = active
+                    active.resumeForChannel()
+                } else {
+                    panel?.suspendForChannel()
+                    panel = nil
+                }
+            }
+    }
+
+    static func isEnabled(channel: UpdateChannel, released: Bool, preview: Bool, debugOverride: Bool) -> Bool {
+        released || debugOverride || (preview && channel == .preview)
     }
 }
 
@@ -243,6 +265,8 @@ final class SkinPanel {
     /// The account and server this page is being prepared for, or was shown to.
     @ObservationIgnored private var pageAccount: UInt?
     @ObservationIgnored private var isVisible = false
+    @ObservationIgnored private var suspended = false
+    @ObservationIgnored private var startTask: Task<Void, Never>?
     /// This open already fell back to the base panel.
     @ObservationIgnored private var fellBack = false
     @ObservationIgnored private var health: SkinHealth
@@ -349,12 +373,37 @@ final class SkinPanel {
     /// with a skin selected run the host's check once the app is idle.
     func start(idleDelay: Duration = .seconds(2)) async {
         await refreshList()
+        guard !Task.isCancelled else { return }
         updateWatches()
         preflightWhenIdle(after: idleDelay)
     }
 
+    fileprivate func resumeForChannel() {
+        suspended = false
+        if !unsupported { appState.restoreSkinSelection() }
+        if appState.isPanelVisible { panelWillOpen() }
+        startTask = Task { await start() }
+    }
+
+    fileprivate func suspendForChannel() {
+        suspended = true
+        startTask?.cancel()
+        startTask = nil
+        preflight?.cancel()
+        preflight = nil
+        panelDidClose()
+        discardSurface()
+        appState.applySkinSelection(nil, refreshVisiblePanel: false)
+        fellBack = false
+        showsFailureNotice = false
+        for preview in previews.values { preview.stop() }
+        previews.removeAll()
+        updateWatches()
+        host.releaseIdleSurface()
+    }
+
     func refreshList() async {
-        guard let list = try? await library.list() else { return }
+        guard let list = try? await library.list(), !suspended, !Task.isCancelled else { return }
         skins = list.map(\.manifest)
         loadErrors = Dictionary(list.compactMap { listing in listing.problem.map { (listing.manifest.id, $0) } },
                                 uniquingKeysWith: { first, _ in first })
@@ -368,7 +417,7 @@ final class SkinPanel {
     /// skin again (still checked after it fell back) clears its reason and
     /// count and, while the panel shows, tries it again.
     func select(_ id: String?) {
-        guard id == nil || !unsupported else { return }
+        guard !suspended, id == nil || !unsupported else { return }
         setManagementFeedback()
         guard id != appState.selectedSkinID else {
             // An automatic fallback can leave a saved choice behind.
@@ -439,7 +488,7 @@ final class SkinPanel {
     }
 
     func preview(_ skin: SkinManifest) -> SkinPreview? {
-        guard !unsupported else { return nil }
+        guard !suspended, !unsupported else { return nil }
         if let existing = previews[skin.id] { return existing }
         let preview = SkinPreview(skin: skin, panel: self)
         previews[skin.id] = preview
@@ -687,8 +736,9 @@ final class SkinPanel {
         guard appState.selectedSkinID != nil, !unsupported, preflight == nil else { return }
         preflight = Task { [host] in
             if delay > .zero { try? await Task.sleep(for: delay) }
-            try? await host.preflightWhenIdle()
-            preflight = nil
+            guard !Task.isCancelled else { return }
+            if appState.selectedSkinID != nil { try? await host.preflightWhenIdle() }
+            if !Task.isCancelled { preflight = nil }
             // Deselected meanwhile: keep no verified view for nothing.
             if appState.selectedSkinID == nil { host.releaseIdleSurface() }
         }
@@ -989,4 +1039,13 @@ final class SkinSnapshot {
 extension EnvironmentValues {
     /// The panel's skins while web skins are switched on (`SkinFeature`); nil otherwise.
     @Entry var skinPanel: SkinPanel? = nil
+}
+
+/// Read the observable panel inside SwiftUI so already-open windows follow the channel.
+struct SkinFeatureEnvironment: ViewModifier {
+    let skins: SkinFeature
+
+    func body(content: Content) -> some View {
+        content.environment(\.skinPanel, skins.panel)
+    }
 }

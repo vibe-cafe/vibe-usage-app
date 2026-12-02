@@ -32,7 +32,7 @@ struct SkinFallbackRenderTests {
             let skin = try await Self.failedSkin(on: fixture.state)
             #expect(skin.showsFailureNotice && skin.phase == .base)
             let png = style == .classic
-                ? try await Self.render(PanelRootView(layout: ModernPanelLayout(), skin: skin), fixture: fixture,
+                ? try await Self.render(PanelRootView(layout: ModernPanelLayout()).environment(\.skinPanel, skin), fixture: fixture,
                                         size: CGSize(width: 520, height: 620), corner: 12)
                 : try await Self.renderModern(skin: skin, fixture: fixture)
             try Self.write(png, "1-退回提示-\(style == .classic ? "经典" : "新版").png", to: directory)
@@ -50,7 +50,7 @@ struct SkinFallbackRenderTests {
                 }
                 let skin = try await Self.shownSkin(on: fixture.state)
                 let png = try await Self.render(
-                    PanelRootView(layout: ModernPanelLayout(), skin: skin), fixture: fixture,
+                    PanelRootView(layout: ModernPanelLayout()).environment(\.skinPanel, skin), fixture: fixture,
                     size: CGSize(width: 360, height: 420), corner: 16, dark: dark
                 )
                 try Self.write(png, "\(name)-\(dark ? "深色" : "浅色").png", to: directory)
@@ -122,7 +122,8 @@ struct SkinFallbackRenderTests {
         preview.now = RecentUsageFixtures.now
         let reported = HeightBox()
         let probe = SkinRenderHost(
-            PanelRootView(layout: ModernPanelLayout(), skin: skin) { reported.value = $0 }
+            PanelRootView(layout: ModernPanelLayout()) { reported.value = $0 }
+                .environment(\.skinPanel, skin)
                 .environment(fixture.state).environment(\.recentUsagePreview, preview).environmentObject(fixture.updater),
             size: CGSize(width: 520, height: 2_000), appearance: .darkAqua
         )
@@ -131,7 +132,7 @@ struct SkinFallbackRenderTests {
         let height = try #require(reported.value)
         print("[skin-fallback] 新版面板带退回提示：\(height) pt")
         return try await render(
-            PanelRootView(layout: ModernPanelLayout(), skin: skin).environment(\.recentUsagePreview, preview),
+            PanelRootView(layout: ModernPanelLayout()).environment(\.skinPanel, skin).environment(\.recentUsagePreview, preview),
             fixture: fixture, size: CGSize(width: 520, height: height), corner: 16
         )
     }
