@@ -422,6 +422,22 @@ struct SkinLibraryTests {
         }
     }
 
+    @Test func minimalSkinCopyCarriesItsOfflineFontsAndLicense() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = SkinLibrary(root: root, builtIns: BuiltInSkins.folders(includingFixtures: false), interface: .current)
+        let original = try await library.load("vibe-usage.minimal")
+        let copy = try await library.duplicate(original.manifest.id)
+        let installed = try await library.load(copy.id)
+        for file in ["SchibstedGrotesk-Regular.ttf", "SchibstedGrotesk-Medium.ttf",
+                     "JetBrainsMono-Light.ttf", "JetBrainsMono-Regular.ttf", "OFL.txt"] {
+            let path = "fonts/\(file)"
+            let bytes = try #require(original.files[path])
+            #expect(!bytes.isEmpty)
+            #expect(installed.files[path] == bytes)
+        }
+    }
+
     /// The built-in skins ship as a tree (`.copy`, not `.process`): with the
     /// app's own interface, every skin's manifest and entry page load from
     /// its own folder; flattened, the `manifest.json` files would collide.

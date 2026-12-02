@@ -41,6 +41,9 @@ SOFTWARE.
 
 Fonts in the menu-bar panel (Resources/Fonts, registered by App/AppFonts.swift)
 
+The 「极简」 skin also bundles Schibsted Grotesk Regular and Medium and
+JetBrains Mono Light and Regular in BuiltInSkins/minimal/fonts, alongside OFL.txt.
+
 Schibsted Grotesk (Regular, Medium, SemiBold), static TTFs from
 https://github.com/schibsted/schibsted-grotesk at commit
 d485f61f105e1b3935f4d21dfb4d371359798603 (fonts/ttf), the source Google Fonts
