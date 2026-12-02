@@ -84,6 +84,10 @@ button.addEventListener('click', async () => {
 });
 ```
 
+### 预览窗口
+
+在「预览」窗口中，`resizeHeight` 调整当前预览的高度，小存储与同一皮肤的面板共享。其余已知动作返回 `unavailable`，动作名显示在窗口下方。预览按手动筛选显示已有用量和活跃时长。内存中没有对应周期和筛选条件的活跃时长时，`activity.available` 为 `false`。
+
 ## 小存储
 
 每个皮肤有一份自己的小存储，用来记用户的选择，比如显示美元还是人民币。页面自己的 `localStorage` 在切换皮肤、退回默认面板、换账号或重启 App 之后就没了，要长期保存请用小存储。代码在 `VibeUsage/Services/Skins/SkinStorage.swift`，测试在 `Tests/VibeUsageTests/SkinStorageTests.swift`。

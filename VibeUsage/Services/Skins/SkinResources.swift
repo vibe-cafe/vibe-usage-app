@@ -44,6 +44,18 @@ final class SkinResources: NSObject, WKURLSchemeHandler {
 
     private(set) var entry: URL? = probe
     private(set) var servedBlockedProbe = false
+    /// Diagnostic locations come only from the validated package's own index.
+    private var paths: [String: String] = [:]
+    private var lineCounts: [String: Int] = [:]
+
+    func location(source: String?, line: Int?) -> (path: String?, line: Int?) {
+        guard let source, let path = paths[source], let resource = resources[source] else { return (nil, nil) }
+        guard let line, line > 0, resource.mimeType.hasPrefix("text/") else { return (path, nil) }
+        // Count source lines only for files that actually report a diagnostic.
+        let lines = lineCounts[source] ?? (1 + String(decoding: resource.data, as: UTF8.self).count(where: \.isNewline))
+        lineCounts[source] = lines
+        return (path, line <= lines ? line : nil)
+    }
     private var resources: [String: SkinResource] = [
         probe.absoluteString: SkinResource(mimeType: "text/html", data: Data("<title>Probe</title>".utf8)),
         "vuskin://bundle/probe/control.txt": SkinResource(mimeType: "text/plain", data: Data("control".utf8)),
@@ -53,21 +65,28 @@ final class SkinResources: NSObject, WKURLSchemeHandler {
     func discard() {
         entry = nil
         resources.removeAll()
+        paths.removeAll()
+        lineCounts.removeAll()
     }
 
     func install(entry path: String, files: [String: SkinResource]) throws -> URL {
         let base = URL(string: "vuskin://bundle/\(UUID().uuidString)/")!
         guard files[path]?.mimeType == "text/html" else { throw SkinHostError.entry }
         var indexed: [String: SkinResource] = [:]
+        var paths: [String: String] = [:]
         for (name, file) in files {
             let parts = name.components(separatedBy: "/")
             guard parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
                 throw SkinHostError.entry
             }
-            indexed[base.appendingPathComponent(name).absoluteString] = file
+            let address = base.appendingPathComponent(name).absoluteString
+            indexed[address] = file
+            paths[address] = name
         }
         let url = base.appendingPathComponent(path)
         resources = indexed
+        self.paths = paths
+        lineCounts.removeAll()
         entry = url
         return url
     }

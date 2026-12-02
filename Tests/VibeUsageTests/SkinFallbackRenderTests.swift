@@ -173,7 +173,7 @@ private final class RenderSkinSurface: SkinPanelSurface {
     let isVerified = true
     var onPageEvent: ((SkinPageEvent) -> Void)?
     var onAction: ((Any) -> SkinActionReceipt)?
-    func show(_ package: SkinPackage) throws {}
+    func show(_ package: SkinPackage, preview: Bool) throws {}
     func deliver(_ payload: Data) {}
     func heartbeat(_ answered: @escaping @MainActor () -> Void) { answered() }
 }

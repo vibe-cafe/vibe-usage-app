@@ -123,6 +123,8 @@ struct SettingsSkinsPage: View {
         guard let skinPanel else { return }
         Task {
             switch item {
+            case .preview:
+                if let skin = skinPanel.skins.first(where: { $0.id == id }) { skinPanel.preview(skin)?.showWindow() }
             case .showInFinder: await skinPanel.showInFinder(id)
             case .duplicate: await skinPanel.duplicateSkin(id)
             case .delete: await skinPanel.deleteSkin(id)

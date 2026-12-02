@@ -499,6 +499,98 @@ final class SkinWebKitTests: XCTestCase {
         try await SkinWebKitFixture.waitForTitle("#settings", in: view)
     }
 
+    func testPreviewReportsPackageLinesAndRepairsTheInstalledCopy() async throws {
+        let f = SkinManageFixture()
+        defer { f.clean() }
+        let source = try f.source(entry: """
+            <script>
+            throw Error('inline sentinel');
+            </script>
+            <script src="render.js"></script>
+            <script src="data:text/javascript,void(0)"></script>
+            <script>vibeUsage.onUpdate(async () => {
+              document.title = (await vibeUsage.action('syncUsage')).reason;
+            });</script>
+            """)
+        try Data("\n\nthrow Error('external sentinel');".utf8).write(to: source.appending(path: "pages/render.js"))
+        let panel = SkinPanel(appState: f.state, library: f.panel.library,
+                              host: try SkinWebKitFixture.makeHost(in: directory), storage: f.storage)
+        await panel.importSkin(at: source)
+        let manifest = try XCTUnwrap(panel.skins.first { $0.id == "sample" })
+        let preview = try XCTUnwrap(panel.preview(manifest))
+        defer { preview.close() }
+        preview.showWindow()
+        // Closing Settings leaves preview as an activation target.
+        ActivationCoordinator.shared.windowDidOpen(.settings)
+        ActivationCoordinator.shared.windowDidClose(.settings)
+        XCTAssertFalse(ActivationCoordinator.shared.canPresentDashboard(for: .reopen))
+        try await Self.wait { preview.ready && preview.issues.contains { $0.kind == .action } }
+        let page = try XCTUnwrap(preview.surface?.view as? WKWebView)
+        try await SkinWebKitFixture.waitForTitle("unavailable", in: page)
+        XCTAssertTrue(preview.issues.contains { $0.kind == .script && $0.path == "pages/index.html" && $0.line == 2 })
+        XCTAssertTrue(preview.issues.contains { $0.kind == .script && $0.path == "pages/render.js" && $0.line == 3 })
+        XCTAssertTrue(preview.issues.contains { $0.kind == .policy && $0.detail.contains("script-src") && $0.detail.contains("data") })
+        XCTAssertTrue(preview.issues.contains { $0.kind == .action && $0.detail == "syncUsage" })
+        _ = try await page.evaluateJavaScript("location.href='forbidden.html?project=SecretProject&tokens=987654'; void 0")
+        try await Self.wait { preview.issues.contains { $0.kind == .navigation && $0.detail.contains("SecretProject") } }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        preview.copyIssues(to: board)
+        let copied = try XCTUnwrap(board.string(forType: .string))
+        XCTAssertTrue(copied.contains("pages/render.js · 第 3 行"))
+        for sentinel in ["sentinel", "SecretProject", "987654", "forbidden.html", "syncUsage", "vuskin:"] {
+            XCTAssertFalse(copied.contains(sentinel))
+        }
+        let installed = await panel.library.folder(for: manifest.id).appending(path: manifest.entry)
+        try Data("<title>修好</title>".utf8).write(to: installed, options: .atomic)
+        try await Self.wait { preview.ready && (preview.surface?.view as? WKWebView)?.title == "修好" }
+        XCTAssertTrue(preview.issues.isEmpty)
+        let fixed = try XCTUnwrap(preview.surface?.view as? WKWebView)
+        _ = try await fixed.evaluateJavaScript("history.replaceState(null, '', '#section'); location.reload()")
+        try await Self.wait { preview.issues.contains { $0.kind == .navigation } }
+        XCTAssertTrue(preview.ready && panel.surface == nil)
+        try Data("<script>history.pushState(null,'','other.html')</script>".utf8).write(to: installed)
+        try await Self.wait { preview.issues.contains { $0.kind == .timeout } }
+        XCTAssertNil(preview.surface)
+        XCTAssertFalse(panel.unsupported)
+    }
+
+    func testEditInstalledPreviewByHand() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["VIBE_USAGE_TEST_SKIN_PREVIEW_BY_HAND"] == "1",
+                          "Set VIBE_USAGE_TEST_SKIN_PREVIEW_BY_HAND=1 for the Finder and focus check.")
+        let f = SkinManageFixture()
+        defer { f.clean() }
+        let source = try f.source("预览手测", manifest: ["name": "预览手测"], entry: """
+            <h2>预览手测</h2><p id="usage"></p>
+            <script>
+            vibeUsage.onUpdate(data => usage.textContent = data.usage.period.id);
+            throw Error("删掉这一行，然后保存");
+            </script>
+            """)
+        let panel = SkinPanel(appState: f.state, library: f.panel.library,
+                              host: try SkinWebKitFixture.makeHost(in: directory), storage: f.storage)
+        let settings = SettingsWindowController.shared
+        settings.skinPanel = panel
+        defer { settings.skinPanel = nil; panel.closePreview("sample") }
+        let updater = UpdaterViewModel()
+        settings.show(appState: f.state, updaterViewModel: updater, destination: .page(.skins))
+        let settingsWindow = try XCTUnwrap(NSApp.keyWindow)
+        defer { if settingsWindow.isVisible { settingsWindow.close() } }
+        NSWorkspace.shared.activateFileViewerSelecting([source])
+        print("把 Finder 选中的文件夹拖进皮肤页，点 ⋯ → 预览。再用 ⋯ → 在 Finder 中显示，关闭设置，用编辑器删掉已安装副本 pages/index.html 的 throw 行，保存，再点回预览。")
+        try await Self.wait(timeout: .seconds(180)) { panel.previews["sample"]?.issues.contains { $0.kind == .script } == true }
+        let preview = try XCTUnwrap(panel.previews["sample"])
+        try await Self.wait(timeout: .seconds(180)) { !settingsWindow.isVisible && !NSApp.isActive }
+        try await Self.wait(timeout: .seconds(180)) {
+            preview.ready && preview.issues.isEmpty && NSApp.isActive && preview.surface?.view.window?.isKeyWindow == true
+        }
+        let menu = MenuBarController(appState: f.state, updaterViewModel: updater, skinPanel: panel)
+        menu.presentPanel(for: .activation)
+        XCTAssertFalse(ActivationCoordinator.shared.canPresentDashboard(for: .reopen))
+        XCTAssertTrue(preview.surface?.view.window?.isKeyWindow == true)
+        XCTAssertNil(f.state.selectedSkinID)
+    }
+
     /// #195, the real heartbeat: it runs in a world of its own but on the
     /// page's one script thread. A page that answers keeps the panel past two
     /// beats; once its script loops forever, two beats go unanswered and the
