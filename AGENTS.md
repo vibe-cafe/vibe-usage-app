@@ -129,7 +129,7 @@ VIBE_USAGE_TEST_SKIN_WEBKIT=1 VIBE_USAGE_TEST_SKIN_MENU_BY_HAND=1 swift test --d
 VIBE_USAGE_SKINS=1 swift run             # Debug build with web skins switched on (皮肤 page, built-in draft and fixture skins)
 ./scripts/skin-lockdown-regression.sh    # Skin lockdown regression, Release build, GUI login; extra arguments go to swift test
 VIBE_USAGE_TEST_SKIN_LINK_PREVIEW_BY_HAND=1 swift test -c release --filter SkinLockdownRegressionTests/testLinkPreviewByHand   # Force click both links within 30 s
-xcrun swiftc -swift-version 6 -parse-as-library VibeUsage/Services/Skins/Skin{Host,LoopbackPort,Resources,Surface}.swift scripts/measure-skin-memory.swift -o .build/measure-skin-memory
+xcrun swiftc -swift-version 6 -parse-as-library VibeUsage/Services/Skins/Skin{Host,LoopbackPort,Resources,Surface,Actions,Bridge,Package,Zip}.swift scripts/measure-skin-memory.swift -o .build/measure-skin-memory
 .build/measure-skin-memory               # GUI login; --smoke uses a one-second hidden sample
 VIBE_USAGE_RENDER_PANEL=1 swift test --filter PanelSnapshotTests   # Off-screen PNGs of the new panel, one per design id, in .build/screenshots/panel/
 VIBE_USAGE_RENDER_SKIN_FALLBACK=<dir> swift test --filter SkinFallbackRenderTests   # The base panels' notice after a skin failed, a skin panel with and without the pause line

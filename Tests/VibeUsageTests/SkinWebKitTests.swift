@@ -314,6 +314,20 @@ final class SkinWebKitTests: XCTestCase {
         await states.finish()
     }
 
+    func testEntryWithFragmentSetDuringStartupBecomesReady() async throws {
+        let shown = try await showSkin(page: """
+            <!doctype html><script>
+            history.replaceState(null, '', '#settings');
+            vibeUsage.onUpdate(() => { document.title = location.hash; });
+            </script>
+            """)
+        defer { shown.close() }
+        try await Self.wait { shown.panel.phase == .ready || shown.panel.showsFailureNotice }
+        XCTAssertEqual(shown.panel.phase, .ready)
+        let view = try XCTUnwrap(shown.panel.surface?.view as? WKWebView)
+        try await SkinWebKitFixture.waitForTitle("#settings", in: view)
+    }
+
     /// #195, the real heartbeat: it runs in a world of its own but on the
     /// page's one script thread. A page that answers keeps the panel past two
     /// beats; once its script loops forever, two beats go unanswered and the

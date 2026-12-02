@@ -157,8 +157,12 @@ final class SkinSurface: NSObject, WKNavigationDelegate, WKUIDelegate {
     /// fragment does not matter: changing it stays in the same document.
     static func acceptsAction(sameView: Bool, mainFrame: Bool, url: URL?, entry: URL?,
                               navigating: Bool, verified: Bool) -> Bool {
-        sameView && mainFrame && verified && !navigating && entry != nil
-            && withoutFragment(url) == withoutFragment(entry)
+        sameView && mainFrame && verified && !navigating && matchesEntry(url, entry: entry)
+    }
+
+    private static func matchesEntry(_ url: URL?, entry: URL?) -> Bool {
+        guard let entry = withoutFragment(entry) else { return false }
+        return withoutFragment(url) == entry
     }
 
     private static func withoutFragment(_ url: URL?) -> String? {
@@ -220,13 +224,13 @@ final class SkinSurface: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         navigating = false
-        if let entry = resources.entry, webView.url == entry { onPageEvent?(.loading) }
+        if Self.matchesEntry(webView.url, entry: resources.entry) { onPageEvent?(.loading) }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if webView.url == SkinResources.probe {
             onProbeNavigation?(.success(()))
-        } else if let entry = resources.entry, webView.url == entry {
+        } else if Self.matchesEntry(webView.url, entry: resources.entry) {
             onPageEvent?(.ready)
         }
     }
