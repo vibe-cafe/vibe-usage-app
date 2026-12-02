@@ -153,6 +153,7 @@ final class SkinPanelFixture {
     /// What the panel reads that a test moves: the instant, the system
     /// appearance and Sparkle's offer.
     final class Inputs {
+        var savedConfig: VibeUsageConfig?
         /// Whole seconds, so instants and pace come out exact.
         var now = Date(timeIntervalSinceReferenceDate: Date.timeIntervalSinceReferenceDate.rounded(.down))
         var appearance = SkinData.Appearance.dark
@@ -189,7 +190,8 @@ final class SkinPanelFixture {
         let inputs = inputs
         let now = inputs.now
         state = AppState(
-            initialConfig: VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test"), loadConfig: { nil },
+            initialConfig: VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test"),
+            loadConfig: { inputs.savedConfig },
             usageFetcher: { _, _, _ in
                 reads.usage += 1
                 await reads.usageGate?.wait()
@@ -398,6 +400,10 @@ struct SkinPanelTests {
         f.panel.select(SkinPanelFixture.wide)
         f.panel.panelWillOpen()
         #expect(f.state.selectedSkinID == nil && f.panel.phase == .base && f.host.surfaces.count == 1)
+
+        f.panel.select(nil)
+        f.state.restoreSkinSelection()
+        #expect(f.state.selectedSkinID == nil && f.defaults.string(forKey: AppState.selectedSkinKey) == nil)
     }
 
     @Test func aPageNotReadyInTimeFallsBackForThisOpenOnly() async throws {
@@ -986,6 +992,34 @@ struct SkinPanelTests {
             #expect(tools?.isEmpty == true)
         }
         #expect(old.delivered.count == 1)
+    }
+
+    @Test func reopeningAfterAConfigChangeDeliversOnlyToTheReplacementPage() async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        var page = try await f.showReady(SkinPanelFixture.narrow)
+        for config in [VibeUsageConfig(apiKey: "another", apiUrl: "https://example.test"),
+                       VibeUsageConfig(apiKey: "another", apiUrl: "https://elsewhere.test")] {
+            f.state.rateLimitPanelVisibilityChanged(visible: false)
+            f.panel.panelDidClose()
+            f.inputs.savedConfig = config
+            let old = page
+            let deliveries = old.delivered.count
+            let count = f.host.surfaces.count
+
+            // The real open reloads the shared config before the skin gets its turn.
+            // No suspension here: the account observation is still queued.
+            let reads = f.state.panelWillOpen()
+            f.panel.panelWillOpen()
+            #expect(old.delivered.count == deliveries && old.onPageEvent == nil)
+            await reads.value
+            try await waitForDashboard { f.host.surfaces.count == count + 1 && f.host.surfaces.last?.shown != nil }
+            page = try #require(f.host.surfaces.last)
+            page.onPageEvent?(.ready)
+            #expect(page.delivered.count == 1 && old.delivered.count == deliveries)
+            let usage = try Self.block(try page.lastData(), "usage")
+            #expect(usage["figures"] as? String == "fresh")
+        }
     }
 
     @Test func aHiddenPanelPushesNothingWhateverChangesAndKeepsNoTimer() async throws {
