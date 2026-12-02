@@ -242,8 +242,12 @@ reported only when the bare control view has no such API on this macOS (today
 only WebTransport), and it leaves that sample out of the required count.
 
 Before enabling `AppConfig.skinsReleased`, run this command on the candidate
-SHA on the release Mac and verify that both jobs of the **Skin lockdown** CI
-workflow (`.github/workflows/skin-lockdown.yml`) passed on that same SHA.
+SHA on the release Mac, run `testLinkPreviewByHand` once on a Mac with a Force
+Touch trackpad (see AGENTS.md), and verify that both jobs of the **Skin
+lockdown** CI workflow (`.github/workflows/skin-lockdown.yml`) passed on that
+same SHA. A PR that only flips the switch does not trigger the workflow, and a
+PR run tests the merge ref, so start it by hand from Actions
+(`workflow_dispatch`) on the candidate branch.
 
 For the first web-skin release, ship to 「设置 → 关于 → 更新 → 预览版」.
 After about a week of use by heavy users, the maintainer decides whether

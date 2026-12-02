@@ -110,6 +110,7 @@ vibe-usage-app/                    # SwiftUI macOS menu bar app (SPM, Swift 6, m
 │   ├── SkinManagementTests.swift  # The 皮肤 page's operations on temporary folders: import and its reasons, the same-id question, copies, delete, template, Finder, broken skins, a refused Trash
 │   ├── SkinStorageTests.swift     # The small store: 64 KB exactly and one byte over, files, account and server, reset, the receipt channel, the bridge in JavaScriptCore
 │   ├── SkinPanelTests.swift       # Skin panel with a stand-in host and view: switch, saved choice, view lifecycle, fallbacks, heartbeat, push pacing, each block's stale triggers, hidden panel (manual clock), no reads
+│   ├── SkinEndToEndTests.swift    # Opt-in (VIBE_USAGE_TEST_SKIN_END_TO_END=1, GUI login): import, real menu-bar panel, one real click acts once, after close the old callback acts for no one
 │   ├── SkinPreviewTests.swift     # Preview windows with a stand-in host: no reads, reloads per view, the file watch's save patterns, 「复制报错」 sentinels
 │   ├── SkinPreviewRenderTests.swift # Off-screen PNGs of the preview window with and without errors (VIBE_USAGE_RENDER_SKIN_PREVIEW=<dir>)
 │   ├── SkinActionTests.swift      # Action bridge with stand-ins and a test clock: parsing, origin, presses, every action, cooldowns, nothing outside the panel at load / close / reload / fallback
