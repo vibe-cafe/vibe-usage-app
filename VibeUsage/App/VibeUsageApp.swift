@@ -32,17 +32,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             debugLog("[launch] login item launch — network reads wait for the proxy (at most \(Int(LoginLaunch.proxyWaitLimit))s)")
             appState.launchWaitsForProxy = true
         }
-        // Web skins switched off: no 皮肤 page, no skin host, a saved choice ignored.
-        let skinPanel = SkinFeature.isEnabled ? SkinPanel.live(appState: appState, updater: updaterViewModel) : nil
-        // Before `initialize()`: a saved skin brings the new usage rules and their launch period.
-        if let skinPanel {
-            appState.restoreSkinSelection()
-            SettingsWindowController.shared.skinPanel = skinPanel
+        // Restore an eligible skin before initialize() chooses the launch period.
+        let skins = SkinFeature(updater: updaterViewModel) { [appState, updaterViewModel] in
+            SkinPanel.live(appState: appState, updater: updaterViewModel)
         }
+        SettingsWindowController.shared.skins = skins
         appState.initialize()
         menuBarController = MenuBarController(appState: appState, updaterViewModel: updaterViewModel,
-                                              skinPanel: skinPanel)
-        if let skinPanel { Task { await skinPanel.start() } }
+                                              skins: skins)
         #if DEBUG
         // Local UI checks and preview builds: open Settings right after launch.
         if ProcessInfo.processInfo.environment["VIBE_USAGE_SETTINGS_UI_TEST"] == "1" {

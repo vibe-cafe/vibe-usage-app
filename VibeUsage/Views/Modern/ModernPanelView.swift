@@ -32,7 +32,7 @@ struct PanelRootView: View {
     @Environment(AppState.self) private var appState
     let layout: ModernPanelLayout
     /// Nil while web skins are switched off (`SkinFeature`).
-    var skin: SkinPanel?
+    @Environment(\.skinPanel) private var skin
     /// The new panel's preferred height; the classic panel is fixed-size.
     var onModernHeightChange: (CGFloat) -> Void = { _ in }
 
@@ -48,8 +48,6 @@ struct PanelRootView: View {
                     ModernPanelView(maxHeight: layout.maxHeight, onPreferredHeightChange: onModernHeightChange)
                 }
             }
-            // For the notice after a skin fell back (`SkinFailureNotice`).
-            .environment(\.skinPanel, skin)
         }
     }
 }

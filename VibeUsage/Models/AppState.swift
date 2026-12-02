@@ -341,10 +341,9 @@ final class AppState {
     /// The saved skin choice, in the app's preferences.
     static let selectedSkinKey = "selectedSkinID"
 
-    /// With web skins switched on (`SkinFeature`), before `initialize()`: the
-    /// launch period then follows the new usage rules a saved skin brings.
+    /// Restore before launch initialization or when the channel enables skins.
     func restoreSkinSelection() {
-        selectedSkinID = quotaDefaults.string(forKey: Self.selectedSkinKey)
+        applySkinSelection(quotaDefaults.string(forKey: Self.selectedSkinKey), refreshVisiblePanel: false)
     }
 
     /// Selecting a skin preserves the base style and period. A report for a
@@ -357,6 +356,11 @@ final class AppState {
             if let id { quotaDefaults.set(id, forKey: Self.selectedSkinKey) }
             else { quotaDefaults.removeObject(forKey: Self.selectedSkinKey) }
         }
+        applySkinSelection(id, refreshVisiblePanel: true)
+    }
+
+    /// A channel change updates the in-memory choice and reuses existing figures.
+    func applySkinSelection(_ id: String?, refreshVisiblePanel: Bool) {
         let wasModern = usesModernUsageRules
         selectedSkinID = id
         guard wasModern != usesModernUsageRules else { return }
@@ -369,7 +373,7 @@ final class AppState {
         if activityFiltersChanged || (usesModernUsageRules && activityRange?.isSingleCustomDay == true) {
             discardActivity()
         }
-        if isPanelVisible { _ = readForOpenPanel() }
+        if refreshVisiblePanel && isPanelVisible { _ = readForOpenPanel() }
     }
 
     /// 「界面样式」: switch the style, then put the period on its default.
@@ -560,7 +564,7 @@ final class AppState {
     private var syncScheduler: SyncScheduler?
     private let scheduledSyncInterval: TimeInterval
     private var rateLimitCoordinator: RateLimitCoordinator?
-    private var isPanelVisible = false
+    private(set) var isPanelVisible = false
     @ObservationIgnored private var calendarDayObserver: CalendarDayObserver?
 
     /// The host stays attached after orderOut. A loading indicator can still

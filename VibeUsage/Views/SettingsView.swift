@@ -26,6 +26,8 @@ struct SettingsView: View {
 /// re-link, save results) and `SettingsNavigation` stay as they are.
 struct SettingsWindowContent: View {
     @Environment(AppState.self) private var appState
+    @Environment(SettingsModel.self) private var model
+    @Environment(\.skinPanel) private var skinPanel
     @Environment(SettingsNavigation.self) private var navigation
     @State private var menu: SettingsMenuState
 
@@ -58,6 +60,11 @@ struct SettingsWindowContent: View {
         .tint(theme.tint)
         .onChange(of: theme.style) { _, _ in menu.close() }
         .onChange(of: navigation.page) { _, _ in menu.close() }
+        .onChange(of: skinPanel == nil) { _, closed in
+            guard closed else { return }
+            if navigation.page == .skins { navigation.page = .general }
+            model.clearSkinDiagnosticSummary()
+        }
     }
 
     @ViewBuilder

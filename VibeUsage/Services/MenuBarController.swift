@@ -453,7 +453,8 @@ final class MenuBarController: NSObject {
     private var panelHost: NSView?
     private var modernResizeScheduled = false
     /// The skin branch; nil while web skins are switched off (`SkinFeature`).
-    private let skinPanel: SkinPanel?
+    private let skins: SkinFeature
+    private var skinPanel: SkinPanel? { skins.panel }
     private var skinResizeScheduled = false
     /// The events the status button acts on by default (the left button's release).
     private var baseClickMask: NSEvent.EventTypeMask = .leftMouseUp
@@ -464,10 +465,10 @@ final class MenuBarController: NSObject {
         didClose: { [weak self] in self?.statusItem.menu = nil }
     )
 
-    init(appState: AppState, updaterViewModel: UpdaterViewModel, skinPanel: SkinPanel? = nil) {
+    init(appState: AppState, updaterViewModel: UpdaterViewModel, skins: SkinFeature = SkinFeature()) {
         self.appState = appState
         self.updaterViewModel = updaterViewModel
-        self.skinPanel = skinPanel
+        self.skins = skins
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         super.init()
 
@@ -550,12 +551,8 @@ final class MenuBarController: NSObject {
         guard let button = statusItem.button else { return }
         button.target = self
         button.action = #selector(handleClick(_:))
-        if skinPanel != nil {
-            // Read the button's own default (the call returns the previous
-            // mask) and put it back; `observeSkinChoice` adds the right button.
-            baseClickMask = NSEvent.EventTypeMask(rawValue: UInt64(button.sendAction(on: .leftMouseUp)))
-            button.sendAction(on: baseClickMask)
-        }
+        // observeSkinChoice restores the button's original mask without a selected skin.
+        baseClickMask = NSEvent.EventTypeMask(rawValue: UInt64(button.sendAction(on: .leftMouseUp)))
         button.setAccessibilityLabel("Vibe Usage")
         // The picture is drawn as tall as the button; a display with a
         // taller or shorter menu bar redraws it, so it stays on whole pixels.
@@ -619,9 +616,8 @@ final class MenuBarController: NSObject {
     /// next run-loop turn and is read then, so a report that arrives late
     /// (an older skin's, or the base panel's while a skin shows) never wins.
     private func observeSkinSize() {
-        guard let skinPanel else { return }
         withObservationTracking {
-            _ = skinPanel.size
+            _ = skinPanel?.size
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
@@ -634,9 +630,9 @@ final class MenuBarController: NSObject {
     /// With a skin selected the right button reaches the action too (the
     /// native menu); without one the button keeps exactly its own events.
     private func observeSkinChoice() {
-        guard skinPanel != nil, let button = statusItem.button else { return }
+        guard let button = statusItem.button else { return }
         withObservationTracking {
-            let selected = appState.selectedSkinID != nil
+            let selected = skinPanel != nil && appState.selectedSkinID != nil
             button.sendAction(on: StatusItemClick.mask(base: baseClickMask, skinSelected: selected))
         } onChange: { [weak self] in
             Task { @MainActor in self?.observeSkinChoice() }
@@ -782,9 +778,10 @@ final class MenuBarController: NSObject {
         // root never imposes a minimum height, so the pinning constraints can
         // always follow the window.
         let rootView = AnyView(
-            PanelRootView(layout: modernLayout, skin: skinPanel) { [weak self] height in
+            PanelRootView(layout: modernLayout) { [weak self] height in
                 self?.modernHeightDidChange(height)
             }
+            .modifier(SkinFeatureEnvironment(skins: skins))
             .environment(appState)
             .environmentObject(updaterViewModel)
         )
