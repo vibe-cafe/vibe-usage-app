@@ -3,6 +3,11 @@ import Testing
 @testable import VibeUsage
 
 struct MenuBarPanelGeometryTests {
+    @Test func statusItemActivatesOnlyWhenAnotherWindowWouldObscureThePanel() {
+        #expect(!DashboardOpenRequest.statusItemClickRequiresActivation(dashboardIsUnobstructed: true))
+        #expect(DashboardOpenRequest.statusItemClickRequiresActivation(dashboardIsUnobstructed: false))
+    }
+
     @Test func explicitReopenWorksWithTheDockIconHidden() {
         #expect(DashboardOpenRequest.reopen.canPresent(showInDock: false, policy: .accessory, unobstructed: true))
         #expect(!DashboardOpenRequest.activation.canPresent(showInDock: false, policy: .accessory, unobstructed: true))
