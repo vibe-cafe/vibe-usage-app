@@ -67,7 +67,7 @@ struct PopoverView: View {
                         Text("用量同步（可选）")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(Color(white: 0.72))
-                        Text("登录 Vibe Usage 后可同步 Token 与查看统计；不影响上方订阅配额。")
+                        Text(appState.showQuotaSection ? "登录 Vibe Usage 后可同步 Token 与查看统计；不影响上方订阅配额。" : "登录 Vibe Usage 后可同步 Token 与查看统计。")
                             .font(.system(size: 11))
                             .foregroundStyle(Color(white: 0.42))
                     }
@@ -238,14 +238,12 @@ struct PopoverView: View {
 
     @ViewBuilder
     private var rateLimitSection: some View {
-        // Always keep the section visible: an intentionally empty selection
-        // must still expose the selector so the user can add a product again.
-        // No zIndex is needed for the quota tooltip — it renders in the
-        // popover-root overlay, above every section here.
-        RateLimitCardView()
-        Divider()
-            .background(Color(white: 0.16))
-            .padding(.vertical, 2)
+        if appState.showQuotaSection {
+            RateLimitCardView()
+            Divider()
+                .background(Color(white: 0.16))
+                .padding(.vertical, 2)
+        }
     }
 
     // MARK: - Header
