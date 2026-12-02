@@ -134,13 +134,15 @@ extension SkinSurface: SkinPanelSurface {
 ///   (`app`), the 30-second quota pace (`quota`, never the usage) and a new
 ///   calendar day (`usage`, `activity`). A real open or a newly loaded page
 ///   works out every block.
-/// - Actions (#194): the current page's calls, checked by the surface (view,
-///   main frame, entry, document). `resizeHeight` and `useDefaultPanel` may
-///   come at any time; an action that reaches outside the panel needs the
-///   page shown and loaded and a press the app saw in the view within a
-///   second (`SkinActivations`, `SkinInputMonitor`), once per action. A new
-///   document, closing the panel or destroying the view voids every press
-///   and a height not yet applied.
+/// - Actions (#194, #197): the current page's calls, checked by the surface
+///   (view, main frame, entry, document). `resizeHeight`, `useDefaultPanel`
+///   and storage reads and writes may come at any time. Every other action
+///   reaches outside and needs the page shown and loaded and a press the
+///   app saw in the view within a second (`SkinActivations`,
+///   `SkinInputMonitor`), once per action. A new document, closing the panel
+///   or destroying the view voids every press and a height not yet applied.
+///   `syncUsage` and `refreshQuotas` also wait out `SkinCooldowns`, which
+///   nothing voids.
 /// - The 皮肤 page's management (#196, `SkinManagement.swift`) and each
 ///   skin's small store (`SkinStorage`, the `storage.get` / `storage.set`
 ///   actions), which 「重置配置」 clears.
@@ -158,7 +160,9 @@ final class SkinPanel {
     /// Every skin the 皮肤 page lists, by name.
     private(set) var skins: [SkinManifest] = []
     /// `.loading` shows the native background with the view hidden; `.base` the base panel.
-    private(set) var phase: Phase = .base
+    private(set) var phase: Phase = .base {
+        didSet { appState.skinOwnsPanel = phase != .base }
+    }
     /// The view on screen or loading. Held for as long as it is shown: the
     /// web view keeps its delegates weakly.
     private(set) var surface: (any SkinPanelSurface)?
@@ -216,6 +220,10 @@ final class SkinPanel {
     @ObservationIgnored private let pushClock: any Clock<Duration>
     @ObservationIgnored private let inputSource: any SkinInputSource
     @ObservationIgnored private let openURL: @MainActor (URL) -> Void
+    @ObservationIgnored private let openSettings: @MainActor (SettingsDestination) -> Void
+    /// The panel's 「发现更新」: Sparkle's own window for the update.
+    @ObservationIgnored private let checkForUpdates: @MainActor () -> Void
+    @ObservationIgnored private let quit: @MainActor () -> Void
     @ObservationIgnored private let now: @MainActor () -> ContinuousClock.Instant
 
     /// Bumped whenever the view is destroyed; callbacks of an older view stop counting.
@@ -244,6 +252,8 @@ final class SkinPanel {
     /// Commits in this view. A heartbeat reply belongs to the document that was asked.
     @ObservationIgnored private var document = 0
     @ObservationIgnored private var activations = SkinActivations()
+    /// `syncUsage` and `refreshQuotas`, whatever page or skin asked.
+    @ObservationIgnored private var cooldowns = SkinCooldowns()
     /// The latest `resizeHeight` not applied yet: on the next turn while the
     /// panel shows, else at the next open.
     @ObservationIgnored private var pendingHeight: CGFloat?
@@ -257,6 +267,9 @@ final class SkinPanel {
          pushClock: any Clock<Duration> = ContinuousClock(), notificationCenter: NotificationCenter = .default,
          inputSource: any SkinInputSource = SkinInputMonitor(),
          openURL: @escaping @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) },
+         openSettings: @escaping @MainActor (SettingsDestination) -> Void = { _ in },
+         checkForUpdates: @escaping @MainActor () -> Void = {},
+         quit: @escaping @MainActor () -> Void = {},
          now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
          storage: SkinStorage? = nil, template: URL? = BuiltInSkins.template(),
          revealInFinder: @escaping @MainActor (URL) -> Void = SkinPanel.revealInFinder) {
@@ -274,6 +287,9 @@ final class SkinPanel {
         self.pushClock = pushClock
         self.inputSource = inputSource
         self.openURL = openURL
+        self.openSettings = openSettings
+        self.checkForUpdates = checkForUpdates
+        self.quit = quit
         self.now = now
         unsupported = host.failure != nil
         observeHost()
@@ -285,13 +301,19 @@ final class SkinPanel {
     }
 
     /// The app's own panel: built-in skins, the shared host, Sparkle's offer
-    /// and the system appearance.
+    /// and the system appearance; Settings, Sparkle and quitting for the actions.
     static func live(appState: AppState, updater: UpdaterViewModel) -> SkinPanel {
         let panel = SkinPanel(
             appState: appState,
             library: SkinLibrary(builtIns: BuiltInSkins.folders(), interface: .current, trash: SkinLibrary.moveToTrash),
             host: SkinHost.shared,
             updateVersion: { updater.availableUpdate?.displayVersionString },
+            openSettings: {
+                SettingsWindowController.shared.show(appState: appState, updaterViewModel: updater, destination: $0)
+            },
+            checkForUpdates: { updater.checkForUpdates() },
+            // On the next turn, once the page has its receipt.
+            quit: { Task { @MainActor in NSApp.terminate(nil) } },
             storage: SkinStorage()
         )
         // Found, skipped, installed or gone: Sparkle publishes each.
@@ -666,18 +688,22 @@ final class SkinPanel {
 
     // MARK: - Actions
 
-    /// One call from the current page (the surface checked where it came from).
+    /// One call from the current page (the surface checked where it came
+    /// from). An action that reaches outside the panel uses up the press
+    /// only when accepted.
     private func perform(_ body: Any, generation: Int,
                          binding: (skin: String, scope: String?, account: UInt)) -> SkinActionReceipt {
         guard generation == self.generation, surface != nil else { return .rejected(.unavailable) }
         let action: SkinAction
-        switch SkinAction.parse(body) {
+        switch SkinAction.parse(body, today: appState.usageNow()) {
         case .success(let parsed): action = parsed
         case .failure(let reason): return .rejected(reason)
         }
         let instant = now()
         if action.name.reachesOutside {
-            guard isVisible else { return .rejected(.unavailable) }
+            // A page built for an earlier account or server acts for no one
+            // until the change callback replaces it.
+            guard isVisible, binding.account == appState.usageAccount else { return .rejected(.unavailable) }
             guard phase == .ready, activations.allows(action.name, at: instant) else {
                 return .rejected(.needsUserActivation)
             }
@@ -693,8 +719,36 @@ final class SkinPanel {
             fellBack = true
         case .openWeb(let page):
             guard let url = appState.usageServer.url(for: page.path) else { return .rejected(.unavailable) }
-            activations.use(.openWeb)
             openURL(url)
+        case .setPeriod(let period):
+            appState.selectSkinPeriod(period)
+        case .setFilters(let change):
+            // All dimensions checked before any is set; the same filters read nothing.
+            guard let filters = appState.skinFilters(change) else { return .rejected(.invalidArgs) }
+            if filters != appState.filters { appState.filters = filters }
+        case .syncUsage:
+            guard appState.isConfigured else { return .rejected(.unavailable) }
+            guard appState.syncStatus != .syncing, cooldowns.allowsSync(at: instant) else { return .rejected(.cooldown) }
+            cooldowns.acceptSync(at: instant)
+            Task { [appState] in await appState.triggerSync() }
+        case .refreshQuotas(let provider):
+            // The subscriptions the native button would read: all enabled, or that one.
+            let enabled = appState.quotaCardProviders
+            let involved = provider.map { enabled.contains($0) ? [$0] : [] } ?? enabled
+            guard !involved.isEmpty else { return .rejected(.unavailable) }
+            guard !involved.contains(where: { appState.isRateLimitRefreshing($0) }),
+                  cooldowns.allowsQuotas(involved, at: instant) else { return .rejected(.cooldown) }
+            cooldowns.acceptQuotas(involved, at: instant)
+            let scope = provider.map(QuotaRefreshScope.one) ?? .all
+            Task { [appState] in await appState.refreshQuotas(scope) }
+        case .openSettings(let page):
+            openSettings(page.map(SettingsDestination.page) ?? .standard)
+        case .checkForUpdates:
+            // Only once Sparkle found one: the path of the panel's 「发现更新」.
+            guard updateVersion() != nil else { return .rejected(.unavailable) }
+            checkForUpdates()
+        case .quit:
+            quit()
         case .storageGet(let key):
             // Account changes retire the surface on the next main-actor turn.
             guard let storage, let scope = binding.scope, binding.account == appState.usageAccount else { return .rejected(.unavailable) }
@@ -709,6 +763,7 @@ final class SkinPanel {
                 return .rejected(.unavailable)
             }
         }
+        if action.name.reachesOutside { activations.use(action.name) }
         return .ok
     }
 

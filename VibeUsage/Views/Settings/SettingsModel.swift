@@ -52,6 +52,8 @@ enum SettingsDestination: Equatable {
     case quotas(focus: ProviderRateLimit.Provider?)
     /// The new panel's switch-back banner (#113): 通用, where 「界面样式」 is.
     case general
+    /// A skin's `openSettings` (#197): any page, such as 数据同步 to link.
+    case page(SettingsPage)
 }
 
 /// The current window's page and product focus. A new window starts on 通用.
@@ -69,6 +71,10 @@ final class SettingsNavigation {
     func open(_ destination: SettingsDestination, zCodeKeyConfigured: Bool, cursorNeedsSignIn: Bool = false) {
         if destination == .general {
             page = .general
+            return
+        }
+        if case .page(let target) = destination {
+            page = target
             return
         }
         guard case .quotas(let provider) = destination else { return }

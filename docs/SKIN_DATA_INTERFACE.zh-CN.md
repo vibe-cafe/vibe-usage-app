@@ -5,7 +5,7 @@
 | 键 | 内容 |
 |---|---|
 | `vibeUsage.interfaceVersion` | 接口版本，现在是 `1` |
-| `vibeUsage.capabilities` | 本 App 支持的字段组名和动作名。v1 的字段组是 `meta`、`app`、`account`、`sync`、`usage`、`activity`、`quota`；现有动作是 `openWeb`、`resizeHeight`、`useDefaultPanel`，小存储是 `storage`，其余动作上线时追加。按名字排序。用 `capabilities.includes(名字)` 判断；皮肤清单的 `requires` 也按这个列表核对 |
+| `vibeUsage.capabilities` | 本 App 支持的字段组名和动作名。v1 的字段组是 `meta`、`app`、`account`、`sync`、`usage`、`activity`、`quota`；动作是 `checkForUpdates`、`openSettings`、`openWeb`、`quit`、`refreshQuotas`、`resizeHeight`、`setFilters`、`setPeriod`、`syncUsage`、`useDefaultPanel`，小存储是 `storage`，后续能力随功能上线追加。列表按名字排序。用 `capabilities.includes(名字)` 判断；皮肤清单的 `requires` 也按这个列表核对 |
 | `vibeUsage.data` | 只读快照，结构见下文；收到第一份推送之前是 `null` |
 | `vibeUsage.onUpdate(callback)` | 每收到一份新快照就调用一次 `callback(data)`，见「推送」 |
 | `vibeUsage.action(name, args)` | 请 App 做一件事，返回带回执的 Promise，见「动作」 |
@@ -37,7 +37,7 @@ if (vibeUsage.data) render(vibeUsage.data);
 | `reason` | 含义 |
 |---|---|
 | `needsUserActivation` | 要在用户刚操作过皮肤之后调用，这次不算 |
-| `cooldown` | 冷却中，稍后再试（现有动作不会返回） |
+| `cooldown` | 冷却中或正在进行，稍后再试（只有 `syncUsage`、`refreshQuotas` 会返回，见「冷却」） |
 | `invalidArgs` | 参数不对 |
 | `unknownAction` | 本 App 没有这个动作，先用 `capabilities.includes(名字)` 判断 |
 | `unavailable` | 当前不可用，例如面板已关闭，或这个页面已被替换 |
@@ -46,9 +46,9 @@ if (vibeUsage.data) render(vibeUsage.data);
 ### 两类动作
 
 - **不碰外界的**：`resizeHeight`、`useDefaultPanel`，以及读写小存储。随时可调，包括页面刚加载时和 `onUpdate` 回调里。
-- **会碰外界的**：`openWeb`，以及以后的同步、刷新额度、打开设置、更新、退出。只有 App 自己看到用户刚操作过皮肤，才会执行：
+- **会碰外界的**：其余全部动作，`setPeriod`、`setFilters`、`syncUsage`、`refreshQuotas`、`openSettings`、`openWeb`、`checkForUpdates`、`quit`。只有 App 自己看到用户刚操作过皮肤，才会执行：
   - 1 秒内在皮肤里按下鼠标或按键（Esc 和 ⌘ 组合键不算），或者在皮肤弹出的原生菜单里做出选择（下拉框、日期选择）。菜单开着多久都行，以选中的那一刻为准；取消菜单不算。
-  - 一次操作里，每种动作最多执行一次：一个按钮可以先后调两个不同的动作，同一个动作第二次会被拒。
+  - 一次操作里，每种动作最多执行一次：一个按钮可以先后调两个不同的动作，同一个动作第二次会被拒。被拒的调用不占用这次操作。
   - 页面加载中、面板关着、`onUpdate` 回调执行中调用，一律拒绝。脚本模拟的点击（`click()`、`dispatchEvent`）App 看不到，不算。
   - 所以请在 `click`、`change` 这类事件的处理函数里直接调用。
 
@@ -61,6 +61,21 @@ App 只认面板里当前这个页面的主框架发来的调用，参数在 App
 | `resizeHeight` | `{ height: 数字 }`，单位 pt | 调整面板高度：不低于 200，不超过屏幕可用高度。连着调用只按最后一次；面板关着时调用，下次打开时生效。调过的高度保留到这个页面被替换 |
 | `useDefaultPanel` | 不传，或 `{}` | 这次打开改用默认面板，下次打开仍是这个皮肤（不取消皮肤选择）。面板关着时返回 `unavailable` |
 | `openWeb` | `{ id: "dashboard" }` 或 `{ id: "leaderboard" }` | 在浏览器打开网页版或排行榜，地址由 App 按当前服务器决定 |
+| `setPeriod` | `{ id: "today" }`，`id` 也可以是 `"24h"`、`"7d"`、`"30d"`、`"90d"`；或 `{ id: "custom", from: "2026-11-03", to: "2026-11-18" }` | 切换周期，和默认面板选周期一样，菜单栏数字跟着变。自定义日期只接受 ASCII 数字的公历 `YYYY-MM-DD`，按本地日界，起止两天都算在内，`from` 不晚于 `to`，都不晚于今天。和当前周期相同（自定义时起止两天都相同）就什么都不做，也不推送 |
+| `setFilters` | `{ tools, models, terminals }`，每项是字符串数组，可以只给其中几项 | 设置筛选，值取 `usage.options` 里的 `id`（或当前已生效的值）：工具是来源 id，模型是显示名，终端是电脑名；被打码的 `id` 选中打码后相同的全部模型。没给的项保持不变，空数组表示不筛。有一个值不认识，整次返回 `invalidArgs`，什么都不改。和当前相同就什么都不做。菜单栏不跟筛选变 |
+| `syncUsage` | 不传，或 `{}` | 同步用量，和面板底栏的「同步用量」一样。没链接账号时返回 `unavailable` |
+| `refreshQuotas` | 不传或 `{}`：全部已开启的订阅；`{ provider: "codex" }`：一个订阅，值见 `quota[].provider` | 刷新额度，和面板上的「刷新额度」一样。涉及的订阅有一个正在读，整次返回 `cooldown`；没开启任何订阅、或这个订阅没开启时返回 `unavailable` |
+| `openSettings` | 不传；或 `{ page: "general" }`，`page` 也可以是 `"skins"`、`"quotas"`、`"sync"`、`"directories"`、`"about"` | 打开设置窗口的这一页；不传时和面板的「设置」一样，窗口已开着就停在当前页。没链接账号时，`{ page: "sync" }` 就是去链接 |
+| `checkForUpdates` | 不传，或 `{}` | App 已发现新版本（`app.updateAvailable`）时，打开 Sparkle 自己的更新窗口；没有时返回 `unavailable` |
+| `quit` | 不传，或 `{}` | 退出 App |
+
+### 冷却
+
+- `syncUsage`：受理后 15 秒内、或正在同步时，返回 `cooldown`。
+- `refreshQuotas`：按订阅算，每个订阅受理后 15 秒内不再受理；「全部」和「单个」互相算，涉及的订阅有一个在冷却中，整次返回 `cooldown`。
+- 重新加载页面、换皮肤都不清空冷却。冷却只管皮肤发来的调用，面板上的原生按钮不受影响。
+
+内置的「全部数据（开发参考）」皮肤每个动作有一个按钮，参数可以改，按下后显示回执。
 
 ```js
 button.addEventListener('click', async () => {

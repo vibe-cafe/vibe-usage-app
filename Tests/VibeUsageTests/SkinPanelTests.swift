@@ -169,12 +169,15 @@ final class SkinPanelFixture {
     final class Reads {
         var usage = 0
         var activity = 0
+        var activeSeconds: (FilterState) -> Int = { _ in 60 }
         /// Holds the activity answer until opened.
         var activityGate: AsyncGate?
         /// Holds the usage answer until opened.
         var usageGate: AsyncGate?
         /// The usage read fails (offline, a server error).
         var usageFails = false
+        /// The usage answer's rows for a period; nil: one Codex row of $1.50.
+        var rows: ((UsageQueryRange) -> [UsageBucket])?
     }
 
     /// What the panel reads that a test moves: the instant, the system
@@ -187,9 +190,13 @@ final class SkinPanelFixture {
         var update: String?
     }
 
-    /// The browser the panel would open, and the clock its presses are timed by.
+    /// The browser the panel would open, Settings, Sparkle and quitting, and
+    /// the clock its presses and cooldowns are timed by.
     final class World {
         var opened: [URL] = []
+        var settings: [SettingsDestination] = []
+        var updateChecks = 0
+        var quits = 0
         var now = ContinuousClock.now
     }
 
@@ -212,7 +219,7 @@ final class SkinPanelFixture {
     static let wide = "vibe-usage.fixture-640"
 
     init(style: InterfaceStyle = .modern, savedSkin: String? = nil, loadTimeout: Duration = .seconds(3),
-         heartbeat: Duration = .seconds(1), providers: [ProviderRateLimit.Provider] = []) {
+         heartbeat: Duration = .seconds(1), providers: [ProviderRateLimit.Provider] = [], linked: Bool = true) {
         let preference = InterfaceStylePreference(domain: domain, rollout: .externalTest)
         preference.select(style)
         let defaults = UserDefaults(suiteName: domain)!
@@ -226,22 +233,20 @@ final class SkinPanelFixture {
         let inputs = inputs
         let now = inputs.now
         state = AppState(
-            initialConfig: VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test"),
+            initialConfig: linked ? VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test") : nil,
             loadConfig: { inputs.savedConfig },
-            usageFetcher: { _, _, _ in
+            usageFetcher: { _, _, range in
                 reads.usage += 1
                 await reads.usageGate?.wait()
                 if reads.usageFails { throw URLError(.notConnectedToInternet) }
-                let row = UsageBucket(source: "codex", model: "gpt", project: "p", hostname: "mac",
-                                      bucketStart: now.formatted(.iso8601), inputTokens: 10, outputTokens: 0,
-                                      cacheCreation5mTokens: nil, cacheCreation1hTokens: nil, cachedInputTokens: 0,
-                                      reasoningOutputTokens: 0, totalTokens: 10, estimatedCost: 1.5)
-                return UsageResponse(buckets: [row], hasAnyData: true, names: nil)
+                let rows = reads.rows?(range) ?? [Self.bucket(at: now)]
+                return UsageResponse(buckets: rows, hasAnyData: true, names: nil)
             },
-            activityFetcher: { _, _, _, _, _ in
+            activityFetcher: { _, _, _, filters, _ in
                 reads.activity += 1
                 await reads.activityGate?.wait()
-                return UsageActivity(activeSeconds: 60, workSeconds: 60, parallel: 1, series: [],
+                let seconds = reads.activeSeconds(filters)
+                return UsageActivity(activeSeconds: seconds, workSeconds: seconds, parallel: 1, series: [],
                                      firstBucketStart: "2020-01-01T00:00:00Z")
             },
             quotaDefaults: defaults, zCodeAPIKeyStore: NoZCodeKeyStore(),
@@ -257,8 +262,19 @@ final class SkinPanelFixture {
             library: SkinLibrary(root: root, builtIns: BuiltInSkins.folders(includingFixtures: true), interface: .current),
             host: host, updateVersion: { inputs.update }, appearance: { inputs.appearance },
             loadTimeout: loadTimeout, heartbeat: heartbeat, pushClock: clock, notificationCenter: notifications,
-            inputSource: user, openURL: { [world] in world.opened.append($0) }, now: { [world] in world.now }
+            inputSource: user, openURL: { [world] in world.opened.append($0) },
+            openSettings: { [world] in world.settings.append($0) }, checkForUpdates: { [world] in world.updateChecks += 1 },
+            quit: { [world] in world.quits += 1 }, now: { [world] in world.now }
         )
+    }
+
+    /// One usage row at `instant`.
+    nonisolated static func bucket(at instant: Date, source: String = "codex", model: String = "gpt", project: String = "p",
+                       host: String = "mac", cost: Double = 1.5) -> UsageBucket {
+        UsageBucket(source: source, model: model, project: project, hostname: host,
+                    bucketStart: instant.formatted(.iso8601), inputTokens: 10, outputTokens: 0,
+                    cacheCreation5mTokens: nil, cacheCreation1hTokens: nil, cachedInputTokens: 0,
+                    reasoningOutputTokens: 0, totalTokens: 10, estimatedCost: cost)
     }
 
     func clean() {
@@ -328,9 +344,11 @@ struct SkinPanelTests {
         let script = SkinBridge.script()
         #expect(script.injectionTime == .atDocumentStart && script.isForMainFrameOnly)
         #expect(script.source.contains("interfaceVersion: 1,"))
-        #expect(script.source.contains(
-            #"capabilities: freeze(["account","activity","app","meta","openWeb","quota","resizeHeight","storage","sync","usage","useDefaultPanel"])"#))
-        #expect(script.source.contains(#"const outside = freeze(["openWeb"]);"#))
+        #expect(script.source.contains(#"capabilities: freeze(["account","activity","app","checkForUpdates","meta","#
+            + #""openSettings","openWeb","quit","quota","refreshQuotas","resizeHeight","setFilters","setPeriod","storage","sync","#
+            + #""syncUsage","usage","useDefaultPanel"])"#))
+        #expect(script.source.contains(#"const outside = freeze(["openWeb","setPeriod","setFilters","syncUsage","#
+            + #""refreshQuotas","openSettings","checkForUpdates","quit"]);"#))
         let files = SkinBridge.resources(["index.html": Data("<p>".utf8), "js/app.mjs": Data(), "fonts/a.woff2": Data()])
         #expect(files["index.html"]?.mimeType == "text/html" && files["index.html"]?.data == Data("<p>".utf8))
         #expect(files["js/app.mjs"]?.mimeType == "text/javascript")

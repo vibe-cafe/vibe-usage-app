@@ -181,6 +181,18 @@ final class AppState {
         didSet { reloadActivityIfFiltersChanged() }
     }
 
+    /// A fallback shows the native panel even while a skin is selected.
+    /// Switching surfaces can restore a matching report without starting a read.
+    var skinOwnsPanel = false {
+        didSet {
+            guard oldValue != skinOwnsPanel, let range = activityRange, let lastActivityFilterItems else { return }
+            let query = ActivityQuery(range: range, items: activityFilters.activityQueryItems)
+            guard query.items != lastActivityFilterItems else { return }
+            showCachedActivity(for: query)
+            modernActivityTask = activityCache.inFlight(for: query)
+        }
+    }
+
     /// Compare the actual server parameters, including those of a pending read.
     private var activityFiltersChanged: Bool {
         activityRange != nil && activityFilters.activityQueryItems != lastActivityFilterItems
@@ -994,13 +1006,7 @@ final class AppState {
                                     display: Bool, onOpen: Bool = false) -> Task<Void, Never>? {
         let filters = activityFilters
         let query = ActivityQuery(range: range, items: filters.activityQueryItems)
-        if display {
-            activityTask?.cancel()
-            activityTask = nil
-            activity = activityCache[query]
-            activityRange = range
-            lastActivityFilterItems = query.items
-        }
+        if display { showCachedActivity(for: query) }
         let start = range.start(at: usageNow())
         let hourly = activityIsHourly(range)
         let task = activityCache.read(query, reuseFor: interval, debounceFailure: onOpen, now: usageNow) {
@@ -1020,6 +1026,14 @@ final class AppState {
         }
         if display { modernActivityTask = task }
         return task
+    }
+
+    private func showCachedActivity(for query: ActivityQuery) {
+        activityTask?.cancel()
+        activityTask = nil
+        activity = activityCache[query]
+        activityRange = query.range
+        lastActivityFilterItems = query.items
     }
 
     private func openModernUsage() -> Task<Void, Never>? {
@@ -1123,7 +1137,7 @@ final class AppState {
     /// The server computes the union and accepts no model parameter.
     private var activityFilters: FilterState {
         guard usesModernUsageRules else { return filters }
-        let effective = modernPanel.usageFilters(filters, enabled: quotaCardProviders)
+        let effective = skinOwnsPanel ? skinUsageFilters : modernPanel.usageFilters(filters, enabled: quotaCardProviders)
         return FilterState(sources: effective.sources, hostnames: effective.hostnames)
     }
 
