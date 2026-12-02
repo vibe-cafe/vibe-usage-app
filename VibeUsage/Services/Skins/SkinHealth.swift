@@ -133,7 +133,7 @@ struct SkinHealth {
     /// Mac sleeps (a wake moves it).
     var loadDeadline: Instant? {
         guard let page, !page.ready, !page.failed, !asleep else { return nil }
-        return page.deadline
+        return max(page.deadline, graceUntil ?? page.deadline)
     }
 
     /// Whether the heartbeat should run now.
@@ -147,8 +147,7 @@ struct SkinHealth {
         case let .delivered(skin, generation):
             page = Page(skin: skin, generation: generation, deadline: now + rules.loadTimeout)
         case let .loadDeadline(generation):
-            guard let current = page, current.generation == generation, !current.ready, !current.failed,
-                  !asleep, now >= current.deadline else { break }
+            guard page?.generation == generation, let deadline = loadDeadline, now >= deadline else { break }
             return fail(.loadTimedOut, at: now)
         case let .loadFailed(generation):
             guard let current = page, current.generation == generation, !current.ready, !current.failed else { break }
@@ -188,11 +187,6 @@ struct SkinHealth {
         case .didWake:
             asleep = false
             graceUntil = now + rules.wakeGrace
-            if var current = page, !current.ready, !current.failed {
-                let woken = now + rules.wakeGrace
-                if woken > current.deadline { current.deadline = woken }
-                page = current
-            }
             resetBeat()
         case .discarded:
             page = nil

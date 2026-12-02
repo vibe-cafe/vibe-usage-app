@@ -172,7 +172,8 @@ private final class RenderSkinSurface: SkinPanelSurface {
     let view: NSView = NSHostingView(rootView: StandInSkin())
     let isVerified = true
     var onPageEvent: ((SkinPageEvent) -> Void)?
-    func show(_ package: SkinPackage) throws {}
+    var onAction: ((Any) -> SkinActionReceipt)?
+    func show(_ package: SkinPackage, preview: Bool) throws {}
     func deliver(_ payload: Data) {}
     func heartbeat(_ answered: @escaping @MainActor () -> Void) { answered() }
 }

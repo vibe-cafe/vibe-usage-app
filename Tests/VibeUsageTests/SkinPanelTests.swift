@@ -12,6 +12,7 @@ final class StubSkinSurface: SkinPanelSurface {
     let view = NSView()
     var isVerified = true
     var onPageEvent: ((SkinPageEvent) -> Void)?
+    var onAction: ((Any) -> SkinActionReceipt)?
     private(set) var shown: SkinPackage?
     private(set) var delivered: [Data] = []
 
@@ -19,13 +20,20 @@ final class StubSkinSurface: SkinPanelSurface {
     var answersHeartbeats = true
     private(set) var heartbeats = 0
 
-    func show(_ package: SkinPackage) throws { shown = package }
+    func show(_ package: SkinPackage, preview: Bool) throws { shown = package }
     func deliver(_ payload: Data) { delivered.append(payload) }
 
     func heartbeat(_ answered: @escaping @MainActor () -> Void) {
         heartbeats += 1
         guard answersHeartbeats else { return }
         Task { @MainActor in answered() }
+    }
+
+    /// What the page's `vibeUsage.action(name, args)` gets back; the real
+    /// surface refuses a page the panel no longer listens to.
+    func call(_ name: String, _ args: [String: Any]? = nil) -> SkinActionReceipt {
+        let payload: Any = args.map { $0 as Any } ?? NSNull()
+        return onAction?(["name": name, "args": payload]) ?? .rejected(.unavailable)
     }
 
     /// The `data` of the last snapshot handed over.
@@ -132,6 +140,25 @@ final class ManualClock: Clock, @unchecked Sendable {
     }
 }
 
+/// The user's inputs in the skin's view, sent by the test.
+@MainActor
+final class StubSkinInput: SkinInputSource {
+    private(set) weak var watched: NSView?
+    private var report: (@MainActor (SkinUserInput) -> Void)?
+
+    func watch(_ view: NSView, report: @escaping @MainActor (SkinUserInput) -> Void) {
+        watched = view
+        self.report = report
+    }
+
+    func stop() {
+        watched = nil
+        report = nil
+    }
+
+    func send(_ input: SkinUserInput) { report?(input) }
+}
+
 private final class NoZCodeKeyStore: ZCodeAPIKeyStoring {
     func load(for region: ZCodeQuotaRegion) throws -> String? { nil }
     func store(_ value: String?, for region: ZCodeQuotaRegion) throws {}
@@ -142,21 +169,35 @@ final class SkinPanelFixture {
     final class Reads {
         var usage = 0
         var activity = 0
+        var activeSeconds: (FilterState) -> Int = { _ in 60 }
         /// Holds the activity answer until opened.
         var activityGate: AsyncGate?
         /// Holds the usage answer until opened.
         var usageGate: AsyncGate?
         /// The usage read fails (offline, a server error).
         var usageFails = false
+        /// The usage answer's rows for a period; nil: one Codex row of $1.50.
+        var rows: ((UsageQueryRange) -> [UsageBucket])?
     }
 
     /// What the panel reads that a test moves: the instant, the system
     /// appearance and Sparkle's offer.
     final class Inputs {
+        var savedConfig: VibeUsageConfig?
         /// Whole seconds, so instants and pace come out exact.
         var now = Date(timeIntervalSinceReferenceDate: Date.timeIntervalSinceReferenceDate.rounded(.down))
         var appearance = SkinData.Appearance.dark
         var update: String?
+    }
+
+    /// The browser the panel would open, Settings, Sparkle and quitting, and
+    /// the clock its presses and cooldowns are timed by.
+    final class World {
+        var opened: [URL] = []
+        var settings: [SettingsDestination] = []
+        var updateChecks = 0
+        var quits = 0
+        var now = ContinuousClock.now
     }
 
     let domain = TestPreferences.makeDomain("SkinPanel")
@@ -165,6 +206,9 @@ final class SkinPanelFixture {
     let reads = Reads()
     let inputs = Inputs()
     let clock = ManualClock()
+    /// The user's presses in the skin's view.
+    let user = StubSkinInput()
+    let world = World()
     /// Day changes go here only, never to the process's other tests.
     let notifications = NotificationCenter()
     let state: AppState
@@ -175,7 +219,7 @@ final class SkinPanelFixture {
     static let wide = "vibe-usage.fixture-640"
 
     init(style: InterfaceStyle = .modern, savedSkin: String? = nil, loadTimeout: Duration = .seconds(3),
-         heartbeat: Duration = .seconds(1), providers: [ProviderRateLimit.Provider] = []) {
+         heartbeat: Duration = .seconds(1), providers: [ProviderRateLimit.Provider] = [], linked: Bool = true) {
         let preference = InterfaceStylePreference(domain: domain, rollout: .externalTest)
         preference.select(style)
         let defaults = UserDefaults(suiteName: domain)!
@@ -189,21 +233,20 @@ final class SkinPanelFixture {
         let inputs = inputs
         let now = inputs.now
         state = AppState(
-            initialConfig: VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test"), loadConfig: { nil },
-            usageFetcher: { _, _, _ in
+            initialConfig: linked ? VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test") : nil,
+            loadConfig: { inputs.savedConfig },
+            usageFetcher: { _, _, range in
                 reads.usage += 1
                 await reads.usageGate?.wait()
                 if reads.usageFails { throw URLError(.notConnectedToInternet) }
-                let row = UsageBucket(source: "codex", model: "gpt", project: "p", hostname: "mac",
-                                      bucketStart: now.formatted(.iso8601), inputTokens: 10, outputTokens: 0,
-                                      cacheCreation5mTokens: nil, cacheCreation1hTokens: nil, cachedInputTokens: 0,
-                                      reasoningOutputTokens: 0, totalTokens: 10, estimatedCost: 1.5)
-                return UsageResponse(buckets: [row], hasAnyData: true, names: nil)
+                let rows = reads.rows?(range) ?? [Self.bucket(at: now)]
+                return UsageResponse(buckets: rows, hasAnyData: true, names: nil)
             },
-            activityFetcher: { _, _, _, _, _ in
+            activityFetcher: { _, _, _, filters, _ in
                 reads.activity += 1
                 await reads.activityGate?.wait()
-                return UsageActivity(activeSeconds: 60, workSeconds: 60, parallel: 1, series: [],
+                let seconds = reads.activeSeconds(filters)
+                return UsageActivity(activeSeconds: seconds, workSeconds: seconds, parallel: 1, series: [],
                                      firstBucketStart: "2020-01-01T00:00:00Z")
             },
             quotaDefaults: defaults, zCodeAPIKeyStore: NoZCodeKeyStore(),
@@ -218,8 +261,20 @@ final class SkinPanelFixture {
             appState: state,
             library: SkinLibrary(root: root, builtIns: BuiltInSkins.folders(includingFixtures: true), interface: .current),
             host: host, updateVersion: { inputs.update }, appearance: { inputs.appearance },
-            loadTimeout: loadTimeout, heartbeat: heartbeat, pushClock: clock, notificationCenter: notifications
+            loadTimeout: loadTimeout, heartbeat: heartbeat, pushClock: clock, notificationCenter: notifications,
+            inputSource: user, openURL: { [world] in world.opened.append($0) },
+            openSettings: { [world] in world.settings.append($0) }, checkForUpdates: { [world] in world.updateChecks += 1 },
+            quit: { [world] in world.quits += 1 }, now: { [world] in world.now }
         )
+    }
+
+    /// One usage row at `instant`.
+    nonisolated static func bucket(at instant: Date, source: String = "codex", model: String = "gpt", project: String = "p",
+                       host: String = "mac", cost: Double = 1.5) -> UsageBucket {
+        UsageBucket(source: source, model: model, project: project, hostname: host,
+                    bucketStart: instant.formatted(.iso8601), inputTokens: 10, outputTokens: 0,
+                    cacheCreation5mTokens: nil, cacheCreation1hTokens: nil, cachedInputTokens: 0,
+                    reasoningOutputTokens: 0, totalTokens: 10, estimatedCost: cost)
     }
 
     func clean() {
@@ -261,6 +316,7 @@ final class SkinPanelFixture {
         let count = host.surfaces.count
         try await waitForDashboard { host.surfaces.count == count + 1 && host.surfaces.last?.shown != nil }
         let surface = try #require(host.surfaces.last)
+        surface.onPageEvent?(.loading)
         surface.onPageEvent?(.ready)
         try #require(panel.phase == .ready)
         return surface
@@ -288,7 +344,11 @@ struct SkinPanelTests {
         let script = SkinBridge.script()
         #expect(script.injectionTime == .atDocumentStart && script.isForMainFrameOnly)
         #expect(script.source.contains("interfaceVersion: 1,"))
-        #expect(script.source.contains(#"capabilities: freeze(["account","activity","app","meta","quota","sync","usage"])"#))
+        #expect(script.source.contains(#"capabilities: freeze(["account","activity","app","checkForUpdates","meta","#
+            + #""openSettings","openWeb","quit","quota","refreshQuotas","resizeHeight","setFilters","setPeriod","storage","sync","#
+            + #""syncUsage","usage","useDefaultPanel"])"#))
+        #expect(script.source.contains(#"const outside = freeze(["openWeb","setPeriod","setFilters","syncUsage","#
+            + #""refreshQuotas","openSettings","checkForUpdates","quit"]);"#))
         let files = SkinBridge.resources(["index.html": Data("<p>".utf8), "js/app.mjs": Data(), "fonts/a.woff2": Data()])
         #expect(files["index.html"]?.mimeType == "text/html" && files["index.html"]?.data == Data("<p>".utf8))
         #expect(files["js/app.mjs"]?.mimeType == "text/javascript")
@@ -398,6 +458,10 @@ struct SkinPanelTests {
         f.panel.select(SkinPanelFixture.wide)
         f.panel.panelWillOpen()
         #expect(f.state.selectedSkinID == nil && f.panel.phase == .base && f.host.surfaces.count == 1)
+
+        f.panel.select(nil)
+        f.state.restoreSkinSelection()
+        #expect(f.state.selectedSkinID == nil && f.defaults.string(forKey: AppState.selectedSkinKey) == nil)
     }
 
     @Test func aPageNotReadyInTimeFallsBackForThisOpenOnly() async throws {
@@ -416,6 +480,26 @@ struct SkinPanelTests {
         f.panel.panelWillOpen()
         #expect(f.panel.phase == .loading)
         try await waitForDashboard { f.host.surfaces.count == 2 }
+    }
+
+    @Test func aReloadThatNeverFinishesStopsPushesAndFallsBack() async throws {
+        let f = SkinPanelFixture(loadTimeout: .milliseconds(500))
+        defer { f.clean() }
+        let surface = try await f.showReady(SkinPanelFixture.narrow)
+        let pushes = surface.delivered.count
+        f.panel.dataDidChange() // A push is owed to the outgoing document.
+        f.user.send(.pressed)
+        surface.onPageEvent?(.loading)
+        try #require(f.panel.phase == .loading)
+        #expect(surface.call("openWeb", ["id": "dashboard"]) == .rejected(.needsUserActivation))
+        f.panel.dataDidChange()
+        await f.advance(.milliseconds(250))
+        #expect(surface.delivered.count == pushes)
+
+        try await waitForDashboard { f.panel.phase == .base }
+        #expect(f.panel.showsFailureNotice && f.panel.surface == nil)
+        #expect(f.panel.problems[SkinPanelFixture.narrow] == "加载超时")
+        #expect(f.state.selectedSkinID == SkinPanelFixture.narrow && f.world.opened.isEmpty)
     }
 
     /// A destroyed view leaves the window at once, without waiting for the
@@ -986,6 +1070,34 @@ struct SkinPanelTests {
             #expect(tools?.isEmpty == true)
         }
         #expect(old.delivered.count == 1)
+    }
+
+    @Test func reopeningAfterAConfigChangeDeliversOnlyToTheReplacementPage() async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        var page = try await f.showReady(SkinPanelFixture.narrow)
+        for config in [VibeUsageConfig(apiKey: "another", apiUrl: "https://example.test"),
+                       VibeUsageConfig(apiKey: "another", apiUrl: "https://elsewhere.test")] {
+            f.state.rateLimitPanelVisibilityChanged(visible: false)
+            f.panel.panelDidClose()
+            f.inputs.savedConfig = config
+            let old = page
+            let deliveries = old.delivered.count
+            let count = f.host.surfaces.count
+
+            // The real open reloads the shared config before the skin gets its turn.
+            // No suspension here: the account observation is still queued.
+            let reads = f.state.panelWillOpen()
+            f.panel.panelWillOpen()
+            #expect(old.delivered.count == deliveries && old.onPageEvent == nil)
+            await reads.value
+            try await waitForDashboard { f.host.surfaces.count == count + 1 && f.host.surfaces.last?.shown != nil }
+            page = try #require(f.host.surfaces.last)
+            page.onPageEvent?(.ready)
+            #expect(page.delivered.count == 1 && old.delivered.count == deliveries)
+            let usage = try Self.block(try page.lastData(), "usage")
+            #expect(usage["figures"] as? String == "fresh")
+        }
     }
 
     @Test func aHiddenPanelPushesNothingWhateverChangesAndKeepsNoTimer() async throws {

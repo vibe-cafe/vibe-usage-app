@@ -238,13 +238,28 @@ struct SkinData: Encodable, Equatable {
     }
 
     /// A model name falls back to the id a tool reported, which can be a
-    /// local path, an address or a key; the diagnostics redactor masks them.
-    /// Server names and ordinary ids pass unchanged. Names masked alike share
-    /// one option and one ranking row (`***` stands for all fully masked
-    /// names), so a model filter given `***` must select every display name
-    /// that masks to it.
+    /// local path, an address or a key. Mask path-like names as a whole
+    /// (provider-prefixed ids such as `anthropic/claude-sonnet-4` are not
+    /// paths); other names go through the diagnostics redactor. Names masked
+    /// alike share one option and one ranking row (`***` stands for all fully
+    /// masked names), so a model filter given `***` must select every display
+    /// name that masks to it.
     static func scrubbed(_ modelName: String) -> String {
-        DiagnosticRedactor.redact(modelName)
+        if isLocalPath(modelName) { return DiagnosticRedactor.mask }
+        return DiagnosticRedactor.redact(modelName)
+    }
+
+    private static let modelFileExtensions: Set<String> = [
+        "gguf", "ggml", "safetensors", "bin", "pt", "pth", "onnx", "mlmodel", "mlpackage", "llamafile",
+    ]
+
+    private static func isLocalPath(_ name: String) -> Bool {
+        if name.hasPrefix("/") || name.hasPrefix("~") || name.hasPrefix("./") || name.hasPrefix("../")
+            || name.contains("\\") {
+            return true
+        }
+        guard name.contains("/") else { return false }
+        return modelFileExtensions.contains((name as NSString).pathExtension.lowercased())
     }
 }
 
@@ -289,11 +304,15 @@ extension AppState {
                       lastSuccessAt: lastSuccessfulSyncAt)
     }
 
+    var skinUsageFilters: UsagePanelFilters {
+        UsagePanelFilters(sources: filters.sources, models: filters.models, hostnames: filters.hostnames)
+    }
+
     func skinUsage(at now: Date) -> SkinData.Usage {
         // Every read that ends counts, as for the new panel: a failed refresh
         // of figures already shown changes no other value an observer sees.
         _ = usageReadsFinished
-        let filters = modernPanel.usageFilters(self.filters, enabled: quotaCardProviders)
+        let filters = skinUsageFilters
         let range = currentQueryRange
         let loading = isLoadingData || isUsageReadPending
         let current = usageDisplaySnapshot(filters: filters, now: now)
@@ -325,7 +344,8 @@ extension AppState {
         )
         return SkinData.Usage(
             period: SkinData.Period(range, now: now),
-            filters: .init(tools: filters.sources.sorted(), models: filters.models.map(SkinData.scrubbed).sorted(),
+            // Names masked alike are one value here too, as in the options.
+            filters: .init(tools: filters.sources.sorted(), models: Set(filters.models.map(SkinData.scrubbed)).sorted(),
                            terminals: filters.hostnames.sorted()),
             options: options,
             loading: loading,
@@ -344,23 +364,26 @@ extension AppState {
         )
     }
 
-    func skinActivity(at now: Date) -> SkinData.Activity {
-        let filters = modernPanel.usageFilters(self.filters, enabled: quotaCardProviders)
+    func skinActivity(at now: Date, preview: Bool = false) -> SkinData.Activity {
+        let (activity, loading) = preview ? previewActivity : (self.activity, isLoadingActivity)
+        let filters = skinUsageFilters
         let period = UsagePlotGrid(dataRange: currentQueryRange, now: now, calendar: .current)
         // The new panel's activity slots; the period's own when usage has none.
         let grid = activityPlotGrid(filters: filters, now: now) ?? period
         let times = RecentUsageChart.activity(activity, grid: grid)
+        let coverageEnd = activity?.coverageEnd ?? .distantPast
         let summary = activity?.summary
         return SkinData.Activity(
-            loading: isLoadingActivity,
+            loading: loading,
             available: summary != nil,
             activeSeconds: summary?.activeSeconds,
             workSeconds: summary?.workSeconds,
             parallel: summary?.parallel,
             since: activity?.firstRecorded.map { max($0, period.bounds.start) },
             series: zip(grid.slots, times).map { slot, time in
-                SkinData.ActivityPoint(start: slot.start, end: slot.end,
-                                       activeSeconds: time?.activeSeconds, workSeconds: time?.workSeconds)
+                let covered = slot.start < coverageEnd ? time : nil
+                return SkinData.ActivityPoint(start: slot.start, end: slot.end,
+                                              activeSeconds: covered?.activeSeconds, workSeconds: covered?.workSeconds)
             }
         )
     }

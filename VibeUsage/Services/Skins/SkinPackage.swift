@@ -8,10 +8,13 @@ struct SkinInterface {
 
     /// What this app offers: the one source for checking a manifest's
     /// `interfaceVersion` / `requires` and for what a page is told
-    /// (`json(_:)`). v1's capabilities are the snapshot's field groups;
-    /// action names join with the actions.
+    /// (`json(_:)`). v1's capabilities are the snapshot's field groups and
+    /// the names of the actions that have shipped (`SkinAction.Name`, the
+    /// small store as `storage`).
     static let current = SkinInterface(
-        version: 1, capabilities: ["meta", "app", "account", "sync", "usage", "activity", "quota"]
+        version: 1,
+        capabilities: Set(["meta", "app", "account", "sync", "usage", "activity", "quota"]
+            + SkinAction.Name.allCases.map(\.capability))
     )
 }
 
@@ -51,6 +54,11 @@ enum SkinImportError: Error, Equatable, LocalizedError {
         case .reservedID: "内置皮肤不能被替换或删除"
         case .idMismatch: "清单 id 与已安装皮肤不符"
         }
+    }
+
+    /// One line for any failure to read a skin: the reason when it is ours.
+    static func reason(_ error: any Error) -> String {
+        (error as? SkinImportError)?.errorDescription ?? "包有问题"
     }
 }
 
@@ -95,12 +103,13 @@ struct SkinPackage {
         return Data(hash.finalize())
     }
 
-    func withNewID(interface: SkinInterface) throws -> SkinPackage {
+    func withNewID(nameSuffix: String = "", interface: SkinInterface) throws -> SkinPackage {
         guard let data = files["manifest.json"],
               var json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw SkinImportError.invalidManifest
         }
         json["id"] = UUID().uuidString.lowercased()
+        if !nameSuffix.isEmpty { json["name"] = manifest.name + nameSuffix }
         var copy = files
         copy["manifest.json"] = try JSONSerialization.data(
             withJSONObject: json, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]

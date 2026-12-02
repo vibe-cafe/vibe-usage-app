@@ -35,9 +35,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Web skins switched off: no 皮肤 page, no skin host, a saved choice ignored.
         let skinPanel = SkinFeature.isEnabled ? SkinPanel.live(appState: appState, updater: updaterViewModel) : nil
         // Before `initialize()`: a saved skin brings the new usage rules and their launch period.
-        if skinPanel != nil { appState.restoreSkinSelection() }
+        if let skinPanel {
+            appState.restoreSkinSelection()
+            SettingsWindowController.shared.skinPanel = skinPanel
+        }
         appState.initialize()
-        SettingsWindowController.shared.skinPanel = skinPanel
         menuBarController = MenuBarController(appState: appState, updaterViewModel: updaterViewModel,
                                               skinPanel: skinPanel)
         if let skinPanel { Task { await skinPanel.start() } }

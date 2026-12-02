@@ -129,6 +129,276 @@ final class SkinWebKitTests: XCTestCase {
         XCTAssertEqual(second["replaced"] as? Bool, true)
     }
 
+    /// #194 with real calls: a skin's own script gets a frozen receipt for
+    /// each action, a cooldown too (#197); nothing opens the browser at
+    /// start-up, in an update callback (refused by the bridge although a
+    /// press is fresh), from a subframe, after a reload, after the panel
+    /// closed or after falling back. The press is the stand-in's;
+    /// `SkinInputMonitorTests` covers the real one.
+    func testActionsAnswerRealCallsWithReceipts() async throws {
+        let domain = TestPreferences.makeDomain("SkinWebKitActions")
+        defer { TestPreferences.remove(domain) }
+        let state = AppState(
+            initialConfig: VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test"), loadConfig: { nil },
+            usageFetcher: { _, _, _ in throw URLError(.notConnectedToInternet) },
+            activityFetcher: { _, _, _, _, _ in throw URLError(.notConnectedToInternet) },
+            quotaDefaults: UserDefaults(suiteName: domain)!,
+            interfaceStyle: InterfaceStylePreference(domain: domain, rollout: .externalTest))
+        var syncs = 0
+        state.runSync = {
+            syncs += 1
+            return (.failure(.timeout), nil)
+        }
+        let skin = directory.appending(path: "ActionSkin")
+        try FileManager.default.createDirectory(at: skin, withIntermediateDirectories: true)
+        try Data("""
+            {"id":"test.actions","name":"Actions","author":"Test","version":"1","interfaceVersion":1,
+             "entry":"index.html","width":360,"height":420}
+            """.utf8).write(to: skin.appending(path: "manifest.json"))
+        try Data("""
+            <title>actions</title><script>
+            window.receipts = [];
+            const keep = (label, promise) => promise.then(r => receipts.push([label, r.ok, r.reason ?? null, Object.isFrozen(r)]));
+            keep('start openWeb', vibeUsage.action('openWeb', {id: 'dashboard'}));
+            keep('start resizeHeight', vibeUsage.action('resizeHeight', {height: 300}));
+            vibeUsage.onUpdate(() => {
+              keep('update openWeb', vibeUsage.action('openWeb', {id: 'dashboard'}));
+              keep('update resizeHeight', vibeUsage.action('resizeHeight', {height: 300}));
+            });
+            </script>
+            """.utf8).write(to: skin.appending(path: "index.html"))
+        let library = SkinLibrary(root: directory.appending(path: "Library"), builtIns: ["test.actions": skin], interface: .current)
+        let input = StubSkinInput()
+        var opened: [URL] = []
+        let instant = ContinuousClock.now
+        let panel = SkinPanel(appState: state, library: library, host: try SkinWebKitFixture.makeHost(in: directory),
+                              appearance: { .dark }, inputSource: input, openURL: { opened.append($0) }, now: { instant })
+        await panel.refreshList()
+        panel.select("test.actions")
+        panel.panelWillOpen()
+        defer { panel.panelDidClose() }
+        try await Self.wait { panel.phase == .ready }
+        let view = try XCTUnwrap(panel.surface?.view as? WKWebView)
+        func run(_ script: String) async throws -> Any? {
+            try await view.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page)
+        }
+        func receipts() async throws -> [[Any]] { try await run("return receipts;") as? [[Any]] ?? [] }
+        func call(_ name: String, _ args: String = "undefined") async throws -> [String: Any] {
+            let reply = try await run("const r = await vibeUsage.action('\(name)', \(args)); return {...r, frozen: Object.isFrozen(r)};")
+            return try XCTUnwrap(reply as? [String: Any])
+        }
+        func expect(_ reply: [String: Any], _ reason: String?, line: UInt = #line) {
+            XCTAssertEqual(reply["ok"] as? Bool, reason == nil, line: line)
+            XCTAssertEqual(reply["reason"] as? String, reason, line: line)
+            XCTAssertEqual(reply["frozen"] as? Bool, true, line: line)
+        }
+
+        // Start-up and the first update: the size is taken, nothing opens.
+        var seen: [[Any]] = []
+        try await Self.wait { seen = (try? await receipts()) ?? []; return seen.count >= 4 }
+        XCTAssertEqual(seen.map { "\($0[0]) \($0[1]) \($0[2])" },
+                       ["start openWeb 0 needsUserActivation", "start resizeHeight 1 <null>",
+                        "update openWeb 0 needsUserActivation", "update resizeHeight 1 <null>"])
+        XCTAssertTrue(seen.allSatisfy { $0[3] as? Bool == true })
+        try await Self.wait { panel.size == CGSize(width: 360, height: 300) }
+
+        // A fresh press: refused inside an update callback, accepted once right after it.
+        input.send(.pressed)
+        panel.dataDidChange()
+        try await Self.wait { ((try? await receipts()) ?? []).count >= 6 }
+        let inUpdate = try await receipts().last { $0[0] as? String == "update openWeb" }?[2] as? String
+        XCTAssertEqual(inUpdate, "needsUserActivation")
+        XCTAssertTrue(opened.isEmpty)
+        expect(try await call("openWeb", "{id: 'leaderboard'}"), nil)
+        XCTAssertEqual(opened, [URL(string: "https://example.test/rank")!])
+        expect(try await call("openWeb", "{id: 'dashboard'}"), "needsUserActivation")
+        expect(try await call("renameSkin"), "unknownAction")
+        expect(try await call("openWeb", "{id: 'https://example.invalid'}"), "invalidArgs")
+        expect(try await call("resizeHeight", "{height: () => 500}"), "invalidArgs")
+
+        // The app checks again what the bridge would: posting past it changes nothing.
+        let bypass = try await run("""
+            return await webkit.messageHandlers.\(SkinBridge.channel).postMessage({name: 'openWeb', args: {id: 'dashboard'}});
+            """) as? [String: Any]
+        XCTAssertEqual(bypass?["reason"] as? String, "needsUserActivation")
+        // A child frame sees the channel too, but is not the main frame.
+        let child = try await run("""
+            const frame = document.createElement('iframe');
+            document.body.appendChild(frame);
+            const channel = frame.contentWindow.webkit.messageHandlers.\(SkinBridge.channel);
+            return await channel.postMessage({name: 'resizeHeight', args: {height: 500}});
+            """) as? [String: Any]
+        XCTAssertEqual(child?["reason"] as? String, "unavailable")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(panel.size, CGSize(width: 360, height: 300))
+
+        // The same press for another action; then a new press within the cooldown.
+        expect(try await call("syncUsage"), nil)
+        input.send(.pressed)
+        expect(try await call("syncUsage"), "cooldown")
+        try await Self.wait { syncs == 1 }
+
+        // Changing only the fragment stays in the same document; another path or query does not.
+        expect(try await call("resizeHeight", "(history.replaceState(null, '', '#settings'), {height: 310})"), nil)
+        try await Self.wait { panel.size == CGSize(width: 360, height: 310) }
+        expect(try await call("resizeHeight", "(history.pushState(null, '', '#ranks'), {height: 300})"), nil)
+        expect(try await call("resizeHeight", "(history.pushState(null, '', '?tab=1'), {height: 320})"), "unavailable")
+        expect(try await call("resizeHeight", "(history.pushState(null, '', 'other.html'), {height: 320})"), "unavailable")
+        _ = try await run("history.replaceState(null, '', location.pathname.replace('other.html', 'index.html')); return 0;")
+        try await Self.wait { panel.size == CGSize(width: 360, height: 300) }
+
+        // The page reloads itself right after a press: its new document starts with none.
+        input.send(.pressed)
+        _ = try await run("window.before = true; setTimeout(() => location.reload(), 0); return 0;")
+        try await Self.wait { (try? await run("return window.before === undefined && receipts.length >= 2;")) as? Bool == true }
+        let restarted = try await receipts().first.map { "\($0[0]) \($0[2])" }
+        XCTAssertEqual(restarted, "start openWeb needsUserActivation")
+
+        // After the panel closed, with a press just before.
+        input.send(.pressed)
+        panel.panelDidClose()
+        expect(try await call("openWeb", "{id: 'dashboard'}"), "unavailable")
+
+        // Falling back for this open keeps the choice; the old page can do nothing more.
+        panel.panelWillOpen()
+        expect(try await call("useDefaultPanel"), nil)
+        XCTAssertEqual(panel.phase, .base)
+        XCTAssertEqual(state.selectedSkinID, "test.actions")
+        input.send(.pressed)
+        expect(try await call("openWeb", "{id: 'dashboard'}"), "unavailable")
+        XCTAssertEqual(opened.count, 1)
+    }
+
+    /// #196 with real calls: `vibeUsage.storage` keeps JSON values per
+    /// skin across the skin's views, tells a page when a value does not fit
+    /// and refuses what JSON cannot hold; every answer is a frozen receipt.
+    /// A skin made with 「新建皮肤」 runs and keeps its choice there.
+    func testSmallStoreRoundTripsThroughTheRealBridge() async throws {
+        let domain = TestPreferences.makeDomain("SkinWebKitStorage")
+        defer { TestPreferences.remove(domain) }
+        let state = AppState(
+            initialConfig: VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test"), loadConfig: { nil },
+            usageFetcher: { _, _, _ in throw URLError(.notConnectedToInternet) },
+            activityFetcher: { _, _, _, _, _ in throw URLError(.notConnectedToInternet) },
+            quotaDefaults: UserDefaults(suiteName: domain)!,
+            interfaceStyle: InterfaceStylePreference(domain: domain, rollout: .externalTest))
+        let library = SkinLibrary(root: directory.appending(path: "Library"),
+                                  builtIns: BuiltInSkins.folders(includingFixtures: true), interface: .current)
+        let panel = SkinPanel(appState: state, library: library, host: try SkinWebKitFixture.makeHost(in: directory),
+                              appearance: { .dark }, storage: SkinStorage(root: directory.appending(path: "Storage")),
+                              revealInFinder: { _ in })
+        let skins = BuiltInSkins.fixtures.keys.sorted()
+        await panel.refreshList()
+        defer { panel.panelDidClose() }
+        func show(_ id: String) async throws {
+            panel.panelDidClose()
+            panel.select(id)
+            panel.panelWillOpen()
+            try await Self.wait { panel.phase == .ready }
+        }
+        func call(_ expression: String) async throws -> String {
+            let view = try XCTUnwrap(panel.surface?.view as? WKWebView)
+            let reply = try await view.callAsyncJavaScript(
+                "const r = await \(expression); return JSON.stringify([r, Object.isFrozen(r)]);",
+                arguments: [:], in: nil, contentWorld: .page)
+            let text = try XCTUnwrap(reply as? String)
+            XCTAssertTrue(text.hasSuffix(",true]"), "frozen: \(text)")
+            return String(text.dropFirst().dropLast(6))
+        }
+        func expect(_ expression: String, _ receipt: String, line: UInt = #line) async throws {
+            let answer = try await call(expression)
+            XCTAssertEqual(answer, receipt, line: line)
+        }
+
+        try await show(skins[0])
+        try await expect("vibeUsage.storage.get('unit')", #"{"ok":true,"value":null}"#)
+        try await expect("vibeUsage.storage.set('unit', {currency: 'cny', n: [1.5, true, null]})", #"{"ok":true}"#)
+        try await expect("vibeUsage.storage.get('unit')", #"{"ok":true,"value":{"currency":"cny","n":[1.5,true,null]}}"#)
+        // What JSON.stringify makes of it: a date becomes its text; undefined and a cycle are refused.
+        try await expect("vibeUsage.storage.set('when', new Date(0))", #"{"ok":true}"#)
+        try await expect("vibeUsage.storage.get('when')", #"{"ok":true,"value":"1970-01-01T00:00:00.000Z"}"#)
+        try await expect("vibeUsage.storage.set('unit', undefined)", #"{"ok":false,"reason":"invalidArgs"}"#)
+        try await expect("(() => { const c = {}; c.c = c; return vibeUsage.storage.set('unit', c); })()", #"{"ok":false,"reason":"invalidArgs"}"#)
+        // null removes a key; one byte beyond the full JSON object is refused.
+        try await expect("vibeUsage.storage.set('when', null)", #"{"ok":true}"#)
+        try await expect("vibeUsage.storage.set('unit', null)", #"{"ok":true}"#)
+        let length = SkinStorage.limit - #"{"k":""}"#.utf8.count
+        try await expect("vibeUsage.storage.set('k', 'a'.repeat(\(length)))", #"{"ok":true}"#)
+        try await expect("vibeUsage.storage.set('k', 'a'.repeat(\(length + 1)))", #"{"ok":false,"reason":"storageFull"}"#)
+        let kept = try await call("vibeUsage.storage.get('k').then(r => Object.freeze({ok: r.ok, length: r.value.length}))")
+        XCTAssertEqual(kept, #"{"ok":true,"length":\#(length)}"#)
+
+        // Another skin has its own store; the first one's survives its view.
+        try await show(skins[1])
+        try await expect("vibeUsage.storage.get('k')", #"{"ok":true,"value":null}"#)
+        try await show(skins[0])
+        let again = try await call("vibeUsage.storage.get('k').then(r => Object.freeze({ok: r.ok, length: r.value.length}))")
+        XCTAssertEqual(again, kept)
+
+        // The template: clicking the amount switches to yuan and the store keeps it.
+        let before = Set(panel.skins.map(\.id))
+        await panel.createSkin()
+        let created = try XCTUnwrap(panel.skins.first { !before.contains($0.id) })
+        try await show(created.id)
+        try await expect("vibeUsage.storage.get('currency')", #"{"ok":true,"value":null}"#)
+        try await expect("(document.getElementById('cost').click(), vibeUsage.storage.get('currency'))",
+                         #"{"ok":true,"value":"cny"}"#)
+        let view = try XCTUnwrap(panel.surface?.view as? WKWebView)
+        XCTAssertEqual(view.title, "新皮肤")
+    }
+
+    private static func wait(timeout: Duration = .seconds(10), _ condition: () async -> Bool) async throws {
+        let end = ContinuousClock.now + timeout
+        while ContinuousClock.now < end {
+            if await condition() { return }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTFail("Timed out")
+        throw SkinWebKitFixture.FixtureError.title(nil)
+    }
+
+    /// #200: show the copied example and the reference skin in verified preview surfaces.
+    /// An optional first AI output (folder or ZIP) can run against the same fictional $12.50.
+    func testAuthorGuidePreviewRendersTheSharedExample() async throws {
+        let host = try SkinWebKitFixture.makeHost(in: directory)
+        let library = SkinLibrary(root: directory.appending(path: "Library"),
+                                  builtIns: BuiltInSkins.folders(includingFixtures: false), interface: .current)
+        let example = try await CopiedSkinGuide.importExample(into: library, at: directory.appending(path: "Example"))
+        let payload = try SkinInterface.current.json(SkinAuthorGuide.example)
+        func preview(_ package: SkinPackage) async throws -> SkinSurface {
+            let surface = try await host.prepare()
+            var ready = false
+            surface.onPageEvent = { if $0 == .ready { ready = true } }
+            try surface.show(package, preview: true)
+            try await Self.wait { ready }
+            surface.deliver(payload)
+            try await Self.wait {
+                (try? await surface.webView.evaluateJavaScript("vibeUsage.data !== null") as? Bool) == true
+            }
+            return surface
+        }
+
+        let sample = try await preview(example)
+        let cost = try await sample.webView.evaluateJavaScript("document.querySelector('output').innerText")
+        XCTAssertEqual(cost as? String, "$12.50")
+
+        let reference = try await preview(library.load(AllDataSkin.id))
+        let shown = try await reference.webView.evaluateJavaScript("""
+            JSON.stringify(Array.from(document.querySelectorAll('#rows tr[data-path]'),
+              row => [row.cells[0].innerText, JSON.parse(row.cells[1].innerText)]))
+            """)
+        let rows = try AllDataSkin.rows(XCTUnwrap(shown as? String))
+        XCTAssertNil(AllDataSkin.mismatch(rows, payload))
+
+        if let path = ProcessInfo.processInfo.environment["VIBE_USAGE_TEST_SKIN_GUIDE_PACKAGE"] {
+            let result = try await library.importSkin(at: URL(fileURLWithPath: path))
+            guard case .installed(let manifest) = result else { return XCTFail("Expected a new skin id") }
+            let firstOutput = try await preview(library.load(manifest.id))
+            let body = try await firstOutput.webView.evaluateJavaScript("document.body.innerText")
+            XCTAssertTrue(try XCTUnwrap(body as? String).contains("$12.50"))
+        }
+    }
+
     /// #193: the shipped 「全部数据（开发参考）」 skin, loaded by the panel
     /// through the real host, draws one row per field of the snapshot it was
     /// pushed, with its value, in each of the six states.
@@ -173,6 +443,194 @@ final class SkinWebKitTests: XCTestCase {
             panel.select(nil)
         }
         await states.finish()
+    }
+
+    /// #197: the 「全部数据」 skin has one button per action, each showing
+    /// the receipt its call got. `quit` and `useDefaultPanel` are pressed by
+    /// hand in a real window only.
+    func testAllDataSkinHasAButtonForEachActionAndShowsItsReceipt() async throws {
+        let domain = TestPreferences.makeDomain("SkinWebKitAllDataActions")
+        defer { TestPreferences.remove(domain) }
+        let state = AppState(
+            initialConfig: VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test"), loadConfig: { nil },
+            usageFetcher: { _, _, _ in throw URLError(.notConnectedToInternet) },
+            activityFetcher: { _, _, _, _, _ in throw URLError(.notConnectedToInternet) },
+            quotaDefaults: UserDefaults(suiteName: domain)!,
+            interfaceStyle: InterfaceStylePreference(domain: domain, rollout: .externalTest))
+        var syncs = 0
+        state.runSync = {
+            syncs += 1
+            return (.failure(.timeout), nil)
+        }
+        let input = StubSkinInput()
+        var opened: [URL] = [], settings: [SettingsDestination] = [], updateChecks = 0, quits = 0
+        /// Sparkle's offer, changed by the test after the panel captured it.
+        final class Offer { var version: String? }
+        let offer = Offer()
+        let instant = ContinuousClock.now
+        let library = SkinLibrary(root: directory.appending(path: "Library"),
+                                  builtIns: BuiltInSkins.folders(includingFixtures: false), interface: .current)
+        let panel = SkinPanel(appState: state, library: library, host: try SkinWebKitFixture.makeHost(in: directory),
+                              updateVersion: { offer.version }, appearance: { .dark }, inputSource: input,
+                              openURL: { opened.append($0) }, openSettings: { settings.append($0) },
+                              checkForUpdates: { updateChecks += 1 }, quit: { quits += 1 }, now: { instant },
+                              storage: SkinStorage(root: directory.appending(path: "Storage")))
+        await panel.refreshList()
+        panel.select(AllDataSkin.id)
+        panel.panelWillOpen()
+        defer { panel.panelDidClose() }
+        try await Self.wait { panel.phase == .ready }
+        let view = try XCTUnwrap(panel.surface?.view as? WKWebView)
+        func run(_ script: String) async throws -> Any? {
+            try await view.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page)
+        }
+
+        let names = try await run("return [...document.querySelectorAll('.action')].map(row => row.dataset.action);")
+        XCTAssertEqual(names as? [String], SkinAction.Name.allCases.map(\.rawValue))
+        /// Presses `name`'s button (a script click, with the stand-in's press) and returns what its row shows.
+        func press(_ name: String) async throws -> String? {
+            input.send(.pressed)
+            _ = try await run("const row = document.querySelector('[data-action=\"\(name)\"]');"
+                + "row.querySelector('output').textContent = ''; row.querySelector('button').click(); return 0;")
+            var shown = ""
+            try await Self.wait {
+                shown = (try? await run("return document.querySelector('[data-action=\"\(name)\"] output').textContent;")) as? String ?? ""
+                return !shown.isEmpty
+            }
+            return shown
+        }
+        let receipts: [(String, String)] = [
+            ("resizeHeight", "ok"), ("openWeb", "ok"), ("setPeriod", "ok"), ("setFilters", "ok"), ("syncUsage", "ok"),
+            // The default selection (Codex, Claude); no quota coordinator runs in this test.
+            ("refreshQuotas", "ok"), ("openSettings", "ok"), ("checkForUpdates", "unavailable"),
+            ("storage.get", #"{"ok":true,"value":null}"#), ("storage.set", "ok"),
+            ("storage.get", #"{"ok":true,"value":"cny"}"#),
+        ]
+        for (name, receipt) in receipts {
+            let shown = try await press(name)
+            XCTAssertEqual(shown, receipt, name)
+        }
+        offer.version = "9.9.9"
+        let offered = try await press("checkForUpdates")
+        XCTAssertEqual(offered, "ok")
+        // Arguments that are not JSON go as they are; the app answers.
+        _ = try await run("document.querySelector('[data-action=\"openSettings\"] input').value = 'billing'; return 0;")
+        let refused = try await press("openSettings")
+        XCTAssertEqual(refused, "invalidArgs")
+
+        try await Self.wait { panel.size == CGSize(width: 520, height: 640) && syncs == 1 }
+        XCTAssertEqual(opened, [URL(string: "https://example.test/usage")!])
+        XCTAssertEqual(settings, [.page(.sync)])
+        XCTAssertEqual(state.timeRange, .sevenDays)
+        XCTAssertEqual(updateChecks, 1)
+        XCTAssertEqual(quits, 0)
+        XCTAssertEqual(panel.phase, .ready)
+    }
+
+    func testEntryWithFragmentSetDuringStartupBecomesReady() async throws {
+        let shown = try await showSkin(page: """
+            <!doctype html><script>
+            history.replaceState(null, '', '#settings');
+            vibeUsage.onUpdate(() => { document.title = location.hash; });
+            </script>
+            """)
+        defer { shown.close() }
+        try await Self.wait { shown.panel.phase == .ready || shown.panel.showsFailureNotice }
+        XCTAssertEqual(shown.panel.phase, .ready)
+        let view = try XCTUnwrap(shown.panel.surface?.view as? WKWebView)
+        try await SkinWebKitFixture.waitForTitle("#settings", in: view)
+    }
+
+    func testPreviewReportsPackageLinesAndRepairsTheInstalledCopy() async throws {
+        let f = SkinManageFixture()
+        defer { f.clean() }
+        let source = try f.source(entry: """
+            <script>
+            throw Error('inline sentinel');
+            </script>
+            <script src="render.js"></script>
+            <script src="data:text/javascript,void(0)"></script>
+            <script>vibeUsage.onUpdate(async () => {
+              document.title = (await vibeUsage.action('syncUsage')).reason;
+            });</script>
+            """)
+        try Data("\n\nthrow Error('external sentinel');".utf8).write(to: source.appending(path: "pages/render.js"))
+        let panel = SkinPanel(appState: f.state, library: f.panel.library,
+                              host: try SkinWebKitFixture.makeHost(in: directory), storage: f.storage)
+        await panel.importSkin(at: source)
+        let manifest = try XCTUnwrap(panel.skins.first { $0.id == "sample" })
+        let preview = try XCTUnwrap(panel.preview(manifest))
+        defer { preview.close() }
+        preview.showWindow()
+        // Closing Settings leaves preview as an activation target.
+        ActivationCoordinator.shared.windowDidOpen(.settings)
+        ActivationCoordinator.shared.windowDidClose(.settings)
+        XCTAssertFalse(ActivationCoordinator.shared.canPresentDashboard(for: .reopen))
+        try await Self.wait { preview.ready && preview.issues.contains { $0.kind == .action } }
+        let page = try XCTUnwrap(preview.surface?.view as? WKWebView)
+        try await SkinWebKitFixture.waitForTitle("unavailable", in: page)
+        XCTAssertTrue(preview.issues.contains { $0.kind == .script && $0.path == "pages/index.html" && $0.line == 2 })
+        XCTAssertTrue(preview.issues.contains { $0.kind == .script && $0.path == "pages/render.js" && $0.line == 3 })
+        XCTAssertTrue(preview.issues.contains { $0.kind == .policy && $0.detail.contains("script-src") && $0.detail.contains("data") })
+        XCTAssertTrue(preview.issues.contains { $0.kind == .action && $0.detail == "syncUsage" })
+        _ = try await page.evaluateJavaScript("location.href='forbidden.html?project=SecretProject&tokens=987654'; void 0")
+        try await Self.wait { preview.issues.contains { $0.kind == .navigation && $0.detail.contains("SecretProject") } }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        preview.copyIssues(to: board)
+        let copied = try XCTUnwrap(board.string(forType: .string))
+        XCTAssertTrue(copied.contains("pages/render.js · 第 3 行"))
+        for sentinel in ["sentinel", "SecretProject", "987654", "forbidden.html", "syncUsage", "vuskin:"] {
+            XCTAssertFalse(copied.contains(sentinel))
+        }
+        let installed = await panel.library.folder(for: manifest.id).appending(path: manifest.entry)
+        try Data("<title>修好</title>".utf8).write(to: installed, options: .atomic)
+        try await Self.wait { preview.ready && (preview.surface?.view as? WKWebView)?.title == "修好" }
+        XCTAssertTrue(preview.issues.isEmpty)
+        let fixed = try XCTUnwrap(preview.surface?.view as? WKWebView)
+        _ = try await fixed.evaluateJavaScript("history.replaceState(null, '', '#section'); location.reload()")
+        try await Self.wait { preview.issues.contains { $0.kind == .navigation } }
+        XCTAssertTrue(preview.ready && panel.surface == nil)
+        try Data("<script>history.pushState(null,'','other.html')</script>".utf8).write(to: installed)
+        try await Self.wait { preview.issues.contains { $0.kind == .timeout } }
+        XCTAssertNil(preview.surface)
+        XCTAssertFalse(panel.unsupported)
+    }
+
+    func testEditInstalledPreviewByHand() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["VIBE_USAGE_TEST_SKIN_PREVIEW_BY_HAND"] == "1",
+                          "Set VIBE_USAGE_TEST_SKIN_PREVIEW_BY_HAND=1 for the Finder and focus check.")
+        let f = SkinManageFixture()
+        defer { f.clean() }
+        let source = try f.source("预览手测", manifest: ["name": "预览手测"], entry: """
+            <h2>预览手测</h2><p id="usage"></p>
+            <script>
+            vibeUsage.onUpdate(data => usage.textContent = data.usage.period.id);
+            throw Error("删掉这一行，然后保存");
+            </script>
+            """)
+        let panel = SkinPanel(appState: f.state, library: f.panel.library,
+                              host: try SkinWebKitFixture.makeHost(in: directory), storage: f.storage)
+        let settings = SettingsWindowController.shared
+        settings.skinPanel = panel
+        defer { settings.skinPanel = nil; panel.closePreview("sample") }
+        let updater = UpdaterViewModel()
+        settings.show(appState: f.state, updaterViewModel: updater, destination: .page(.skins))
+        let settingsWindow = try XCTUnwrap(NSApp.keyWindow)
+        defer { if settingsWindow.isVisible { settingsWindow.close() } }
+        NSWorkspace.shared.activateFileViewerSelecting([source])
+        print("把 Finder 选中的文件夹拖进皮肤页，点 ⋯ → 预览。再用 ⋯ → 在 Finder 中显示，关闭设置，用编辑器删掉已安装副本 pages/index.html 的 throw 行，保存，再点回预览。")
+        try await Self.wait(timeout: .seconds(180)) { panel.previews["sample"]?.issues.contains { $0.kind == .script } == true }
+        let preview = try XCTUnwrap(panel.previews["sample"])
+        try await Self.wait(timeout: .seconds(180)) { !settingsWindow.isVisible && !NSApp.isActive }
+        try await Self.wait(timeout: .seconds(180)) {
+            preview.ready && preview.issues.isEmpty && NSApp.isActive && preview.surface?.view.window?.isKeyWindow == true
+        }
+        let menu = MenuBarController(appState: f.state, updaterViewModel: updater, skinPanel: panel)
+        menu.presentPanel(for: .activation)
+        XCTAssertFalse(ActivationCoordinator.shared.canPresentDashboard(for: .reopen))
+        XCTAssertTrue(preview.surface?.view.window?.isKeyWindow == true)
+        XCTAssertNil(f.state.selectedSkinID)
     }
 
     /// #195, the real heartbeat: it runs in a world of its own but on the

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SwiftUI
 
@@ -130,6 +131,7 @@ final class AppState {
     }
     private let usageCache = RangeReadCache<UsageQueryRange, UsageResponse>()
     private let activityCache = RangeReadCache<ActivityQuery, ActivityReport>()
+    private var activityCacheRevision: UInt = 0
     @ObservationIgnored var usageNow: () -> Date = Date.init
     private var cacheDay: Date?
     private var lastPrefetchOpen: Date?
@@ -148,6 +150,7 @@ final class AppState {
     private(set) var usageReadsFinished: UInt = 0
     /// The range the newest usage read asked for (nil after an account change).
     private var attemptedUsageRange: UsageQueryRange?
+    private var failedClassicRange: UsageQueryRange?
 
     /// The selected period has not been asked for yet: it just changed and
     /// its read follows in a task, or the day rolled over. Cards treat this
@@ -160,7 +163,7 @@ final class AppState {
     /// The latest finished read of the selected period failed (modern usage
     /// rules; figures from an earlier success may still be shown).
     var usageReadFailed: Bool {
-        usageCache.lastReadFailed(for: currentQueryRange)
+        usesModernUsageRules ? usageCache.lastReadFailed(for: currentQueryRange) : failedClassicRange == currentQueryRange
     }
 
     var isInitialDataLoad: Bool {
@@ -178,6 +181,18 @@ final class AppState {
     var chartMode: ChartMode = .token
     var filters: FilterState = .init() {
         didSet { reloadActivityIfFiltersChanged() }
+    }
+
+    /// A fallback shows the native panel even while a skin is selected.
+    /// Switching surfaces can restore a matching report without starting a read.
+    var skinOwnsPanel = false {
+        didSet {
+            guard oldValue != skinOwnsPanel, let range = activityRange, let lastActivityFilterItems else { return }
+            let query = ActivityQuery(range: range, items: activityFilters.activityQueryItems)
+            guard query.items != lastActivityFilterItems else { return }
+            showCachedActivity(for: query)
+            modernActivityTask = activityCache.inFlight(for: query)
+        }
     }
 
     /// Compare the actual server parameters, including those of a pending read.
@@ -548,6 +563,14 @@ final class AppState {
     private var config: VibeUsageConfig?
     private let loadConfig: () -> VibeUsageConfig?
     var usageServer: UsageServer { UsageServer(config?.apiUrl) }
+    /// A failed readback after linking cannot identify which account owns a skin's store.
+    private(set) var skinStorageScopeKnown = true
+    /// A one-way tag of the linked key and its server, never either value:
+    /// it changes exactly when `usageAccount` would (skins' small store, #196).
+    var accountFingerprint: String {
+        let tag = SHA256.hash(data: Data(((config?.apiKey ?? "") + "\n" + usageServer.baseURL).utf8))
+        return tag.map { String(format: "%02x", $0) }.joined()
+    }
     private let usageFetcher: (UsageServer, String, UsageQueryRange) async throws -> UsageResponse
     /// Server, key, range, filters, and whether to ask for hour periods.
     private let activityFetcher: (UsageServer, String, UsageQueryRange, FilterState, Bool) async throws -> UsageActivity
@@ -747,7 +770,10 @@ final class AppState {
         }
     }
 
-    func applyConfig(_ latest: VibeUsageConfig?) {
+    func applyConfig(_ latest: VibeUsageConfig?, skinStorageScopeKnown: Bool = true) {
+        if self.skinStorageScopeKnown != skinStorageScopeKnown {
+            self.skinStorageScopeKnown = skinStorageScopeKnown
+        }
         if latest == nil || config?.apiKey != latest?.apiKey || usageServer != UsageServer(latest?.apiUrl) {
             // A pending response or cached dashboard belongs to the previous account/server.
             usageFetchGeneration &+= 1
@@ -764,6 +790,7 @@ final class AppState {
             hasAnyData = false
             loadedUsageRange = nil
             attemptedUsageRange = nil
+            failedClassicRange = nil
             buckets = []
             usageNames = nil
         }
@@ -788,7 +815,8 @@ final class AppState {
         cfg.apiUrl = server.baseURL
         saveConfig(cfg)
 
-        applyConfig(loadConfig())
+        let saved = loadConfig()
+        applyConfig(saved, skinStorageScopeKnown: saved != nil)
         if isConfigured {
             startScheduler()
         }
@@ -981,23 +1009,19 @@ final class AppState {
                                     display: Bool, onOpen: Bool = false) -> Task<Void, Never>? {
         let filters = activityFilters
         let query = ActivityQuery(range: range, items: filters.activityQueryItems)
-        if display {
-            activityTask?.cancel()
-            activityTask = nil
-            activity = activityCache[query]
-            activityRange = range
-            lastActivityFilterItems = query.items
-        }
+        if display { showCachedActivity(for: query) }
         let start = range.start(at: usageNow())
         let hourly = activityIsHourly(range)
         let task = activityCache.read(query, reuseFor: interval, debounceFailure: onOpen, now: usageNow) {
             [server = usageServer] in
             await self.waitForLaunchNetwork()
             try Task.checkCancellation()
+            let coverageEnd = self.usageNow()
             let result = try await self.activityFetcher(server, key, range, filters, hourly)
-            return ActivityReport(result, rangeStart: start, hourly: hourly)
+            return ActivityReport(result, rangeStart: start, hourly: hourly, coverageEnd: coverageEnd)
         } finished: { [weak self] report in
             guard let self else { return }
+            self.activityCacheRevision &+= 1
             self.expireHourlyResults()
             guard self.activityRange == range,
                   self.lastActivityFilterItems == query.items else { return }
@@ -1006,6 +1030,14 @@ final class AppState {
         }
         if display { modernActivityTask = task }
         return task
+    }
+
+    private func showCachedActivity(for query: ActivityQuery) {
+        activityTask?.cancel()
+        activityTask = nil
+        activity = activityCache[query]
+        activityRange = query.range
+        lastActivityFilterItems = query.items
     }
 
     private func openModernUsage() -> Task<Void, Never>? {
@@ -1093,6 +1125,7 @@ final class AppState {
             let response = try await usageFetcher(usageServer, apiKey, queryRange)
             guard generation == usageFetchGeneration else { return }
             withAnimation(.easeInOut(duration: 0.25)) {
+                failedClassicRange = nil
                 buckets = response.buckets
                 hasAnyData = response.hasAnyData
                 loadedUsageRange = queryRange
@@ -1101,6 +1134,7 @@ final class AppState {
         } catch {
             guard generation == usageFetchGeneration else { return }
             // Silently fail — dashboard shows stale data or empty state
+            failedClassicRange = queryRange
             print("Failed to fetch usage data: \(error)")
         }
     }
@@ -1109,8 +1143,22 @@ final class AppState {
     /// The server computes the union and accepts no model parameter.
     private var activityFilters: FilterState {
         guard usesModernUsageRules else { return filters }
-        let effective = modernPanel.usageFilters(filters, enabled: quotaCardProviders)
+        let effective = skinOwnsPanel ? skinUsageFilters : modernPanel.usageFilters(filters, enabled: quotaCardProviders)
         return FilterState(sources: effective.sources, hostnames: effective.hostnames)
+    }
+
+    /// The preview has no read of its own. Prefer the displayed report when its
+    /// actual query matches, otherwise look up the manual selection in memory.
+    var previewActivity: (report: ActivityReport?, loading: Bool) {
+        let range = currentQueryRange
+        let manual = FilterState(sources: filters.sources, hostnames: filters.hostnames)
+        let query = ActivityQuery(range: range, items: manual.activityQueryItems)
+        if activityRange == range, lastActivityFilterItems == query.items {
+            return (activity, activity == nil && isLoadingActivity)
+        }
+        _ = activityCacheRevision
+        let report = activityCache[query]
+        return (report, report == nil && activityCache.inFlight(for: query) != nil)
     }
 
     /// Hour periods for today and the rolling day; in the new panel also for
@@ -1137,9 +1185,10 @@ final class AppState {
             guard let self else { return }
             await self.waitForLaunchNetwork()
             guard !Task.isCancelled else { return }
+            let coverageEnd = self.usageNow()
             let result = try? await self.activityFetcher(server, key, range, filters, hourly)
             guard !Task.isCancelled else { return }
-            self.activity = result.map { ActivityReport($0, rangeStart: start, hourly: hourly) }
+            self.activity = result.map { ActivityReport($0, rangeStart: start, hourly: hourly, coverageEnd: coverageEnd) }
             self.activityTask = nil
         }
     }

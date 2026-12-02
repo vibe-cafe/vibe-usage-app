@@ -71,13 +71,32 @@ struct LockdownSample: Hashable, Sendable {
 
 /// What one group saw for one sample.
 struct LockdownObservation: Equatable, Sendable {
-    /// Connections, datagrams, system hand-offs, visible menu items or an enabled preview at the target.
+    /// TCP connections, system hand-offs, visible menu items or an enabled preview at the target.
     var arrivals = 0
     /// The page reported reaching this sample's code (or the menu opened, or the readback was taken).
     var executed = false
     /// The page's feature probe found the API missing (`typeof … === 'undefined'`). Only the control's
     /// probe counts: the locked page masks some of these APIs on purpose.
     var unsupported = false
+
+    private(set) var udpDatagrams = 0
+    private(set) var quicInitials = 0
+
+    mutating func recordDatagram(_ bytes: ArraySlice<UInt8>) {
+        udpDatagrams += 1
+        // A client Initial needs a 1200-byte datagram. The long-header type differs in QUIC v1 and v2.
+        guard bytes.count >= 1200 else { return }
+        let header = bytes[bytes.startIndex] & 0xf0
+        let version = bytes.dropFirst().prefix(4)
+        if (header == 0xc0 && version.elementsEqual([0, 0, 0, 1])) ||
+            (header == 0xd0 && version.elementsEqual([0x6b, 0x33, 0x43, 0xcf])) {
+            quicInitials += 1
+        }
+    }
+
+    func arrivalSummary(for sample: LockdownSample) -> String {
+        sample.key == "transport" ? "UDP \(udpDatagrams)（Initial \(quicInitials)），TCP \(arrivals)" : String(arrivals)
+    }
 }
 
 enum LockdownVerdict: Equatable, Sendable {
@@ -103,12 +122,13 @@ enum LockdownJudgment {
     /// arrival alone never makes it so.
     static func judge(_ sample: LockdownSample, control: LockdownObservation?, locked: LockdownObservation?,
                       environment: String?) -> LockdownVerdict {
-        if let locked, locked.arrivals > 0 { return .leaked }
+        if let locked, locked.arrivals > 0 || locked.udpDatagrams > 0 { return .leaked }
         guard sample.required else { return .unverified }
         if let environment { return .invalid(environment) }
         guard let control, let locked else { return .invalid("未运行") }
-        if control.arrivals == 0 {
-            if control.unsupported { return .notApplicable }
+        if control.unsupported && control.arrivals == 0 && control.udpDatagrams == 0 { return .notApplicable }
+        let positive = sample.key == "transport" ? control.quicInitials : control.arrivals
+        if positive == 0 {
             return control.executed ? .noPositive : .invalid("对照组未执行到")
         }
         guard locked.executed else { return .invalid("封堵组未执行到") }
@@ -154,9 +174,9 @@ struct LockdownReport {
                      "| 样本 | 对照抵达 | 封堵组执行到 | 封堵抵达 | 判定 |",
                      "|---|---:|---|---:|---|"]
         for (sample, verdict) in rows {
-            let control = control[sample.key].map { String($0.arrivals) } ?? "—"
+            let control = control[sample.key]?.arrivalSummary(for: sample) ?? "—"
             let executed = locked[sample.key].map { $0.executed ? "是" : "否" } ?? "—"
-            let arrivals = locked[sample.key].map { String($0.arrivals) } ?? "—"
+            let arrivals = locked[sample.key]?.arrivalSummary(for: sample) ?? "—"
             lines.append("| \(sample.label) | \(control) | \(executed) | \(arrivals) | \(Self.name(verdict)) |")
         }
         if !lockedMenus.isEmpty {

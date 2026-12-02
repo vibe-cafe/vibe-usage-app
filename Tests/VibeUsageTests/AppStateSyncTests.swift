@@ -42,12 +42,13 @@ struct AppStateSyncTests {
             }
         }
         let settings = SettingsModel(appState: state)
-        defer { settings.resetConfig(configPath: configFile) }
+        let storage = SkinStorage(root: folder.appending(path: "Skin Storage"))
+        defer { settings.resetConfig(configPath: configFile, skinStorage: storage) }
 
         state.configure(apiKey: "fixture", server: server)
         try await requireScheduledSuccess(state)
 
-        settings.resetConfig(configPath: configFile)
+        settings.resetConfig(configPath: configFile, skinStorage: storage)
         // A tick that was already running the CLI when reset landed still
         // finishes that one run (its result is dropped); count after it.
         try await requireIdle(state)

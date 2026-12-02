@@ -13,12 +13,53 @@
   td:first-child { padding-right: 12px; opacity: .62; white-space: nowrap; }
   td:last-child { text-align: right; }
   .null td:last-child { opacity: .5; }
+  h2 { margin: 10px 0 4px; font: inherit; font-weight: 600; }
+  .action { display: grid; grid-template-columns: 120px 1fr 136px; gap: 8px; align-items: center; margin: 2px 0; }
+  .action button { font: inherit; text-align: left; }
+  .action input { min-width: 0; font: inherit; }
+  .action output { text-align: right; opacity: .62; overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
+<h2>动作与小存储</h2>
+<div id="actions"></div>
 <table><tbody id="rows"></tbody></table>
 <script src="fields.js"></script>
 <script>
+// One button per action, with editable arguments (JSON; empty: none) and
+// the receipt it got, including the value for a storage read.
+const actions = [
+  ['resizeHeight', {height: 640}], ['useDefaultPanel'], ['openWeb', {id: 'dashboard'}],
+  ['setPeriod', {id: '7d'}], ['setFilters', {tools: [], models: [], terminals: []}], ['syncUsage'],
+  ['refreshQuotas'], ['openSettings', {page: 'sync'}], ['checkForUpdates'], ['quit'],
+  ['storage.get', {key: 'currency'}], ['storage.set', {key: 'currency', value: 'cny'}],
+];
+for (const [name, example] of actions) {
+  const row = document.createElement('div');
+  row.className = 'action';
+  row.dataset.action = name;
+  const button = document.createElement('button');
+  button.textContent = name;
+  const input = document.createElement('input');
+  input.spellcheck = false;
+  input.value = example === undefined ? '' : JSON.stringify(example);
+  const output = document.createElement('output');
+  button.addEventListener('click', async () => {
+    const text = input.value.trim();
+    let args;
+    // Not JSON: sent as it is, so the app's own answer shows.
+    try { args = text ? JSON.parse(text) : undefined; } catch { args = text; }
+    let receipt;
+    if (name === 'storage.get') receipt = await vibeUsage.storage.get(args?.key);
+    else if (name === 'storage.set') receipt = await vibeUsage.storage.set(args?.key, args?.value);
+    else receipt = await vibeUsage.action(name, args);
+    if ('value' in receipt) output.textContent = JSON.stringify(receipt);
+    else output.textContent = receipt.ok ? 'ok' : receipt.reason;
+  });
+  row.append(button, input, output);
+  document.getElementById('actions').append(row);
+}
+
 // `data.meta.generatedAt` → `data.meta`; `capabilities[2]` → `capabilities`.
 const group = path => {
   const parts = path.split(/[.[]/);

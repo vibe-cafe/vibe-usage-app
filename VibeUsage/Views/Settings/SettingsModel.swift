@@ -52,6 +52,8 @@ enum SettingsDestination: Equatable {
     case quotas(focus: ProviderRateLimit.Provider?)
     /// The new panel's switch-back banner (#113): 通用, where 「界面样式」 is.
     case general
+    /// A skin's `openSettings` (#197): any page, such as 数据同步 to link.
+    case page(SettingsPage)
 }
 
 /// The current window's page and product focus. A new window starts on 通用.
@@ -69,6 +71,10 @@ final class SettingsNavigation {
     func open(_ destination: SettingsDestination, zCodeKeyConfigured: Bool, cursorNeedsSignIn: Bool = false) {
         if destination == .general {
             page = .general
+            return
+        }
+        if case .page(let target) = destination {
+            page = target
             return
         }
         guard case .quotas(let provider) = destination else { return }
@@ -361,10 +367,15 @@ final class SettingsModel {
         relink.cancel()
     }
 
-    func resetConfig(configPath: URL = ConfigManager.configFile) {
+    func resetConfig() {
+        resetConfig(configPath: ConfigManager.configFile, skinStorage: SkinStorage())
+    }
+
+    func resetConfig(configPath: URL, skinStorage: SkinStorage) {
         try? FileManager.default.removeItem(at: configPath)
         // The local sync summaries go with the app's data.
         appState.syncHistory.clear()
+        skinStorage.removeAll()
 
         appState.applyConfig(nil)
         apiKeyDisplay = "未配置"
@@ -537,10 +548,10 @@ final class SettingsModel {
 
     // MARK: 关于
 
-    func copyDiagnosticSummary() async {
+    func copyDiagnosticSummary(currentSkin: DiagnosticSummary.SkinKind?) async {
         isGeneratingDiagnostics = true
         defer { isGeneratingDiagnostics = false }
-        let summary = await appState.diagnosticSummary()
+        let summary = await appState.diagnosticSummary(currentSkin: currentSkin)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(summary, forType: .string)
         copiedDiagnosticSummary = summary

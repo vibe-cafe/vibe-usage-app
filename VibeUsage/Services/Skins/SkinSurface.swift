@@ -15,8 +15,27 @@ class SkinWebView: WKWebView {
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool { false }
 }
 
-/// What the skin's own entry page did: finished loading, failed, or lost its content process.
-enum SkinPageEvent: Equatable { case ready, failed, terminated }
+/// What the skin's own entry page did: a new document committed (the first
+/// load or the page's own reload; `ready` follows once it finished), finished
+/// loading, failed, or lost its content process.
+enum SkinPageEvent: Equatable {
+    case loading, ready, failed, terminated
+    case issue(SkinPageIssue)
+}
+
+struct SkinPageIssue: Equatable {
+    enum Kind: String { case script = "脚本错误", policy = "CSP 拦截", navigation = "导航被拦截"
+        case timeout = "加载超时", load = "加载失败", crash = "页面崩溃", action = "动作不可用"
+    }
+    let kind: Kind
+    let detail: String
+    var path: String? = nil
+    var line: Int? = nil
+
+    var location: String? { path.map { $0 + (line.map { " · 第 \($0) 行" } ?? "") } }
+    /// Free text, blocked URLs and action arguments never enter the pasteboard.
+    var copyText: String { [kind.rawValue, location].compactMap { $0 }.joined(separator: "　") }
+}
 
 @MainActor
 final class SkinSurface: NSObject, WKNavigationDelegate, WKUIDelegate {
@@ -26,6 +45,12 @@ final class SkinSurface: NSObject, WKNavigationDelegate, WKUIDelegate {
     var onProbeNavigation: ((Result<Void, SkinHostError>) -> Void)?
     /// The skin page's navigation outcome and content-process exits, after preflight.
     var onPageEvent: ((SkinPageEvent) -> Void)?
+    /// The page's action calls (`SkinBridge.channel`) that come from the
+    /// current entry document of this view's main frame; the rest are
+    /// refused before they get here.
+    var onAction: ((Any) -> SkinActionReceipt)?
+    /// Between a navigation's start and its commit only the outgoing document can post.
+    private var navigating = false
     var servedBlockedProbe: Bool { resources.servedBlockedProbe }
     /// Passed preflight and not revoked since. Check before handing the page any data.
     var isVerified: Bool {
@@ -138,6 +163,72 @@ final class SkinSurface: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView.stopLoading()
     }
 
+    /// Lets the page call actions; installed before its entry loads.
+    func installActionChannel() {
+        webView.configuration.userContentController.addScriptMessageHandler(
+            SkinActionChannel(surface: self), contentWorld: .page, name: SkinBridge.channel)
+    }
+
+    func installDiagnostics() {
+        let controller = webView.configuration.userContentController
+        let channel = SkinDiagnosticChannel(surface: self)
+        controller.add(channel, contentWorld: .page, name: "skinDiagnostic")
+        controller.addUserScript(WKUserScript(source: """
+            (() => {
+              const handler = window.webkit.messageHandlers.skinDiagnostic;
+              const post = handler.postMessage.bind(handler);
+              const short = value => typeof value === 'string' ? value.slice(0, 4096) : '';
+              addEventListener('error', e => {
+                if (e.isTrusted && e instanceof ErrorEvent)
+                  post({kind:'script', detail:short(e.message), source:short(e.filename), line:e.lineno});
+              });
+              addEventListener('securitypolicyviolation', e => {
+                if (e.isTrusted) post({kind:'policy', detail:short(e.effectiveDirective) + ' · ' + short(e.blockedURI),
+                                       source:short(e.sourceFile), line:e.lineNumber});
+              });
+            })();
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
+    }
+
+    fileprivate func diagnostic(_ message: WKScriptMessage) {
+        guard accepts(message), let body = message.body as? [String: Any],
+              let raw = body["kind"] as? String, raw == "script" || raw == "policy" else { return }
+        let location = resources.location(source: body["source"] as? String, line: body["line"] as? Int)
+        onPageEvent?(.issue(.init(kind: raw == "script" ? .script : .policy,
+                                  detail: String((body["detail"] as? String ?? "").prefix(4096)),
+                                  path: location.path, line: location.line)))
+    }
+
+    /// Only the view's own main frame, on the entry page, in the document
+    /// that committed last, while the view is still verified, may act. The
+    /// fragment does not matter: changing it stays in the same document.
+    static func acceptsAction(sameView: Bool, mainFrame: Bool, url: URL?, entry: URL?,
+                              navigating: Bool, verified: Bool) -> Bool {
+        sameView && mainFrame && verified && !navigating && matchesEntry(url, entry: entry)
+    }
+
+    private static func matchesEntry(_ url: URL?, entry: URL?) -> Bool {
+        guard let entry = withoutFragment(entry) else { return false }
+        return withoutFragment(url) == entry
+    }
+
+    private static func withoutFragment(_ url: URL?) -> String? {
+        guard let url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        parts.fragment = nil
+        return parts.string
+    }
+
+    private func accepts(_ message: WKScriptMessage) -> Bool {
+        Self.acceptsAction(sameView: message.webView === webView, mainFrame: message.frameInfo.isMainFrame,
+                                 url: message.frameInfo.request.url, entry: resources.entry,
+                                 navigating: navigating, verified: isVerified)
+    }
+
+    fileprivate func receive(_ message: WKScriptMessage) -> SkinActionReceipt {
+        guard accepts(message), let onAction else { return .rejected(.unavailable) }
+        return onAction(message.body)
+    }
+
     @discardableResult
     func load(entry: String, files: [String: SkinResource]) throws -> WKNavigation {
         guard let verification else { throw SkinHostError.configuration }
@@ -152,6 +243,9 @@ final class SkinSurface: NSObject, WKNavigationDelegate, WKUIDelegate {
         let allowed = resources.allowsNavigation(action.request, mainFrame: action.targetFrame?.isMainFrame == true,
                                                  download: action.shouldPerformDownload)
         decisionHandler(allowed ? .allow : .cancel)
+        if !allowed, isVerified {
+            onPageEvent?(.issue(.init(kind: .navigation, detail: String((action.request.url?.absoluteString ?? "").prefix(4096)))))
+        }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
@@ -177,10 +271,19 @@ final class SkinSurface: NSObject, WKNavigationDelegate, WKUIDelegate {
                  initiatedByFrame frame: WKFrameInfo,
                  decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) { decisionHandler(.deny) }
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        navigating = true
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        navigating = false
+        if Self.matchesEntry(webView.url, entry: resources.entry) { onPageEvent?(.loading) }
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if webView.url == SkinResources.probe {
             onProbeNavigation?(.success(()))
-        } else if let entry = resources.entry, webView.url == entry {
+        } else if Self.matchesEntry(webView.url, entry: resources.entry) {
             onPageEvent?(.ready)
         }
     }
@@ -194,7 +297,31 @@ final class SkinSurface: NSObject, WKNavigationDelegate, WKUIDelegate {
         onPageEvent?(.failed)
     }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        navigating = false
         onProbeNavigation?(.failure(.navigation))
         onPageEvent?(.failed)
+    }
+}
+
+@MainActor
+private final class SkinDiagnosticChannel: NSObject, WKScriptMessageHandler {
+    weak var surface: SkinSurface?
+    init(surface: SkinSurface) { self.surface = surface }
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        surface?.diagnostic(message)
+    }
+}
+
+/// Answers the page's action calls with a receipt. Holds the surface weakly:
+/// the content controller keeps its handlers for as long as the view lives.
+@MainActor
+private final class SkinActionChannel: NSObject, WKScriptMessageHandlerWithReply {
+    weak var surface: SkinSurface?
+
+    init(surface: SkinSurface) { self.surface = surface }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping @MainActor (Any?, String?) -> Void) {
+        replyHandler((surface?.receive(message) ?? .rejected(.unavailable)).reply, nil)
     }
 }

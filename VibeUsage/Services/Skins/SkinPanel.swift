@@ -43,6 +43,11 @@ enum BuiltInSkins {
         false
         #endif
     }
+
+    /// 「新建皮肤」 copies this folder under a new id (#196); it is never listed.
+    static func template(bundle: Bundle = .appResources) -> URL? {
+        bundle.url(forResource: "BuiltInSkins", withExtension: nil)?.appending(path: "template", directoryHint: .isDirectory)
+    }
 }
 
 /// What the panel needs from a verified skin view: `SkinSurface` in the app,
@@ -52,8 +57,10 @@ protocol SkinPanelSurface: AnyObject {
     var view: NSView { get }
     var isVerified: Bool { get }
     var onPageEvent: ((SkinPageEvent) -> Void)? { get set }
-    /// Installs the data bridge and starts loading the package's entry page.
-    func show(_ package: SkinPackage) throws
+    /// The page's action calls from its current entry document (`SkinSurface.receive`).
+    var onAction: ((Any) -> SkinActionReceipt)? { get set }
+    /// Installs the data bridge and the action channel and starts loading the package's entry page.
+    func show(_ package: SkinPackage, preview: Bool) throws
     /// Hands the page one full snapshot (`SkinInterface.json`).
     func deliver(_ payload: Data)
     /// Runs a trivial script in the page's process and calls `answered` when
@@ -77,8 +84,10 @@ extension SkinHost: SkinViewHost {
 extension SkinSurface: SkinPanelSurface {
     var view: NSView { webView }
 
-    func show(_ package: SkinPackage) throws {
-        webView.configuration.userContentController.addUserScript(SkinBridge.script())
+    func show(_ package: SkinPackage, preview: Bool = false) throws {
+        webView.configuration.userContentController.addUserScript(SkinBridge.script(preview: preview))
+        installActionChannel()
+        installDiagnostics()
         try load(entry: package.manifest.entry, files: SkinBridge.resources(package.files))
     }
 
@@ -126,6 +135,18 @@ extension SkinSurface: SkinPanelSurface {
 ///   (`app`), the 30-second quota pace (`quota`, never the usage) and a new
 ///   calendar day (`usage`, `activity`). A real open or a newly loaded page
 ///   works out every block.
+/// - Actions (#194, #197): the current page's calls, checked by the surface
+///   (view, main frame, entry, document). `resizeHeight`, `useDefaultPanel`
+///   and storage reads and writes may come at any time. Every other action
+///   reaches outside and needs the page shown and loaded and a press the
+///   app saw in the view within a second (`SkinActivations`,
+///   `SkinInputMonitor`), once per action. A new document, closing the panel
+///   or destroying the view voids every press and a height not yet applied.
+///   `syncUsage` and `refreshQuotas` also wait out `SkinCooldowns`, which
+///   nothing voids.
+/// - The 皮肤 page's management (#196, `SkinManagement.swift`) and each
+///   skin's small store (`SkinStorage`, the `storage.get` / `storage.set`
+///   actions), which 「重置配置」 clears.
 @MainActor
 @Observable
 final class SkinPanel {
@@ -140,7 +161,9 @@ final class SkinPanel {
     /// Every skin the 皮肤 page lists, by name.
     private(set) var skins: [SkinManifest] = []
     /// `.loading` shows the native background with the view hidden; `.base` the base panel.
-    private(set) var phase: Phase = .base
+    private(set) var phase: Phase = .base {
+        didSet { appState.skinOwnsPanel = phase != .base }
+    }
     /// The view on screen or loading. Held for as long as it is shown: the
     /// web view keeps its delegates weakly.
     private(set) var surface: (any SkinPanelSurface)?
@@ -148,30 +171,77 @@ final class SkinPanel {
     private(set) var unsupported = false
     /// Why a skin last fell back, by id (the 皮肤 page shows it under the skin).
     private(set) var problems: [String: String] = [:]
+    /// Why a listed skin's package does not load, by id (the library's
+    /// check; `problems` are what happened when it ran).
+    var loadErrors: [String: String] = [:]
+    /// An import whose id is installed and that needs the user's decision
+    /// (`SkinManagement.swift`).
+    var pendingConflict: SkinConflict?
+    /// The last management action that failed, in one line (the 皮肤 page).
+    var manageError: String?
+    var showsFirstDropNotice = false
+    @ObservationIgnored private(set) var previews: [String: SkinPreview] = [:]
+    @ObservationIgnored private var watches: [String: SkinFileWatch] = [:]
     /// This open shows the base panel because the selected skin failed (or
     /// is no longer tried this run): the base panel's first line says so,
     /// with 「重试」.
     private(set) var showsFailureNotice = false
+    @ObservationIgnored private(set) var lastScriptError: String?
 
-    /// The panel's size while a skin owns it; nil for the base panel.
+    /// The height the page asked for (`resizeHeight`) for as long as its view
+    /// lives; nil keeps the manifest's.
+    private(set) var pageHeight: CGFloat?
+
+    /// The panel's size while a skin owns it; nil for the base panel. The
+    /// panel caps the height at the screen's.
     var size: CGSize? {
-        guard phase != .base, let id = appState.selectedSkinID,
-              let manifest = skins.first(where: { $0.id == id }) else { return nil }
-        return CGSize(width: manifest.width, height: manifest.height)
+        guard phase != .base, let manifest = selectedManifest else { return nil }
+        return CGSize(width: CGFloat(manifest.width), height: pageHeight ?? CGFloat(manifest.height))
     }
 
-    @ObservationIgnored private let appState: AppState
-    @ObservationIgnored private let library: SkinLibrary
-    @ObservationIgnored private let host: any SkinViewHost
-    @ObservationIgnored private let updateVersion: @MainActor () -> String?
-    @ObservationIgnored private let appearance: @MainActor () -> SkinData.Appearance
+    private var selectedManifest: SkinManifest? {
+        guard let id = appState.selectedSkinID else { return nil }
+        return skins.first(where: { $0.id == id })
+    }
+
+    /// 「当前皮肤」 in 「复制诊断信息」: what the main panel uses, so a fallback
+    /// (this open, `useDefaultPanel` included), a stopped skin or a failed host
+    /// check reads 无; a skin chosen but not opened yet counts. Previews do not.
+    var diagnosticSkinKind: DiagnosticSummary.SkinKind {
+        guard let id = appState.selectedSkinID, !unsupported, !fellBack, !health.isStopped(id) else { return .defaultPanel }
+        return library.isBuiltIn(id) ? .builtIn : .custom
+    }
+
+    /// `resizeHeight` never makes the panel shorter than this.
+    static let minimumHeight: CGFloat = 200
+
+    @ObservationIgnored let appState: AppState
+    @ObservationIgnored let library: SkinLibrary
+    /// Each skin's small store; nil answers `unavailable`.
+    @ObservationIgnored let storage: SkinStorage?
+    /// What 「新建皮肤」 copies.
+    @ObservationIgnored let template: URL?
+    /// Shows an installed skin's folder in Finder.
+    @ObservationIgnored let revealInFinder: @MainActor (URL) -> Void
+    @ObservationIgnored let host: any SkinViewHost
+    @ObservationIgnored fileprivate let updateVersion: @MainActor () -> String?
+    @ObservationIgnored fileprivate let appearance: @MainActor () -> SkinData.Appearance
     @ObservationIgnored private let pushInterval: Duration
     @ObservationIgnored private let tickInterval: Duration
     /// Paces the pushes: the 250 ms spacing and the 30-second tick.
     @ObservationIgnored private let pushClock: any Clock<Duration>
+    @ObservationIgnored private let inputSource: any SkinInputSource
+    @ObservationIgnored private let openURL: @MainActor (URL) -> Void
+    @ObservationIgnored private let openSettings: @MainActor (SettingsDestination) -> Void
+    /// The panel's 「发现更新」: Sparkle's own window for the update.
+    @ObservationIgnored private let checkForUpdates: @MainActor () -> Void
+    @ObservationIgnored private let quit: @MainActor () -> Void
+    @ObservationIgnored private let now: @MainActor () -> ContinuousClock.Instant
 
     /// Bumped whenever the view is destroyed; callbacks of an older view stop counting.
     @ObservationIgnored private var generation = 0
+    /// The account and server this page is being prepared for, or was shown to.
+    @ObservationIgnored private var pageAccount: UInt?
     @ObservationIgnored private var isVisible = false
     /// This open already fell back to the base panel.
     @ObservationIgnored private var fellBack = false
@@ -185,21 +255,37 @@ final class SkinPanel {
     @ObservationIgnored private var pushOwed = false
     @ObservationIgnored private var tick: Task<Void, Never>?
     /// The last snapshot worked out for the current view.
-    @ObservationIgnored private var snapshot: SkinData?
-    /// Its blocks that changed since.
-    @ObservationIgnored private var stale = Block.all
-    /// Blocks whose app state is observed: its next change marks the block stale.
-    @ObservationIgnored private var watched: Set<Block> = []
+    @ObservationIgnored private var snapshot = SkinSnapshot()
     @ObservationIgnored private var kept: [AnyObject] = []
+    /// Commits in this view. A heartbeat reply belongs to the document that was asked.
+    @ObservationIgnored private var document = 0
+    @ObservationIgnored private var activations = SkinActivations()
+    /// `syncUsage` and `refreshQuotas`, whatever page or skin asked.
+    @ObservationIgnored private var cooldowns = SkinCooldowns()
+    /// The latest `resizeHeight` not applied yet: on the next turn while the
+    /// panel shows, else at the next open.
+    @ObservationIgnored private var pendingHeight: CGFloat?
+    @ObservationIgnored private var heightTask: Task<Void, Never>?
 
     init(appState: AppState, library: SkinLibrary, host: any SkinViewHost,
          updateVersion: @escaping @MainActor () -> String? = { nil },
          appearance: @escaping @MainActor () -> SkinData.Appearance = SkinPanel.systemAppearance,
          loadTimeout: Duration = .seconds(3), heartbeat: Duration = .seconds(1),
          pushInterval: Duration = .milliseconds(250), tickInterval: Duration = .seconds(30),
-         pushClock: any Clock<Duration> = ContinuousClock(), notificationCenter: NotificationCenter = .default) {
+         pushClock: any Clock<Duration> = ContinuousClock(), notificationCenter: NotificationCenter = .default,
+         inputSource: any SkinInputSource = SkinInputMonitor(),
+         openURL: @escaping @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) },
+         openSettings: @escaping @MainActor (SettingsDestination) -> Void = { _ in },
+         checkForUpdates: @escaping @MainActor () -> Void = {},
+         quit: @escaping @MainActor () -> Void = {},
+         now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
+         storage: SkinStorage? = nil, template: URL? = BuiltInSkins.template(),
+         revealInFinder: @escaping @MainActor (URL) -> Void = SkinPanel.revealInFinder) {
         self.appState = appState
         self.library = library
+        self.storage = storage
+        self.template = template
+        self.revealInFinder = revealInFinder
         self.host = host
         self.updateVersion = updateVersion
         self.appearance = appearance
@@ -207,6 +293,12 @@ final class SkinPanel {
         self.pushInterval = pushInterval
         self.tickInterval = tickInterval
         self.pushClock = pushClock
+        self.inputSource = inputSource
+        self.openURL = openURL
+        self.openSettings = openSettings
+        self.checkForUpdates = checkForUpdates
+        self.quit = quit
+        self.now = now
         unsupported = host.failure != nil
         observeHost()
         observeAccount()
@@ -217,13 +309,20 @@ final class SkinPanel {
     }
 
     /// The app's own panel: built-in skins, the shared host, Sparkle's offer
-    /// and the system appearance.
+    /// and the system appearance; Settings, Sparkle and quitting for the actions.
     static func live(appState: AppState, updater: UpdaterViewModel) -> SkinPanel {
         let panel = SkinPanel(
             appState: appState,
-            library: SkinLibrary(builtIns: BuiltInSkins.folders(), interface: .current),
+            library: SkinLibrary(builtIns: BuiltInSkins.folders(), interface: .current, trash: SkinLibrary.moveToTrash),
             host: SkinHost.shared,
-            updateVersion: { updater.availableUpdate?.displayVersionString }
+            updateVersion: { updater.availableUpdate?.displayVersionString },
+            openSettings: {
+                SettingsWindowController.shared.show(appState: appState, updaterViewModel: updater, destination: $0)
+            },
+            checkForUpdates: { updater.checkForUpdates() },
+            // On the next turn, once the page has its receipt.
+            quit: { Task { @MainActor in NSApp.terminate(nil) } },
+            storage: SkinStorage()
         )
         // Found, skipped, installed or gone: Sparkle publishes each.
         panel.kept.append(updater.$availableUpdate.dropFirst().sink { [weak panel] _ in
@@ -250,13 +349,16 @@ final class SkinPanel {
     /// with a skin selected run the host's check once the app is idle.
     func start(idleDelay: Duration = .seconds(2)) async {
         await refreshList()
+        updateWatches()
         preflightWhenIdle(after: idleDelay)
     }
 
     func refreshList() async {
         guard let list = try? await library.list() else { return }
-        skins = list
-        if let id = appState.selectedSkinID, !list.contains(where: { $0.id == id }) { select(nil) }
+        skins = list.map(\.manifest)
+        loadErrors = Dictionary(list.compactMap { listing in listing.problem.map { (listing.manifest.id, $0) } },
+                                uniquingKeysWith: { first, _ in first })
+        if let id = appState.selectedSkinID, !skins.contains(where: { $0.id == id }) { select(nil) }
     }
 
     // MARK: - Choice
@@ -267,11 +369,13 @@ final class SkinPanel {
     /// count and, while the panel shows, tries it again.
     func select(_ id: String?) {
         guard id == nil || !unsupported else { return }
-        if let id, id == appState.selectedSkinID {
+        setManagementFeedback()
+        guard id != appState.selectedSkinID else {
+            // An automatic fallback can leave a saved choice behind.
+            guard let id else { return appState.selectSkin(nil) }
             problems[id] = nil
             return retry()
         }
-        guard id != appState.selectedSkinID else { return }
         discardSurface()
         fellBack = false
         showsFailureNotice = false
@@ -280,6 +384,7 @@ final class SkinPanel {
             record(.chosen(skin: id))
         }
         appState.selectSkin(id)
+        updateWatches()
         if id == nil {
             host.releaseIdleSurface()
         } else {
@@ -301,11 +406,51 @@ final class SkinPanel {
         if isVisible { showSelectedSkin() }
     }
 
+    /// An import upgraded or replaced the skin. A watched skin (selected or
+    /// previewed) also reloads through its watch; any skin drops its old
+    /// reason and count, which an unwatched one would otherwise keep.
+    func skinWasReinstalled(_ id: String) {
+        record(.filesChanged(skin: id))
+        problems[id] = nil
+    }
+
     /// The skin's files changed on disk (the library's file watch reports
     /// it): its count starts over, and a failure within 2 s, a half-saved
     /// skin, does not count.
     func skinFilesDidChange(_ id: String) {
         record(.filesChanged(skin: id))
+        problems[id] = nil
+        previews[id]?.reload()
+        guard id == appState.selectedSkinID, !fellBack || showsFailureNotice else { return }
+        discardSurface()
+        fellBack = false
+        showsFailureNotice = false
+        if isVisible { showSelectedSkin() }
+    }
+
+    private func updateWatches() {
+        var ids = Set(previews.keys)
+        if let id = appState.selectedSkinID { ids.insert(id) }
+        ids = ids.filter { !library.isBuiltIn($0) && !unsupported }
+        for id in watches.keys where !ids.contains(id) { watches.removeValue(forKey: id)?.stop() }
+        for id in ids where watches[id] == nil {
+            watches[id] = SkinFileWatch(slot: library.slot(id)) { [weak self] in self?.skinFilesDidChange(id) }
+        }
+    }
+
+    func preview(_ skin: SkinManifest) -> SkinPreview? {
+        guard !unsupported else { return nil }
+        if let existing = previews[skin.id] { return existing }
+        let preview = SkinPreview(skin: skin, panel: self)
+        previews[skin.id] = preview
+        updateWatches()
+        preview.reload()
+        return preview
+    }
+
+    func closePreview(_ id: String) {
+        previews.removeValue(forKey: id)?.stop()
+        updateWatches()
     }
 
     // MARK: - Panel
@@ -318,17 +463,24 @@ final class SkinPanel {
         record(.shown)
         if surface == nil {
             showSelectedSkin()
-        } else if phase == .ready {
-            pushAfresh()
-            startBeats()
+        } else {
+            // Before the panel is placed, so it opens at the page's height.
+            applyPendingHeight()
+            if phase == .ready {
+                pushAfresh()
+                startBeats()
+                watchInput()
+            }
         }
     }
 
+    /// The panel starts closing: no earlier press or queued height carries over.
     func panelDidClose() {
         isVisible = false
         record(.hidden)
         stopBeats()
         stopPushing()
+        dropPageRequests()
     }
 
     /// Something these blocks show changed, such as what the panel cannot
@@ -336,7 +488,8 @@ final class SkinPanel {
     /// (`app`). Pushed while the panel shows, worked out again at the next
     /// push either way.
     func dataDidChange(_ blocks: Set<Block> = Block.all) {
-        stale.formUnion(blocks)
+        for preview in previews.values { preview.dataDidChange(blocks) }
+        snapshot.stale.formUnion(blocks)
         schedulePush()
     }
 
@@ -363,12 +516,14 @@ final class SkinPanel {
             return
         }
         let generation = generation
+        pageAccount = appState.usageAccount
         phase = .loading
         loadTask = Task { [library, host] in
             do {
                 // Validated again on every load: the files may have changed.
                 let package = try await library.load(id)
                 guard generation == self.generation else { return }
+                loadErrors[id] = nil
                 if let index = skins.firstIndex(where: { $0.id == id }) {
                     skins[index] = package.manifest
                 } else {
@@ -377,27 +532,42 @@ final class SkinPanel {
                 let surface = try await host.makeSurface()
                 guard generation == self.generation else { return }
                 loadTask = nil
-                attach(surface, generation: generation)
-                try surface.show(package)
-                record(.delivered(skin: id, generation: generation))
-                armLoadTimer(generation: generation)
+                attach(surface, skin: id, generation: generation)
+                try surface.show(package, preview: false)
+                startLoadDeadline(skin: id, generation: generation)
             } catch {
                 guard generation == self.generation else { return }
                 loadTask = nil
                 if host.failure != nil { return hostFailed() }
-                record(.packageFailed(skin: id, reason: (error as? SkinImportError)?.errorDescription ?? "包有问题"))
+                record(.packageFailed(skin: id, reason: SkinImportError.reason(error)))
             }
         }
     }
 
-    private func attach(_ surface: any SkinPanelSurface, generation: Int) {
+    private func attach(_ surface: any SkinPanelSurface, skin: String, generation: Int) {
+        let scope = appState.skinStorageScopeKnown ? appState.accountFingerprint : nil
+        let binding = (skin, scope, appState.usageAccount)
         surface.onPageEvent = { [weak self] event in self?.pageEvent(event, generation: generation) }
+        surface.onAction = { [weak self] body in
+            self?.perform(body, generation: generation, binding: binding) ?? .rejected(.unavailable)
+        }
         self.surface = surface
     }
 
     private func pageEvent(_ event: SkinPageEvent, generation: Int) {
         guard generation == self.generation, surface != nil else { return }
         switch event {
+        case .loading:
+            // A new document (the first, or the page's own reload): nothing
+            // the previous one was granted or asked for carries over.
+            document += 1
+            dropPageRequests()
+            // The first commit keeps the deadline set when the package was handed over.
+            if document == 1 && phase == .loading { return }
+            phase = .loading
+            stopPushing()
+            stopBeats()
+            if let id = appState.selectedSkinID { startLoadDeadline(skin: id, generation: generation) }
         case .ready:
             record(.ready(generation: generation))
             loadTimer?.cancel()
@@ -405,10 +575,19 @@ final class SkinPanel {
             // Loaded this time: an earlier timeout is no longer the skin's state.
             if let id = appState.selectedSkinID { problems[id] = nil }
             phase = .ready
-            if isVisible { pushAfresh() }
+            if isVisible {
+                pushAfresh()
+                watchInput()
+            }
             startBeats()
         case .failed:
             record(.loadFailed(generation: generation))
+        case .issue(let issue):
+            // Record only the safe classification and location. Health is unchanged.
+            if issue.kind == .script {
+                lastScriptError = issue.copyText
+                record(.scriptError(generation: generation))
+            }
         case .terminated:
             // Hidden, a reclaimed process is no failure: the next open rebuilds.
             record(.terminated(generation: generation))
@@ -423,6 +602,11 @@ final class SkinPanel {
         case .fallBack(let failure): fallBack(failure)
         case .dropView: discardSurface()
         }
+    }
+
+    private func startLoadDeadline(skin: String, generation: Int) {
+        record(.delivered(skin: skin, generation: generation))
+        armLoadTimer(generation: generation)
     }
 
     /// Fires at the loading page's deadline (moved by a wake, which arms it again).
@@ -459,8 +643,11 @@ final class SkinPanel {
     }
 
     private func sendBeat(_ beat: Int) {
-        let generation = generation
-        surface?.heartbeat { [weak self] in self?.record(.answered(generation: generation, beat: beat)) }
+        let generation = generation, document = document
+        surface?.heartbeat { [weak self] in
+            guard let self, self.document == document else { return }
+            record(.answered(generation: generation, beat: beat))
+        }
     }
 
     /// This open shows the base panel with the notice; the 皮肤 page says
@@ -482,11 +669,17 @@ final class SkinPanel {
         _ = health.handle(.discarded, at: .now)
         stopPushing()
         surface?.onPageEvent = nil
+        surface?.onAction = nil
         // Off screen at once: a hidden panel may not redraw, and its page
         // must not keep running without the surface that can revoke it.
         surface?.view.removeFromSuperview()
         surface = nil
-        snapshot = nil
+        pageAccount = nil
+        snapshot = SkinSnapshot()
+        document = 0
+        dropPageRequests()
+        pageHeight = nil
+        lastScriptError = nil
         phase = .base
     }
 
@@ -514,14 +707,19 @@ final class SkinPanel {
     private func hostFailed() {
         guard !unsupported else { return }
         unsupported = true
+        for preview in previews.values { preview.hostFailed() }
         discardSurface()
         preflight?.cancel()
         preflight = nil
         appState.selectSkin(nil, remember: false)
+        updateWatches()
     }
 
     private func observeAccount() {
-        withObservationTracking { _ = appState.usageAccount } onChange: { [weak self] in
+        withObservationTracking {
+            _ = appState.usageAccount
+            _ = appState.skinStorageScopeKnown
+        } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
                 self.accountDidChange()
@@ -532,67 +730,148 @@ final class SkinPanel {
 
     /// The page saw the previous account's figures: a new view for the new one.
     private func accountDidChange() {
-        guard surface != nil || loadTask != nil else { return }
+        for preview in previews.values { preview.accountDidChange() }
+        guard let pageAccount, pageAccount != appState.usageAccount else { return }
         discardSurface()
         if isVisible { showSelectedSkin() }
     }
 
-    // MARK: - Push
+    // MARK: - Actions
 
-    /// The snapshot at `usageNow()`: stale blocks worked out again, the rest
-    /// as last pushed. `generatedAt` is always now.
-    private func payload() -> Data? {
-        let now = appState.usageNow()
-        let last = snapshot
-        func block<Value>(_ block: Block, _ kept: Value?, _ build: () -> Value) -> Value {
-            if let kept, !stale.contains(block) { return kept }
-            // Still observed from an earlier build: one observation at a time.
-            guard watched.insert(block).inserted else { return build() }
-            return withObservationTracking(build) { [weak self] in
-                // An immutable reference: the weak capture's box must not be
-                // sent into the closures below (Swift 6.2 rejects that).
-                guard let self else { return }
-                // Marked at once (the observed state is all main-actor), so
-                // every block one change touches is stale before the push,
-                // which waits until the change is done.
-                MainActor.assumeIsolated {
-                    self.watched.remove(block)
-                    self.stale.insert(block)
-                }
-                Task { @MainActor in self.schedulePush() }
+    /// One call from the current page (the surface checked where it came
+    /// from). An action that reaches outside the panel uses up the press
+    /// only when accepted.
+    private func perform(_ body: Any, generation: Int,
+                         binding: (skin: String, scope: String?, account: UInt)) -> SkinActionReceipt {
+        guard generation == self.generation, surface != nil else { return .rejected(.unavailable) }
+        let action: SkinAction
+        switch SkinAction.parse(body, today: appState.usageNow()) {
+        case .success(let parsed): action = parsed
+        case .failure(let reason): return .rejected(reason)
+        }
+        let instant = now()
+        if action.name.reachesOutside {
+            // A page built for an earlier account or server acts for no one
+            // until the change callback replaces it.
+            guard isVisible, binding.account == appState.usageAccount else { return .rejected(.unavailable) }
+            guard phase == .ready, activations.allows(action.name, at: instant) else {
+                return .rejected(.needsUserActivation)
             }
         }
-        var data = SkinData(
-            meta: block(.meta, last?.meta) { appState.skinMeta(at: now, appearance: appearance()) },
-            app: block(.app, last?.app) { appState.skinApp(updateVersion: updateVersion()) },
-            account: block(.account, last?.account) { appState.skinAccount() },
-            sync: block(.sync, last?.sync) { appState.skinSync() },
-            usage: block(.usage, last?.usage) { appState.skinUsage(at: now) },
-            activity: block(.activity, last?.activity) { appState.skinActivity(at: now) },
-            quota: block(.quota, last?.quota) { appState.skinQuota(at: now) }
-        )
-        data.meta.generatedAt = now
-        snapshot = data
-        stale = []
-        return try? SkinInterface.current.json(data)
+        switch action {
+        case .resizeHeight(let height):
+            requestHeight(height)
+        case .useDefaultPanel:
+            // This open only, and no failure: no notice, no count, no reason
+            // on the 皮肤 page; the choice stays (unlike 「恢复默认面板」).
+            guard isVisible else { return .rejected(.unavailable) }
+            discardSurface()
+            fellBack = true
+        case .openWeb(let page):
+            guard let url = appState.usageServer.url(for: page.path) else { return .rejected(.unavailable) }
+            openURL(url)
+        case .setPeriod(let period):
+            appState.selectSkinPeriod(period)
+        case .setFilters(let change):
+            // All dimensions checked before any is set; the same filters read nothing.
+            guard let filters = appState.skinFilters(change) else { return .rejected(.invalidArgs) }
+            if filters != appState.filters { appState.filters = filters }
+        case .syncUsage:
+            guard appState.isConfigured else { return .rejected(.unavailable) }
+            guard appState.syncStatus != .syncing, cooldowns.allowsSync(at: instant) else { return .rejected(.cooldown) }
+            cooldowns.acceptSync(at: instant)
+            Task { [appState] in await appState.triggerSync() }
+        case .refreshQuotas(let provider):
+            // The subscriptions the native button would read: all enabled, or that one.
+            let enabled = appState.quotaCardProviders
+            let involved = provider.map { enabled.contains($0) ? [$0] : [] } ?? enabled
+            guard !involved.isEmpty else { return .rejected(.unavailable) }
+            guard !involved.contains(where: { appState.isRateLimitRefreshing($0) }),
+                  cooldowns.allowsQuotas(involved, at: instant) else { return .rejected(.cooldown) }
+            cooldowns.acceptQuotas(involved, at: instant)
+            let scope = provider.map(QuotaRefreshScope.one) ?? .all
+            Task { [appState] in await appState.refreshQuotas(scope) }
+        case .openSettings(let page):
+            openSettings(page.map(SettingsDestination.page) ?? .standard)
+        case .checkForUpdates:
+            // Only once Sparkle found one: the path of the panel's 「发现更新」.
+            guard updateVersion() != nil else { return .rejected(.unavailable) }
+            checkForUpdates()
+        case .quit:
+            quit()
+        case .storageGet, .storageSet:
+            // Account changes retire the surface on the next main-actor turn.
+            guard let storage, let scope = binding.scope, binding.account == appState.usageAccount else { return .rejected(.unavailable) }
+            return storage.perform(action, skin: binding.skin, scope: scope)
+        }
+        if action.name.reachesOutside { activations.use(action.name) }
+        return .ok
     }
+
+    private func watchInput() {
+        guard let view = surface?.view else { return }
+        inputSource.watch(view) { [weak self] input in self?.userDid(input) }
+    }
+
+    /// A press counts only while the page is shown and loaded.
+    private func userDid(_ input: SkinUserInput) {
+        guard isVisible, phase == .ready else { return }
+        switch input {
+        case .pressed: activations.press(at: now())
+        case .held: activations.hold(at: now())
+        }
+    }
+
+    /// At least `minimumHeight`; a burst of requests becomes one resize.
+    private func requestHeight(_ height: CGFloat) {
+        pendingHeight = max(Self.minimumHeight, height.rounded())
+        guard isVisible, heightTask == nil else { return }
+        let generation = generation
+        heightTask = Task { [weak self] in
+            guard let self, !Task.isCancelled, generation == self.generation else { return }
+            heightTask = nil
+            applyPendingHeight()
+        }
+    }
+
+    private func applyPendingHeight() {
+        guard let height = pendingHeight, let manifest = selectedManifest else { return }
+        pendingHeight = nil
+        if height != pageHeight ?? CGFloat(manifest.height) { pageHeight = height }
+    }
+
+    /// Closing, a new document or a destroyed view: earlier presses and a
+    /// height not applied yet are void.
+    private func dropPageRequests() {
+        inputSource.stop()
+        activations.reset()
+        heightTask?.cancel()
+        heightTask = nil
+        pendingHeight = nil
+    }
+
+    // MARK: - Push
+
 
     private func schedulePush() {
         // Nothing stale: an earlier push of the same change already went out.
-        guard isVisible, phase == .ready, !stale.isEmpty else { return }
+        guard isVisible, phase == .ready, !snapshot.stale.isEmpty else { return }
         if cooldown == nil { pushNow() } else { pushOwed = true }
     }
 
     /// A real open or a newly loaded page: every block worked out, pushed at once.
     private func pushAfresh() {
-        stale = Block.all
+        snapshot.stale = Block.all
         pushNow()
     }
 
     private func pushNow() {
         pushOwed = false
         // A revoked view gets nothing more (the host's failure handler removes it).
-        guard isVisible, phase == .ready, let surface, surface.isVerified, let payload = payload() else { return }
+        guard isVisible, phase == .ready, let surface, surface.isVerified else { return }
+        // Reopening can reload the config before its observation callback runs.
+        guard pageAccount == appState.usageAccount else { return accountDidChange() }
+        guard let payload = snapshot.payload(for: self, changed: { [weak self] in self?.schedulePush() }) else { return }
         surface.deliver(payload)
         startCooldown()
         startTick()
@@ -612,8 +891,10 @@ final class SkinPanel {
     private func startTick() {
         guard tick == nil else { return }
         tick = Self.every(tickInterval, on: pushClock) { [weak self] in
-            self?.dataDidChange([.quota])
-            return self != nil
+            guard let self else { return false }
+            snapshot.stale.insert(.quota)
+            schedulePush()
+            return true
         }
     }
 
@@ -653,6 +934,55 @@ final class SkinPanel {
         pushOwed = false
         tick?.cancel()
         tick = nil
+    }
+}
+
+/// Each visible consumer has its own block cache and subscriptions.
+@MainActor
+final class SkinSnapshot {
+    typealias Block = SkinPanel.Block
+    var stale = Block.all
+    private var snapshot: SkinData?
+    private var watched: Set<Block> = []
+
+    /// The snapshot at `usageNow()`: stale blocks worked out again, the rest
+    /// as last pushed. `generatedAt` is always now.
+    func payload(for panel: SkinPanel, preview: Bool = false,
+                 changed: @escaping @MainActor @Sendable () -> Void) -> Data? {
+        let appState = panel.appState
+        let now = appState.usageNow()
+        let last = snapshot
+        func block<Value>(_ block: Block, _ kept: Value?, _ build: () -> Value) -> Value {
+            if let kept, !stale.contains(block) { return kept }
+            // Still observed from an earlier build: one observation at a time.
+            guard watched.insert(block).inserted else { return build() }
+            return withObservationTracking(build) { [weak self] in
+                // An immutable reference: the weak capture's box must not be
+                // sent into the closures below (Swift 6.2 rejects that).
+                guard let self else { return }
+                // Marked at once (the observed state is all main-actor), so
+                // every block one change touches is stale before the push,
+                // which waits until the change is done.
+                MainActor.assumeIsolated {
+                    self.watched.remove(block)
+                    self.stale.insert(block)
+                }
+                Task { @MainActor in changed() }
+            }
+        }
+        var data = SkinData(
+            meta: block(.meta, last?.meta) { appState.skinMeta(at: now, appearance: panel.appearance()) },
+            app: block(.app, last?.app) { appState.skinApp(updateVersion: panel.updateVersion()) },
+            account: block(.account, last?.account) { appState.skinAccount() },
+            sync: block(.sync, last?.sync) { appState.skinSync() },
+            usage: block(.usage, last?.usage) { appState.skinUsage(at: now) },
+            activity: block(.activity, last?.activity) { appState.skinActivity(at: now, preview: preview) },
+            quota: block(.quota, last?.quota) { appState.skinQuota(at: now) }
+        )
+        data.meta.generatedAt = now
+        snapshot = data
+        stale = []
+        return try? SkinInterface.current.json(data)
     }
 }
 
