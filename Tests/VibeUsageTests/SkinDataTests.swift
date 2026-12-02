@@ -119,6 +119,37 @@ struct SkinDataTests {
         #expect(covered.series.allSatisfy { $0.activeSeconds != nil })
     }
 
+    @Test func aFailedActivityRefreshKeepsOnlyTheHoursTheReportCovered() async throws {
+        let f = SkinFixture()
+        defer { f.clean() }
+        f.now = SkinFixture.today(10, 30)
+        f.activity = { _ in
+            UsageActivity(activeSeconds: 60, workSeconds: 90, parallel: 1.5,
+                          series: [.init(periodStart: SkinFixture.today(10).formatted(.iso8601),
+                                         activeSeconds: 60, workSeconds: 90)],
+                          firstBucketStart: SkinFixture.today(8).formatted(.iso8601))
+        }
+        let state = f.makeState()
+        await state.fetchUsageData()
+        try await waitForDashboard { state.activity != nil }
+
+        f.now = SkinFixture.today(12, 5)
+        // A failed usage read also keeps this open from prefetching other periods.
+        f.usage = { _ in throw URLError(.timedOut) }
+        f.activity = { _ in throw URLError(.timedOut) }
+        await state.panelWillOpen().value
+        #expect(f.reads.activity == 2)
+        let report = f.data(state).activity
+        #expect(report.activeSeconds == 60 && report.workSeconds == 90)
+        let idle = try #require(SkinFixture.point(report, at: 9))
+        #expect(idle.activeSeconds == 0 && idle.workSeconds == 0)
+        let partial = try #require(SkinFixture.point(report, at: 10))
+        #expect(partial.activeSeconds == 60 && partial.workSeconds == 90)
+        let unread = report.series.filter { !($0.start < SkinFixture.today(11)) }
+        #expect(unread.map(\.start) == [SkinFixture.today(11), SkinFixture.today(12)])
+        #expect(unread.allSatisfy { $0.activeSeconds == nil && $0.workSeconds == nil })
+    }
+
     // MARK: Rankings and filters
 
     @Test func rankingsKeepToolIdsApartMergeModelNamesAndAddProjects() async throws {
@@ -247,20 +278,27 @@ struct SkinDataTests {
 
     // MARK: Privacy
 
+    @Test func providerPrefixedModelIdsAreNotTreatedAsPaths() {
+        #expect(SkinData.scrubbed("anthropic/claude-sonnet-4") == "anthropic/claude-sonnet-4")
+        #expect(SkinData.scrubbed("openai/gpt-5.1-codex") == "openai/gpt-5.1-codex")
+        #expect(SkinData.scrubbed("/Volumes/AI/llama.gguf") == "***")
+        #expect(SkinData.scrubbed("models/llama-3.gguf") == "***")
+    }
+
     @Test func sentinelsInAllowedSourcesNeverReachTheJSON() async throws {
         let f = SkinFixture()
         defer { f.clean() }
+        let models = ["/Users/sentinel-model/llama.gguf", "/Volumes/AI/llama.gguf", "~sentinel-model",
+                      "relative/sentinel-model.gguf", #"relative\sentinel-model.gguf"#, "sentinel-mail@example.com"]
         f.usage = { _ in
-            UsageResponse(buckets: [
-                SkinFixture.bucket(SkinFixture.today(9), source: "codex", model: "/Users/sentinel-model/llama.gguf",
-                                   project: "secret-project", host: "Sentinel-Mac-Studio"),
-                SkinFixture.bucket(SkinFixture.today(10), source: "codex", model: "sentinel-mail@example.com",
-                                   project: "secret-project", host: "Sentinel-Mac-Studio"),
-            ], hasAnyData: true, names: nil)
+            UsageResponse(buckets: models.map {
+                SkinFixture.bucket(SkinFixture.today(9), source: "codex", model: $0,
+                                   project: "secret-project", host: "Sentinel-Mac-Studio")
+            }, hasAnyData: true, names: nil)
         }
         let state = f.makeState(providers: [.codex])
         await state.fetchUsageData()
-        state.filters = FilterState(models: ["/Users/sentinel-model/llama.gguf"])
+        state.filters = FilterState(models: Set(models))
         state.syncStatus = .error("SENTINEL-SYNC-ERROR /Users/sentinel-sync/log")
         state.lastSyncMessage = "SENTINEL-SYNC-ERROR"
         var codex = ProviderRateLimit(provider: .codex, fiveHour: .init(utilization: 40), status: .ok, fetchedAt: f.now)
@@ -279,6 +317,9 @@ struct SkinDataTests {
         }
         #expect(data.sync.state == .failed && data.quota.first?.read.reason == .egressRegionUnsupported)
         #expect(data.usage.filters.models == ["***"] && data.usage.figures == .fresh)
+        #expect(data.usage.options.models.map(\.name) == ["***"] && data.usage.options.models.map(\.id) == ["***"])
+        #expect(data.usage.rankings.model.map(\.name) == ["***"] && data.usage.rankings.model.map(\.id) == ["***"])
+        #expect(data.usage.rankings.model.first?.tokens == models.count * 1_000)
         // Project and computer names are given as they are.
         #expect(json.contains("secret-project") && json.contains("Sentinel-Mac-Studio"))
     }
@@ -379,7 +420,7 @@ final class SkinFixture {
     }
 
     let domain = TestPreferences.makeDomain("SkinData")
-    let now = SkinFixture.today(15, 42)
+    var now = SkinFixture.today(15, 42)
     var config: VibeUsageConfig? = VibeUsageConfig(apiKey: SkinFixture.apiKey, apiUrl: "https://sentinel-server.example")
     var usage: (UsageQueryRange) async throws -> UsageResponse = { SkinFixture.response(for: $0) }
     var activity: (FilterState) async throws -> UsageActivity = { _ in SkinFixture.recorded() }
@@ -527,7 +568,8 @@ final class SkinFixture {
                                        extraUsage: ExtraUsage(isEnabled: claudeExtraEnabled, spend: 18.5, limit: 100),
                                        planLabel: "Max", status: .ok, fetchedAt: now, dataAsOf: now)
         claude.modelScopedMeters = [RateLimitMeter(id: "fable", label: "Fable",
-                                                   window: window(4, hours: 168, due: 60, now: now))]
+                                                   window: window(4, hours: 168, due: 60, now: now),
+                                                   breakdown: [.init(label: "Fable", utilization: 96)])]
         claude.source = .live
 
         var cursor = ProviderRateLimit(provider: .cursor, meters: [
@@ -689,10 +731,9 @@ enum SkinGolden {
             fields += [("\(meter).id", .string), ("\(meter).label", .string),
                        ("\(meter).utilization", .nullable(.percent)), ("\(meter).resetsAt", .nullable(.instant)),
                        ("\(meter).windowSeconds", .nullable(.positive)),
-                       ("\(meter).expectedUtilization", .nullable(.percent))]
+                       ("\(meter).expectedUtilization", .nullable(.percent)),
+                       ("\(meter).breakdown[].label", .string), ("\(meter).breakdown[].utilization", .percent)]
         }
-        fields += [("data.quota[].meters[].breakdown[].label", .string),
-                   ("data.quota[].meters[].breakdown[].utilization", .percent)]
         return fields
     }()
 

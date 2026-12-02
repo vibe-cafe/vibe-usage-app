@@ -197,6 +197,8 @@ final class SkinPanel {
 
     /// Bumped whenever the view is destroyed; callbacks of an older view stop counting.
     @ObservationIgnored private var generation = 0
+    /// The account and server this page is being prepared for, or was shown to.
+    @ObservationIgnored private var pageAccount: UInt?
     @ObservationIgnored private var isVisible = false
     /// This open already fell back to the base panel.
     @ObservationIgnored private var fellBack = false
@@ -305,11 +307,12 @@ final class SkinPanel {
     /// count and, while the panel shows, tries it again.
     func select(_ id: String?) {
         guard id == nil || !unsupported else { return }
-        if let id, id == appState.selectedSkinID {
+        guard id != appState.selectedSkinID else {
+            // An automatic fallback can leave a saved choice behind.
+            guard let id else { return appState.selectSkin(nil) }
             problems[id] = nil
             return retry()
         }
-        guard id != appState.selectedSkinID else { return }
         discardSurface()
         fellBack = false
         showsFailureNotice = false
@@ -408,6 +411,7 @@ final class SkinPanel {
             return
         }
         let generation = generation
+        pageAccount = appState.usageAccount
         phase = .loading
         loadTask = Task { [library, host] in
             do {
@@ -554,6 +558,7 @@ final class SkinPanel {
         // must not keep running without the surface that can revoke it.
         surface?.view.removeFromSuperview()
         surface = nil
+        pageAccount = nil
         snapshot = nil
         document = 0
         dropPageRequests()
@@ -603,7 +608,7 @@ final class SkinPanel {
 
     /// The page saw the previous account's figures: a new view for the new one.
     private func accountDidChange() {
-        guard surface != nil || loadTask != nil else { return }
+        guard let pageAccount, pageAccount != appState.usageAccount else { return }
         discardSurface()
         if isVisible { showSelectedSkin() }
     }
@@ -739,7 +744,10 @@ final class SkinPanel {
     private func pushNow() {
         pushOwed = false
         // A revoked view gets nothing more (the host's failure handler removes it).
-        guard isVisible, phase == .ready, let surface, surface.isVerified, let payload = payload() else { return }
+        guard isVisible, phase == .ready, let surface, surface.isVerified else { return }
+        // Reopening can reload the config before its observation callback runs.
+        guard pageAccount == appState.usageAccount else { return accountDidChange() }
+        guard let payload = payload() else { return }
         surface.deliver(payload)
         startCooldown()
         startTick()
