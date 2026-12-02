@@ -277,13 +277,22 @@ final class LockdownHarness {
         window.contentView = control.webView
         other.contentView = surface.webView
         window.center()
-        other.setFrameOrigin(NSPoint(x: window.frame.maxX + 16, y: window.frame.minY))
-        window.orderFrontRegardless()
-        other.orderFrontRegardless()
-        defer { window.orderOut(nil); other.orderOut(nil) }
-        print("在 \(seconds) 秒内，用力按（Force Click）左右两个窗口里的链接各一次。")
+        let gap: CGFloat = 16
+        window.setFrameOrigin(NSPoint(x: window.frame.minX - (other.frame.width + gap) / 2, y: window.frame.minY))
+        other.setFrameOrigin(NSPoint(x: window.frame.maxX + gap, y: window.frame.minY))
+        let previousPolicy = NSApp.activationPolicy()
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        other.orderFront(nil)
+        window.makeKeyAndOrderFront(nil)
+        defer {
+            window.orderOut(nil)
+            other.orderOut(nil)
+            NSApp.setActivationPolicy(previousPolicy)
+        }
+        print("请在 \(seconds) 秒内重按（Force Click）左侧对照链接，再点右侧窗口标题栏并重按它的链接。")
         fflush(nil)
-        try await Task.sleep(for: .seconds(seconds))
+        try await HandTestEvents.wait(for: .seconds(seconds))
         let locked = await Self.pageReceipts(surface.webView)
         return (controlTarget.observation("linkPreview", executed: control.receipts["try.linkPreview"] == "started"),
                 lockedTarget.observation("linkPreview", executed: locked["try.linkPreview"] == "started"))

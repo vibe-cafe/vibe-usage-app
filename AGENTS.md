@@ -140,9 +140,10 @@ VIBE_USAGE_TEST_SKIN_WEBKIT=1 swift test --disable-sandbox --filter SkinWebKitTe
 VIBE_USAGE_TEST_SKIN_WEBKIT=1 swift test --disable-sandbox --filter SkinInputMonitorTests   # Same; native menus and the date picker in a real window
 VIBE_USAGE_TEST_SKIN_END_TO_END=1 swift test -c release --disable-sandbox --filter SkinEndToEndTests   # GUI login: import a fixture and click it in the menu-bar panel. One Settings action; after close the page gets unavailable and opens no URL.
 VIBE_USAGE_TEST_SKIN_WEBKIT=1 VIBE_USAGE_TEST_SKIN_MENU_BY_HAND=1 swift test --disable-sandbox --filter SkinInputMonitorTests/testNativeMenuChoiceByHand   # Follow the window's three steps with the mouse within 90 s
+VIBE_USAGE_TEST_SKIN_WEBKIT=1 VIBE_USAGE_TEST_SKIN_PREVIEW_BY_HAND=1 swift test --disable-sandbox --filter SkinWebKitTests/testEditInstalledPreviewByHand   # Follow the Finder and preview steps printed by the test
 VIBE_USAGE_SKINS=1 swift run             # Debug build with web skins switched on (皮肤 page, built-in skins and Debug fixtures)
 ./scripts/skin-lockdown-regression.sh    # Skin lockdown regression, Release build, GUI login; extra arguments go to swift test
-VIBE_USAGE_TEST_SKIN_LINK_PREVIEW_BY_HAND=1 swift test -c release --filter SkinLockdownRegressionTests/testLinkPreviewByHand   # Force click both links within 30 s
+VIBE_USAGE_TEST_SKIN_LINK_PREVIEW_BY_HAND=1 swift test -c release --filter SkinLockdownRegressionTests/testLinkPreviewByHand   # Force click both links within 60 s, control first
 VIBE_USAGE_TEST_SKIN_MEMORY=3600 swift test --disable-sandbox --filter SkinMemoryMeasurementTests   # GUI login, one line every 10 min while hidden (1 for a one-second smoke test)
 VIBE_USAGE_RENDER_PANEL=1 swift test --filter PanelSnapshotTests   # Off-screen PNGs of the new panel, one per design id, in .build/screenshots/panel/
 VIBE_USAGE_RENDER_SKIN_FALLBACK=<dir> swift test --filter SkinFallbackRenderTests   # The base panels' notice after a skin failed, a skin panel with and without the pause line
@@ -162,6 +163,8 @@ node --test scripts/check-cli.test.mjs   # Offline CLI contract-gate tests
 ./scripts/generate-appcast.sh --stable   # Stable release: appcast.xml + identical preview-appcast.xml
 ./scripts/generate-appcast.sh --preview  # Public preview: preview-appcast.xml only
 ```
+
+The three interactive skin tests use `HandTestEvents` to dispatch AppKit events while waiting for input. AppKit handles native menu tracking in its own loop.
 
 CI (`.github/workflows/ci.yml`) runs `check-version.sh`, the offline `test-appcast-channels.py` release gates, `check-cli.test.mjs`, `check-cli-bootstrap.sh --github <ref>` (normally `main` of vibe-usage-windows; a PR that waits on a Windows launcher change may point it at that branch and must set it back before merging), fetches the pinned universal Node, ad-hoc signs it with hardened runtime + `scripts/node.entitlements` and runs the launcher's `--version` with it, then debug/release `swift build` and `swift test` on `macos-26` with Xcode 26.6 for every PR and push to `main`; opt-in acceptance tests remain skipped, with no Developer ID signing or release. Its shallow checkout has no tags, so `check-version.sh` only checks AppConfig/Info.plist version consistency and an integer build number; comparison against all stable and preview `v*` tags is left to the release machine.
 

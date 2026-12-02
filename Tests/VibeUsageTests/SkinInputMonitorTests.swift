@@ -296,7 +296,11 @@ final class SkinInputMonitorTests: XCTestCase {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["VIBE_USAGE_TEST_SKIN_MENU_BY_HAND"] == "1",
                           "Set VIBE_USAGE_TEST_SKIN_MENU_BY_HAND=1 and follow the steps in the window.")
         let rig = MenuInputRig(byHand: true)
-        defer { rig.close() }
+        let previousPolicy = NSApp.activationPolicy()
+        defer {
+            rig.close()
+            NSApp.setActivationPolicy(previousPolicy)
+        }
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         rig.window.makeKeyAndOrderFront(nil)
@@ -308,14 +312,15 @@ final class SkinInputMonitorTests: XCTestCase {
             """)
         rig.watch()
         print("皮肤动作手测：请在窗口里按页面上的三步操作，90 秒内完成。")
-        try await MenuInputRig.wait(timeout: .seconds(90)) {
+        fflush(nil)
+        try await HandTestEvents.wait(for: .seconds(90)) {
             rig.page.contains { $0.event.hasPrefix("date") }
                 && rig.sessions.contains { session in
                     session.ended.map { end in !rig.page.contains { $0.event.hasPrefix("select") && $0.at > end
                         && $0.at - end < .milliseconds(500) } } ?? false
                 }
         }
-        try await settle()
+        try await HandTestEvents.wait(for: .milliseconds(300))
         let presses = rig.reports.filter { $0.input == .pressed }.map(\.at)
         // Every change the page saw follows a press the app saw, within a second.
         for change in rig.page {
