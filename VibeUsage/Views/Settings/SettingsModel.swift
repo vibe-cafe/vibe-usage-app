@@ -311,6 +311,7 @@ final class SettingsModel {
     // 关于
     var isGeneratingDiagnostics = false
     var copiedDiagnosticSummary: String?
+    @ObservationIgnored private var diagnosticGeneration = 0
     #if DEBUG || VIBE_USAGE_EXTERNAL_TEST
     var diagnosticExportMessage: String?
     #endif
@@ -548,10 +549,18 @@ final class SettingsModel {
 
     // MARK: 关于
 
+    /// A summary copied (or still being collected) before leaving preview can name a skin.
+    func clearSkinDiagnosticSummary() {
+        diagnosticGeneration += 1
+        copiedDiagnosticSummary = nil
+    }
+
     func copyDiagnosticSummary(currentSkin: DiagnosticSummary.SkinKind?) async {
+        let generation = diagnosticGeneration
         isGeneratingDiagnostics = true
         defer { isGeneratingDiagnostics = false }
         let summary = await appState.diagnosticSummary(currentSkin: currentSkin)
+        guard generation == diagnosticGeneration else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(summary, forType: .string)
         copiedDiagnosticSummary = summary

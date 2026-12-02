@@ -241,20 +241,20 @@ passed. `本系统不适用` (not applicable on this system) is not a failure: i
 reported only when the bare control view has no such API on this macOS (today
 only WebTransport), and it leaves that sample out of the required count.
 
-Before enabling `AppConfig.skinsReleased`, run this command on the candidate
-SHA on the release Mac, run `testLinkPreviewByHand` once on a Mac with a Force
-Touch trackpad (see AGENTS.md), and verify that both jobs of the **Skin
-lockdown** CI workflow (`.github/workflows/skin-lockdown.yml`) passed on that
-same SHA. A PR that only flips the switch does not trigger the workflow, and a
-PR run tests the merge ref, so start it by hand from Actions
-(`workflow_dispatch`) on the candidate branch.
+For the first rollout, open a one-line PR setting `AppConfig.skinsPreview`
+to `true`. Before merging it, run the command above on the candidate SHA on
+the release Mac and run `testLinkPreviewByHand` on that SHA on a Mac with a
+Force Touch trackpad (see AGENTS.md). Manually dispatch **Skin lockdown**
+on the candidate branch and verify both jobs passed on the same SHA. A
+switch-only PR falls outside the workflow's path filters, and ordinary PR
+runs test the merge ref.
 
-For the first web-skin release, ship to 「设置 → 关于 → 更新 → 预览版」.
-After about a week of use by heavy users, the maintainer decides whether
-to ship to stable. To withdraw skins from installed copies, ship a higher
-`CFBundleVersion` to the affected channel with the skin switch closed.
-The skin entry disappears and anyone who selected a skin returns to their
-previous base panel (新版 or 经典).
+Continue shipping stable releases from `main` during the trial. Both channels
+use the same app binary. Selecting 「设置 → 关于 → 更新 → 预览版」 enables skins
+immediately. Selecting 「稳定版」 hides skins and restores the user's base panel.
+After about a week of use by heavy users, the maintainer can promote skins
+to everyone by setting `AppConfig.skinsReleased` to `true`. To withdraw skins,
+set both flags to `false` and ship a higher `CFBundleVersion` to affected users.
 
 ## Production release
 
