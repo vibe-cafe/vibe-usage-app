@@ -464,6 +464,15 @@ final class AppState {
     var runtimeAvailable: Bool = true
 
     // MARK: - Subscription Quotas
+    private static let showQuotaSectionKey = "showQuotaSection"
+    var showQuotaSection: Bool {
+        didSet {
+            guard showQuotaSection != oldValue else { return }
+            quotaDefaults.set(showQuotaSection, forKey: Self.showQuotaSectionKey)
+            if !showQuotaSection { modernPanel.selectedSubscription = nil }
+        }
+    }
+
     private(set) var quotaProducts: [QuotaProduct] = QuotaProductRegistry.catalog.map {
         QuotaProduct(provider: $0.0, availability: $0.1, isDetected: false)
     }
@@ -609,6 +618,7 @@ final class AppState {
         self.activityFetcher = activityFetcher
         self.quotaDefaults = quotaDefaults
         self.modernPanel = ModernPanelState(defaults: quotaDefaults)
+        self.showQuotaSection = quotaDefaults.object(forKey: Self.showQuotaSectionKey) as? Bool ?? true
         self.zCodeAPIKeyStore = zCodeAPIKeyStore
         self.quotaProductDiscoverer = quotaProductDiscoverer
         self.cursorLogin = cursorLogin ?? .shared
