@@ -44,6 +44,18 @@ struct SettingsQuotaPage: View {
                     .buttonStyle(.settings)
                     .help("重新检测本机产品")
                 }
+                SettingsCard {
+                    SettingsRow {
+                        SettingsRowLabel(title: "在面板中显示订阅配额")
+                        Spacer(minLength: 8)
+                        Toggle("在面板中显示订阅配额", isOn: Binding(
+                            get: { appState.showQuotaSection },
+                            set: { appState.showQuotaSection = $0 }
+                        ))
+                        .toggleStyle(.settingsSwitch)
+                    }
+                }
+                .padding(.bottom, theme.cardGap)
                 table
                 SettingsSection(title: "隐私保护") {
                     EgressSettingsRow()

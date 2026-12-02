@@ -21,6 +21,25 @@ import Testing
 /// Nothing real is read: isolated preferences, a fixture config that is never
 /// written, no quota coordinator, no sync.
 struct PanelSnapshotTests {
+    @Test(.enabled(if: PanelSnapshot.isEnabled))
+    @MainActor func quotaSectionResizesAnOpenPanel() async throws {
+        let fixture = PanelFixture(PanelScene(id: "quota-section-toggle", title: "订阅配额开关"))
+        defer { fixture.tearDown() }
+        let height = HeightBox()
+        let panel = PanelRootView(layout: ModernPanelLayout()) { height.value = $0 }
+            .environment(fixture.state)
+            .environmentObject(fixture.updater)
+        let host = OffscreenHost(panel, size: CGSize(width: ModernTheme.panelWidth, height: 620))
+
+        for (visible, expectedHeight) in [(true, CGFloat(548)), (false, 290), (true, 548)] {
+            fixture.state.showQuotaSection = visible
+            for _ in 0..<40 where height.value != expectedHeight {
+                try await host.settle()
+            }
+            #expect(height.value == expectedHeight)
+        }
+    }
+
     /// The panel keeps its SwiftUI host after orderOut, including any busy
     /// indicators. Compare frames from the same host before and after hiding it.
     @Test(.enabled(if: PanelSnapshot.isEnabled))
@@ -329,6 +348,7 @@ struct PanelScene {
     let title: String
     /// Enabled subscriptions, in Settings order (131a: Claude, Codex, Cursor, Grok).
     var subscriptions: [ProviderRateLimit.Provider] = [.claudeCode, .codex, .cursor, .grok]
+    var showQuotaSection = true
     var linked = true
     var syncStatus: SyncStatus = .idle
     /// Minutes since the last successful sync; nil = never synced.
@@ -389,6 +409,7 @@ struct PanelScene {
         )),
         PanelScene(id: "136g", title: "底栏：还没同步过", lastSyncMinutesAgo: nil),
         PanelScene(id: "136i", title: "展开以后：收起详情", expanded: true, usage: .today),
+        PanelScene(id: "quota-section-hidden", title: "隐藏订阅配额：只显示近期消耗", showQuotaSection: false, recent: .init()),
         PanelScene(id: "136j", title: "没登录：近期消耗换成登录，底栏只剩关闭", linked: false, lastSyncMinutesAgo: nil),
         PanelScene(id: "136k", title: "登录：等浏览器里确认", linked: false, lastSyncMinutesAgo: nil, signIn: .waiting),
         PanelScene(id: "136k-asking", title: "登录：验证码还没拿到", linked: false, lastSyncMinutesAgo: nil, signIn: .asking),
@@ -682,6 +703,7 @@ final class PanelFixture {
         state.rateLimits = scene.quotas.snapshots(now: now)
         state.syncStatus = scene.syncStatus
         state.modernPanel.selectedSubscription = scene.selected
+        state.showQuotaSection = scene.showQuotaSection
         state.modernPanel.detailsExpanded = scene.expanded
         state.timeRange = scene.timeRange
         state.filters = scene.filters
