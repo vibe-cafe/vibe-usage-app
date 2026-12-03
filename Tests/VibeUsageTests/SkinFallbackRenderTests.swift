@@ -175,7 +175,7 @@ private final class RenderSkinSurface: SkinPanelSurface {
     var onPageEvent: ((SkinPageEvent) -> Void)?
     var onAction: ((Any) -> SkinActionReceipt)?
     func show(_ package: SkinPackage, preview: Bool) throws {}
-    func deliver(_ payload: Data) {}
+    func deliver(_ payload: Data, afterDrawing: (@MainActor () -> Void)?) { afterDrawing?() }
     func heartbeat(_ answered: @escaping @MainActor () -> Void) { answered() }
 }
 
@@ -183,9 +183,7 @@ private final class RenderSkinSurface: SkinPanelSurface {
 private final class RenderSkinHost: SkinViewHost {
     let surface = RenderSkinSurface()
     var failure: SkinHostError? { nil }
-    func preflightWhenIdle() async throws {}
     func makeSurface() async throws -> any SkinPanelSurface { surface }
-    func releaseIdleSurface() {}
 }
 
 /// A borderless window never ordered on screen; `cacheDisplay` draws the hosting view.

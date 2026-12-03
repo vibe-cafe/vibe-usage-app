@@ -84,12 +84,13 @@ struct SkinPreviewTests {
         func write(_ text: String, to file: URL, atomic: Bool = false) throws {
             try Data(text.utf8).write(to: file, options: atomic ? .atomic : [])
         }
+        var previousCount = f.host.surfaces.count
         func waitPages(_ count: Int) async throws {
             try await waitForDashboard { f.host.surfaces.count >= count && f.host.surfaces.last?.shown != nil }
             try await Task.sleep(for: .milliseconds(330))
             #expect(f.host.surfaces.count == count)
-            preview.surface?.onPageEvent?(.ready)
-            f.panel.surface?.onPageEvent?(.ready)
+            for page in f.host.surfaces.dropFirst(previousCount) { page.onPageEvent?(.ready) }
+            previousCount = count
         }
         try write("first", to: entry, atomic: true)
         try write("last", to: entry)

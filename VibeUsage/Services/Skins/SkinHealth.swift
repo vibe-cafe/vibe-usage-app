@@ -25,7 +25,9 @@ import Foundation
 ///   skin again (「重试」 included), a change to its files or a relaunch
 ///   clears the count; `failuresToStop` in a row stop automatic attempts for
 ///   this run. A failure within `fileChangeGrace` of a change to the skin's
-///   files (a half-saved skin) does not count.
+///   files (a half-saved skin) does not count. A page prepared while the
+///   panel is closed that fails is dropped without counting; the next open
+///   tries again under these rules.
 struct SkinHealth {
     typealias Instant = ContinuousClock.Instant
 
@@ -62,6 +64,8 @@ struct SkinHealth {
     }
 
     enum Event {
+        /// The panel started preparing the skin before a real open.
+        case preparingForOpen
         /// The skin's content was handed to a new page.
         case delivered(skin: String, generation: Int)
         /// The load timer fired.
@@ -90,7 +94,7 @@ struct SkinHealth {
         case sendBeat(Int)
         /// Show the base panel for this open.
         case fallBack(Failure)
-        /// The page is gone without failing (an exit while hidden).
+        /// Release the view silently. The next open can try again.
         case dropView
     }
 
@@ -99,6 +103,7 @@ struct SkinHealth {
     private var filesChanged: [String: Instant] = [:]
     private var page: Page?
     private var visible = false
+    private var preparingForOpen = false
     private var asleep = false
     private var graceUntil: Instant?
 
@@ -144,6 +149,8 @@ struct SkinHealth {
 
     mutating func handle(_ event: Event, at now: Instant) -> Action {
         switch event {
+        case .preparingForOpen:
+            preparingForOpen = true
         case let .delivered(skin, generation):
             page = Page(skin: skin, generation: generation, deadline: now + rules.loadTimeout)
         case let .loadDeadline(generation):
@@ -153,12 +160,14 @@ struct SkinHealth {
             guard let current = page, current.generation == generation, !current.ready, !current.failed else { break }
             return fail(.loadFailed, at: now)
         case let .packageFailed(skin, reason):
+            if preparingForOpen { return .dropView }
             count(skin, at: now)
             return .fallBack(.package(reason))
         case let .ready(generation):
             guard page?.generation == generation else { break }
             page?.ready = true
         case .shown:
+            preparingForOpen = false
             visible = true
             resetBeat()
         case .hidden:
@@ -190,6 +199,7 @@ struct SkinHealth {
             resetBeat()
         case .discarded:
             page = nil
+            preparingForOpen = false
         case let .filesChanged(skin):
             filesChanged[skin] = now
             failures[skin] = nil
@@ -263,6 +273,9 @@ struct SkinHealth {
     private mutating func fail(_ failure: Failure, at now: Instant) -> Action {
         guard let skin = page?.skin else { return .none }
         page?.failed = true
+        // Speculative loads get the same deadline, but only a real open
+        // spends a failure. Drop the page and retry on demand.
+        if preparingForOpen { return .dropView }
         count(skin, at: now)
         return .fallBack(failure)
     }

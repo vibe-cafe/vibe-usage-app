@@ -14,6 +14,7 @@ final class StubSkinSurface: SkinPanelSurface {
     var isVerified = true
     var onPageEvent: ((SkinPageEvent) -> Void)?
     var onAction: ((Any) -> SkinActionReceipt)?
+    var onShow: ((StubSkinSurface) -> Void)?
     private(set) var shown: SkinPackage?
     private(set) var delivered: [Data] = []
 
@@ -21,8 +22,16 @@ final class StubSkinSurface: SkinPanelSurface {
     var answersHeartbeats = true
     private(set) var heartbeats = 0
 
-    func show(_ package: SkinPackage, preview: Bool) throws { shown = package }
-    func deliver(_ payload: Data) { delivered.append(payload) }
+    func show(_ package: SkinPackage, preview: Bool) throws {
+        shown = package
+        onShow?(self)
+    }
+    var holdFirstDraw = false
+    var drawReceipt: (@MainActor () -> Void)?
+    func deliver(_ payload: Data, afterDrawing: (@MainActor () -> Void)?) {
+        delivered.append(payload)
+        if holdFirstDraw { drawReceipt = afterDrawing } else { afterDrawing?() }
+    }
 
     func heartbeat(_ answered: @escaping @MainActor () -> Void) {
         heartbeats += 1
@@ -45,28 +54,27 @@ final class StubSkinSurface: SkinPanelSurface {
     }
 }
 
-/// The host's part, counted: idle checks, views made, idle views released.
+/// Each call supplies a new view. A gate can hold the host's check in flight.
 @MainActor
 @Observable
 final class StubSkinHost: SkinViewHost {
     var failure: SkinHostError?
-    private(set) var preflights = 0
-    private(set) var releases = 0
-    private(set) var surfaces: [StubSkinSurface] = []
-
-    func preflightWhenIdle() async throws {
-        preflights += 1
-        if let failure { throw failure }
-    }
+    /// Keep pages in load order, without retaining the panel's empty spare.
+    var surfaces: [StubSkinSurface] = []
+    private(set) var checksStarted = 0
+    private(set) weak var lastCreated: StubSkinSurface?
+    var checkGate: AsyncGate?
 
     func makeSurface() async throws -> any SkinPanelSurface {
-        if let failure { throw failure }
         let surface = StubSkinSurface()
-        surfaces.append(surface)
+        checksStarted += 1
+        lastCreated = surface
+        surface.onShow = { [weak self] in self?.surfaces.append($0) }
+        await checkGate?.wait()
+        if let failure { throw failure }
         return surface
     }
 
-    func releaseIdleSurface() { releases += 1 }
 }
 
 /// A clock that moves only when a test moves it: the panel's push spacing
@@ -220,7 +228,8 @@ final class SkinPanelFixture {
     static let wide = "vibe-usage.fixture-640"
 
     init(style: InterfaceStyle = .modern, savedSkin: String? = nil, loadTimeout: Duration = .seconds(3),
-         heartbeat: Duration = .seconds(1), providers: [ProviderRateLimit.Provider] = [], linked: Bool = true) {
+         heartbeat: Duration = .seconds(1), providers: [ProviderRateLimit.Provider] = [], linked: Bool = true,
+         storage: SkinStorage? = nil) {
         let preference = InterfaceStylePreference(domain: domain, rollout: .externalTest)
         preference.select(style)
         let defaults = UserDefaults(suiteName: domain)!
@@ -265,7 +274,7 @@ final class SkinPanelFixture {
             loadTimeout: loadTimeout, heartbeat: heartbeat, pushClock: clock, notificationCenter: notifications,
             inputSource: user, openURL: { [world] in world.opened.append($0) },
             openSettings: { [world] in world.settings.append($0) }, checkForUpdates: { [world] in world.updateChecks += 1 },
-            quit: { [world] in world.quits += 1 }, now: { [world] in world.now }
+            quit: { [world] in world.quits += 1 }, now: { [world] in world.now }, storage: storage
         )
     }
 
@@ -379,7 +388,7 @@ struct SkinPanelTests {
         #expect(creations == 0 && f.state.selectedSkinID == nil)
         #expect(!SettingsPage.sidebar(skins: feature.panel != nil).contains(.skins))
         #expect(feature.panel?.diagnosticSkinKind == nil)
-        #expect(f.host.preflights == 0 && f.host.surfaces.isEmpty)
+        #expect(f.host.surfaces.isEmpty)
 
         // The chosen channel applies even while Sparkle still uses the old feed.
         updater.sessionDidChange(true)
@@ -394,9 +403,10 @@ struct SkinPanelTests {
         let manifest = try #require(f.panel.skins.first { $0.id == id })
         let preview = try #require(f.panel.preview(manifest))
         try await waitForDashboard { preview.surface != nil }
+        try await waitForDashboard { f.panel.spareSurface != nil }
+        #expect(preview.surface !== f.panel.spareSurface && f.host.checksStarted == 3)
         let oldAction = try #require(page.onAction)
 
-        let preflights = f.host.preflights
         updater.selectUpdateChannel(.stable)
         #expect(!SettingsPage.sidebar(skins: feature.panel != nil).contains(.skins))
         #expect(feature.panel?.diagnosticSkinKind == nil)
@@ -406,7 +416,7 @@ struct SkinPanelTests {
         #expect(oldAction(["name": "resizeHeight", "args": ["height": 300]]) == .rejected(.unavailable))
         #expect(f.defaults.string(forKey: AppState.selectedSkinKey) == id)
         await f.settle()
-        #expect(f.host.preflights == preflights && f.host.surfaces.count == 2)
+        #expect(f.host.surfaces.count == 2)
 
         updater.selectUpdateChannel(.preview)
         #expect(creations == 1 && f.state.selectedSkinID == id)
@@ -437,7 +447,7 @@ struct SkinPanelTests {
         try await waitForDashboard { sidebar.fittingSize.height > stableHeight }
         updater.selectUpdateChannel(.stable)
         try await waitForDashboard { sidebar.fittingSize.height == stableHeight }
-        #expect(f.host.preflights == 0 && f.host.surfaces.isEmpty)
+        #expect(f.host.surfaces.isEmpty)
         withExtendedLifetime(window) {}
     }
 
@@ -490,8 +500,11 @@ struct SkinPanelTests {
         #expect(f.state.selectedSkinID == SkinPanelFixture.narrow && f.state.usesModernUsageRules)
 
         await f.panel.start(idleDelay: .zero)
-        try await waitForDashboard { f.host.preflights == 1 }
-        #expect(f.host.surfaces.isEmpty)
+        try await waitForDashboard { f.host.surfaces.first?.shown != nil }
+        let page = try #require(f.host.surfaces.first)
+        page.onPageEvent?(.ready)
+        f.panel.panelWillOpen()
+        #expect(f.panel.phase == .ready && f.panel.surface === page && f.host.surfaces.count == 1)
     }
 
     @Test func aSavedChoiceThatIsGoneReturnsToTheDefaultPanel() async throws {
@@ -502,66 +515,481 @@ struct SkinPanelTests {
         #expect(f.state.selectedSkinID == nil)
         #expect(f.defaults.string(forKey: AppState.selectedSkinKey) == nil)
         try await Task.sleep(for: .milliseconds(20))
-        #expect(f.host.preflights == 0)
+        #expect(f.host.surfaces.isEmpty)
     }
 
     // MARK: Lifecycle
 
-    @Test func aChoiceWhileClosedIsOnlySavedAndTheFirstOpenBuildsTheView() async throws {
+    @Test func aChoiceWhileClosedIsReadyAtFirstOpenWithFreshFiguresAndItsRequestedHeight() async throws {
         let f = SkinPanelFixture()
         defer { f.clean() }
         await f.panel.refreshList()
         f.panel.select(SkinPanelFixture.narrow)
         #expect(f.state.selectedSkinID == SkinPanelFixture.narrow)
         #expect(f.defaults.string(forKey: AppState.selectedSkinKey) == SkinPanelFixture.narrow)
-        try await waitForDashboard { f.host.preflights == 1 }
-        #expect(f.host.surfaces.isEmpty && f.panel.phase == .base && f.panel.size == nil)
-
-        f.panel.panelWillOpen()
         #expect(f.panel.phase == .loading && f.panel.size == CGSize(width: 360, height: 420))
         try await waitForDashboard { f.host.surfaces.first?.shown != nil }
         let surface = try #require(f.host.surfaces.first)
         #expect(surface.shown?.manifest.id == SkinPanelFixture.narrow)
-        #expect(surface.delivered.isEmpty)
-
+        surface.onPageEvent?(.loading)
         surface.onPageEvent?(.ready)
-        #expect(f.panel.phase == .ready && surface.delivered.count == 1)
+        #expect(surface.call("resizeHeight", ["height": 305]) == .ok)
+        #expect(surface.call("openSettings") == .rejected(.unavailable))
+        f.state.syncStatus = .syncing
+        await f.settle()
+        #expect(surface.delivered.isEmpty && surface.heartbeats == 0 && f.user.watched == nil)
+        #expect(f.reads.usage == 0 && f.reads.activity == 0)
+
+        f.panel.panelWillOpen()
+        #expect(f.panel.phase == .ready && f.panel.surface === surface && f.host.surfaces.count == 1)
+        #expect(f.panel.size == CGSize(width: 360, height: 305) && surface.delivered.count == 1)
         let payload = try #require(try JSONSerialization.jsonObject(with: surface.delivered[0]) as? [String: Any])
         #expect(payload["interfaceVersion"] as? Int == 1)
         let data = try surface.lastData()
+        #expect((data["sync"] as? [String: Any])?["state"] as? String == "syncing")
         #expect(Set(data.keys) == ["meta", "app", "account", "sync", "usage", "activity", "quota"])
     }
 
-    @Test func switchingSkinsDestroysTheOldViewIgnoresItsLateEventsAndChangesTheWidth() async throws {
-        let f = SkinPanelFixture()
+    @Test func switchingWhileOpenKeepsTheShownPageAndSizeUntilTheNewPageIsReady() async throws {
+        let folder = TemporaryFolder()
+        let storage = SkinStorage(root: folder.url)
+        let f = SkinPanelFixture(storage: storage)
         defer { f.clean() }
         let old = try await f.showReady(SkinPanelFixture.narrow)
+        #expect(old.call("storage.set", ["key": "x", "value": "0"]) == .ok)
+        let container = NSHostingView(rootView: SkinPanelView(skin: f.panel).environment(f.state))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 360, height: 420),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = container
+        container.layoutSubtreeIfNeeded()
+        try #require(old.view.isDescendant(of: container))
         let lateEvents = try #require(old.onPageEvent)
-        #expect(f.panel.size == CGSize(width: 360, height: 420))
+        let lateAction = try #require(old.onAction)
+        #expect(old.call("resizeHeight", ["height": 315]) == .ok)
+        try await waitForDashboard { f.panel.size == CGSize(width: 360, height: 315) }
+        PopoverPanelResize.resize(window, width: 360, height: 315)
+        f.user.send(.pressed)
+        f.panel.dataDidChange()
 
+        try await waitForDashboard { f.panel.spareSurface != nil }
+        let next = try #require(f.panel.spareSurface as? StubSkinSurface)
         f.panel.select(SkinPanelFixture.wide)
-        #expect(old.onPageEvent == nil)
-        #expect(f.panel.surface == nil && f.panel.phase == .loading)
-        #expect(f.panel.size == CGSize(width: 640, height: 420))
-        try await waitForDashboard { f.host.surfaces.count == 2 && f.host.surfaces[1].shown != nil }
-
+        #expect(next.shown == nil && f.panel.surface === old && f.panel.phase == .ready)
+        #expect(f.state.skinOwnsPanel)
+        #expect(old.onPageEvent == nil && old.onAction == nil && f.user.watched == nil)
+        container.layoutSubtreeIfNeeded()
+        #expect(!f.panel.acceptsPageInput && old.view.isDescendant(of: container))
+        #expect(lateAction(["name": "openSettings"]) == .rejected(.unavailable))
+        #expect(lateAction(["name": "storage.set", "args": ["key": "x", "value": "1"]]) == .rejected(.unavailable))
+        #expect(storage.get("x", skin: SkinPanelFixture.narrow, scope: f.state.accountFingerprint) == "0")
+        #expect(lateAction(["name": "resizeHeight", "args": ["height": 800]]) == .rejected(.unavailable))
+        try await waitForDashboard { next.shown != nil }
+        #expect(f.host.checksStarted == 2 && f.panel.spareSurface == nil)
+        next.onPageEvent?(.loading)
         lateEvents(.ready)
         lateEvents(.terminated)
-        #expect(f.panel.phase == .loading)
-        #expect(f.panel.surface === f.host.surfaces[1])
-        f.host.surfaces[1].onPageEvent?(.ready)
-        #expect(f.panel.phase == .ready && f.panel.size == CGSize(width: 640, height: 420))
-        #expect(old.delivered.count == 1 && f.host.surfaces[1].delivered.count == 1)
+        await f.advance(.milliseconds(250))
+        #expect(old.delivered.count == 1 && next.delivered.isEmpty && f.world.settings.isEmpty)
+        #expect(f.panel.surface === old && f.panel.size == CGSize(width: 360, height: 315))
+        container.layoutSubtreeIfNeeded()
+        #expect(old.view.window === window && next.view.window === window)
+        let mounted = try #require(next.view.superview)
+        #expect(next.view.frame.size == CGSize(width: 640, height: 420))
+        next.holdFirstDraw = true
+        next.onPageEvent?(.ready)
+        let receipt = try #require(next.drawReceipt)
+        #expect(next.delivered.count == 1 && f.panel.surface === old && f.user.watched == nil)
+        // AppKit orders sibling views back to front. SwiftUI may wrap each page.
+        let ancestor = try #require(old.view.ancestorShared(with: next.view))
+        let front = try #require(ancestor.subviews.firstIndex { old.view.isDescendant(of: $0) })
+        let back = try #require(ancestor.subviews.firstIndex { next.view.isDescendant(of: $0) })
+        #expect(back < front)
+        let point = CGPoint(x: container.bounds.midX, y: container.bounds.midY)
+        let hit = try #require(container.hitTest(point))
+        #expect(!hit.isDescendant(of: next.view))
+        #expect(next.call("resizeHeight", ["height": 350]) == .ok)
+        var swapSizes: [CGSize] = []
+        f.panel.layoutWindow = { [weak panel = f.panel, weak window] in
+            guard let size = panel?.size, let window else { return }
+            PopoverPanelResize.resize(window, width: size.width, height: size.height)
+            window.contentView?.layoutSubtreeIfNeeded()
+            swapSizes.append(window.frame.size)
+        }
+        #expect(f.panel.size == CGSize(width: 360, height: 315) && swapSizes.isEmpty)
+        receipt()
+        #expect(swapSizes == [CGSize(width: 640, height: 350)] && f.panel.surface === next)
+        #expect(old.view.window == nil && next.view.window === window && next.view.superview === mounted)
+        #expect(next.view.frame.size == CGSize(width: 640, height: 350))
+        #expect(f.user.watched === next.view && f.panel.acceptsPageInput)
+        #expect(container.hitTest(point)?.isDescendant(of: next.view) == true)
+        #expect(f.reads.usage == 0 && f.reads.activity == 0)
+        try await waitForDashboard { f.panel.spareSurface != nil }
+        #expect(f.host.checksStarted == 3 && f.panel.spareSurface !== next)
     }
 
-    @Test func clearingTheSkinRestoresTheBasePanelAndReleasesTheIdleView() async throws {
+    @Test(arguments: [InterfaceStyle.classic, .modern], [false, true])
+    func openBasePanelSwapsToNarrowSkinOnce(style: InterfaceStyle, drawTimesOut: Bool) async throws {
+        let f = SkinPanelFixture(style: style)
+        defer { f.clean() }
+        let layout = ModernPanelLayout()
+        var modernHeight = PopoverPanelSize.classicHeight
+        let root = PanelRootView(layout: layout) { modernHeight = $0 }
+            .environment(\.skinPanel, f.panel).environment(f.state)
+            .environmentObject(UpdaterViewModel(defaults: f.defaults))
+        let host = NSHostingView(rootView: AnyView(root))
+        host.sizingOptions = [.minSize, .maxSize]
+        host.translatesAutoresizingMaskIntoConstraints = false
+        let window = PopoverPanel(contentRect: CGRect(x: -20_000, y: -20_000, width: 520, height: 620),
+                                  styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let content = try #require(window.contentView)
+        content.wantsLayer = true
+        content.addSubview(host)
+        NSLayoutConstraint.activate([
+            host.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            host.topAnchor.constraint(equalTo: content.topAnchor),
+            host.bottomAnchor.constraint(equalTo: content.bottomAnchor)
+        ])
+        // The same resize-then-layout sequence as MenuBarController, including when B first mounts.
+        f.panel.layoutWindow = {
+            let size = PopoverPanelSize.target(skin: f.panel.size, style: style, modernHeight: modernHeight,
+                                              maxHeight: layout.maxHeight)
+            PopoverPanelResize.resize(window, width: size.width, height: size.height)
+            host.layoutSubtreeIfNeeded()
+        }
+        defer {
+            f.panel.layoutWindow = nil
+            window.orderOut(nil)
+        }
+        f.panel.panelWillOpen()
+        window.orderBack(nil)
+        content.layoutSubtreeIfNeeded()
+        f.panel.layoutWindow?()
+        let baseFrame = window.frame
+        try #require(window.isVisible && baseFrame.width == 520)
+        var frames = [baseFrame]
+        let resizes = NotificationCenter.default.publisher(for: NSWindow.didResizeNotification, object: window)
+            .sink { _ in
+                if frames.last != window.frame { frames.append(window.frame) }
+            }
+        defer { resizes.cancel() }
+        f.panel.select(SkinPanelFixture.narrow)
+        #expect(f.panel.phase == .base && f.panel.size == nil && !f.state.skinOwnsPanel)
+        try await waitForDashboard { f.host.surfaces.first?.shown != nil }
+        let next = try #require(f.host.surfaces.first)
+        next.onPageEvent?(.loading)
+        host.layoutSubtreeIfNeeded()
+        #expect(next.view.window === window)
+        #expect(f.panel.phase == .base && f.panel.surface == nil && f.panel.size == nil)
+        #expect(next.view.frame.size == CGSize(width: 360, height: 420) && next.delivered.isEmpty)
+        #expect(host.fittingSize.width <= next.view.frame.width)
+        next.holdFirstDraw = true
+        next.onPageEvent?(.ready)
+        let receipt = try #require(next.drawReceipt)
+        #expect(next.delivered.count == 1 && f.panel.phase == .base && f.panel.size == nil)
+        #expect(next.call("resizeHeight", ["height": 288]) == .ok)
+        await f.advance(.milliseconds(299))
+        #expect(f.panel.phase == .base && f.panel.size == nil && next.heartbeats == 0 && f.user.watched == nil)
+        #expect(window.frame == baseFrame)
+        if drawTimesOut { await f.advance(.milliseconds(1)) } else { receipt() }
+        #expect(f.panel.phase == .ready && f.panel.surface === next)
+        #expect(f.state.skinOwnsPanel)
+        let target = CGRect(x: baseFrame.maxX - 360, y: baseFrame.maxY - 288, width: 360, height: 288)
+        #expect(window.frame == target && next.view.frame.size == target.size)
+        receipt() // A late or duplicate receipt cannot swap the page a second time.
+        await withCheckedContinuation { turn in
+            RunLoop.main.perform { turn.resume() }
+        }
+        content.layoutSubtreeIfNeeded()
+        #expect(window.frame == target && next.view.frame.size == target.size)
+        #expect(frames == [baseFrame, target])
+        #expect(f.panel.size == target.size && next.delivered.count == 1)
+    }
+
+    @Test func aReplacementTimeoutShowsTheNoticeAndCountsAgainstTheSelectedSkin() async throws {
+        let f = SkinPanelFixture(loadTimeout: .milliseconds(150))
+        defer { f.clean() }
+        let old = try await f.showReady(SkinPanelFixture.narrow)
+        f.panel.select(SkinPanelFixture.wide)
+        #expect(f.panel.surface === old && !f.panel.showsFailureNotice)
+        for count in 2...4 {
+            try await waitForDashboard { f.host.surfaces.count == count && f.panel.showsFailureNotice }
+            #expect(f.panel.phase == .base && f.panel.surface == nil && f.panel.size == nil)
+            #expect(f.panel.problems == [SkinPanelFixture.wide: "加载超时"])
+            #expect(f.state.selectedSkinID == SkinPanelFixture.wide)
+            f.panel.panelDidClose()
+            f.panel.panelWillOpen()
+        }
+        #expect(f.panel.showsFailureNotice && f.host.surfaces.count == 4)
+    }
+
+    @Test func anotherChoiceReleasesTheUnfinishedPageAndKeepsTheOriginalOnScreen() async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        let original = try await f.showReady(SkinPanelFixture.narrow)
+        let container = NSView() // No SwiftUI layout pass to unmount the outgoing page.
+        container.addSubview(original.view)
+        f.panel.select(SkinPanelFixture.wide)
+        try await waitForDashboard { f.host.surfaces.last?.shown?.manifest.id == SkinPanelFixture.wide }
+        weak var cancelled = f.host.surfaces.removeLast()
+        let lateEvent = try #require(cancelled?.onPageEvent)
+        let lateAction = try #require(cancelled?.onAction)
+        cancelled?.holdFirstDraw = true
+        lateEvent(.ready)
+        let lateDraw = try #require(cancelled?.drawReceipt)
+        f.panel.select("vibe-usage.minimal")
+        #expect(cancelled == nil && f.panel.surface === original)
+        try await waitForDashboard { f.host.surfaces.last?.shown?.manifest.id == "vibe-usage.minimal" }
+        let last = try #require(f.host.surfaces.last)
+        lateDraw()
+        lateEvent(.ready)
+        lateEvent(.failed)
+        #expect(lateAction(["name": "useDefaultPanel"]) == .rejected(.unavailable))
+        #expect(f.panel.surface === original && f.panel.size == CGSize(width: 360, height: 420))
+        #expect(original.view.superview === container)
+        last.onPageEvent?(.ready)
+        #expect(original.view.superview == nil)
+        #expect(f.panel.surface === last && f.panel.size == CGSize(width: 360, height: 244))
+        #expect(f.panel.problems.isEmpty && original.delivered.count == 1 && last.delivered.count == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func closingDuringASwitchKeepsTheOutgoingPageUntilOrderedOut(readyBeforeClose: Bool) async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        try await f.showReady(SkinPanelFixture.narrow)
+        weak var outgoing = f.host.surfaces.removeLast()
+        f.panel.select(SkinPanelFixture.wide)
+        try await waitForDashboard { f.host.surfaces.first?.shown != nil }
+        let next = try #require(f.host.surfaces.first)
+        #expect(outgoing != nil && f.panel.surface === outgoing)
+        next.holdFirstDraw = true
+        if readyBeforeClose { next.onPageEvent?(.ready) }
+        f.panel.panelWillClose()
+        if readyBeforeClose { next.drawReceipt?() } else { next.onPageEvent?(.ready) }
+        await f.advance(.milliseconds(300))
+        let pushes = readyBeforeClose ? 1 : 0
+        #expect(outgoing != nil && f.panel.surface === outgoing && f.panel.size == CGSize(width: 360, height: 420))
+        #expect(next.delivered.count == pushes && next.heartbeats == 0 && f.user.watched == nil)
+        f.panel.panelDidClose()
+        #expect(outgoing == nil && f.panel.surface === next)
+        f.panel.panelWillOpen()
+        #expect(f.panel.surface === next && f.panel.phase == .ready && next.delivered.count == pushes + 1)
+    }
+
+    enum SwitchInterruption: CaseIterable { case clear, account, server, host }
+
+    @Test(arguments: SwitchInterruption.allCases)
+    func interruptingAnOpenSwitchReleasesBothPages(_ interruption: SwitchInterruption) async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        try await f.showReady(SkinPanelFixture.narrow)
+        weak var outgoing = f.host.surfaces.removeLast()
+        f.panel.select(SkinPanelFixture.wide)
+        try await waitForDashboard { f.host.surfaces.first?.shown != nil }
+        weak var incoming = f.host.surfaces.removeLast()
+        let lateReady = try #require(incoming?.onPageEvent)
+        #expect(outgoing != nil && incoming != nil)
+        switch interruption {
+        case .clear: f.panel.select(nil)
+        case .account: f.state.applyConfig(VibeUsageConfig(apiKey: "another", apiUrl: "https://example.test"))
+        case .server: f.state.applyConfig(VibeUsageConfig(apiKey: "fixture", apiUrl: "https://other.test"))
+        case .host: f.host.failure = .ruleProbe
+        }
+        try await waitForDashboard { outgoing == nil && incoming == nil }
+        lateReady(.ready)
+        #expect(f.panel.phase != .ready && !f.panel.showsFailureNotice)
+    }
+
+    @Test func switchingWhileClosedReplacesThePreparedPage() async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        f.panel.select(SkinPanelFixture.narrow)
+        try await waitForDashboard { f.host.surfaces.first?.shown != nil }
+        let first = try #require(f.host.surfaces.first)
+        first.onPageEvent?(.ready)
+        try await waitForDashboard { f.panel.spareSurface != nil }
+        let spare = try #require(f.panel.spareSurface as? StubSkinSurface)
+        #expect(spare.shown == nil && spare.onAction == nil && spare.delivered.isEmpty)
+        f.panel.select(SkinPanelFixture.wide)
+        #expect(first.onAction == nil && first.onPageEvent == nil)
+        try await waitForDashboard { f.host.surfaces.last?.shown?.manifest.id == SkinPanelFixture.wide }
+        let second = try #require(f.host.surfaces.last)
+        #expect(second === spare && f.host.checksStarted == 2)
+        second.onPageEvent?(.ready)
+        f.panel.panelWillOpen()
+        #expect(f.panel.phase == .ready && f.panel.surface === second && f.host.surfaces.count == 2)
+        #expect(f.panel.size == CGSize(width: 640, height: 420))
+        #expect(first.delivered.isEmpty && second.delivered.count == 1)
+    }
+
+    @Test func openingDuringTheHostCheckJoinsTheLoad() async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        let gate = AsyncGate()
+        f.host.checkGate = gate
+        await f.panel.refreshList()
+        f.panel.select(SkinPanelFixture.narrow)
+        try await waitForDashboard { f.host.checksStarted == 1 }
+        let checking = try #require(f.host.lastCreated)
+        f.panel.panelWillOpen()
+        #expect(f.panel.phase == .loading && f.panel.size == CGSize(width: 360, height: 420))
+        #expect(f.panel.surface == nil && checking.shown == nil)
+        await gate.open()
+        try await waitForDashboard { checking.shown != nil }
+        checking.onPageEvent?(.ready)
+        #expect(f.panel.surface === checking && f.host.surfaces.count == 1 && checking.delivered.count == 1)
+    }
+
+    @Test func switchingDuringVerificationLoadsOnlyTheLastChoiceIntoTheCheckedView() async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        let gate = AsyncGate()
+        f.host.checkGate = gate
+        f.panel.select(SkinPanelFixture.narrow)
+        try await waitForDashboard { f.host.checksStarted == 1 }
+        let checking = try #require(f.host.lastCreated)
+        f.panel.select(SkinPanelFixture.wide)
+        try await waitForDashboard { f.panel.skins.contains { $0.id == SkinPanelFixture.wide } }
+        #expect(checking.shown == nil && f.panel.surface == nil)
+        await gate.open()
+        try await waitForDashboard { f.panel.surface != nil }
+        #expect(f.panel.surface === checking && f.host.surfaces.count == 1)
+        #expect(checking.shown?.manifest.id == SkinPanelFixture.wide)
+    }
+
+    @Test func rapidSwitchesJoinTheSpareCheckUntilTheLatestPageCanLoad() async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        f.panel.panelWillOpen()
+        f.panel.select(SkinPanelFixture.narrow)
+        try await waitForDashboard { f.host.surfaces.first != nil }
+        let first = try #require(f.host.surfaces.first)
+        #expect(f.host.checksStarted == 1 && f.panel.spareSurface == nil)
+        let gate = AsyncGate()
+        f.host.checkGate = gate
+        first.onPageEvent?(.ready)
+        try await waitForDashboard { f.host.checksStarted == 2 }
+        let checking = try #require(f.host.lastCreated)
+        f.panel.select(SkinPanelFixture.wide)
+        try await waitForDashboard { f.panel.skins.contains { $0.id == SkinPanelFixture.wide } }
+        f.panel.select("vibe-usage.minimal")
+        try await waitForDashboard { f.panel.skins.contains { $0.id == "vibe-usage.minimal" } }
+        #expect(f.panel.surface === first && checking.shown == nil && f.panel.spareSurface == nil)
+        await gate.open()
+        try await waitForDashboard { checking.shown != nil }
+        #expect(checking.shown?.manifest.id == "vibe-usage.minimal" && f.host.checksStarted == 2)
+        checking.onPageEvent?(.ready)
+        try await waitForDashboard { f.panel.spareSurface != nil }
+        #expect(f.panel.surface === checking && f.host.checksStarted == 3)
+    }
+
+    enum SpareInterruption: CaseIterable { case clear, hostFailure, quit }
+
+    @Test(arguments: SpareInterruption.allCases, [false, true])
+    func stoppingReleasesTheSpareAndIgnoresLateVerification(_ stop: SpareInterruption, inFlight: Bool) async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        await f.panel.start(idleDelay: .zero)
+        f.panel.panelWillOpen()
+        f.panel.panelDidClose()
+        await f.settle()
+        #expect(f.host.checksStarted == 0)
+        f.panel.select(SkinPanelFixture.narrow)
+        try await waitForDashboard { f.host.surfaces.first != nil }
+        let gate = AsyncGate()
+        if inFlight { f.host.checkGate = gate }
+        f.host.surfaces.first?.onPageEvent?(.ready)
+        try await waitForDashboard { f.host.checksStarted == 2 && (inFlight || f.panel.spareSurface != nil) }
+        weak var spare = f.host.lastCreated
+        try #require(spare != nil)
+        switch stop {
+        case .clear: f.panel.select(nil)
+        case .hostFailure: f.host.failure = .ruleProbe
+        case .quit: f.notifications.post(name: NSApplication.willTerminateNotification, object: nil)
+        }
+        try await waitForDashboard { f.panel.surface == nil && f.panel.spareSurface == nil }
+        await gate.open()
+        try await waitForDashboard { spare == nil }
+        #expect(f.host.checksStarted == 2 && f.panel.spareSurface == nil)
+        if stop == .quit {
+            #expect(f.state.selectedSkinID == SkinPanelFixture.narrow && f.state.skinOwnsPanel)
+            #expect(f.defaults.string(forKey: AppState.selectedSkinKey) == SkinPanelFixture.narrow)
+        }
+    }
+
+    @Test func aPreparedPageIsReplacedWhenTheAccountChanges() async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        f.panel.select(SkinPanelFixture.narrow)
+        try await waitForDashboard { f.host.surfaces.first?.shown != nil }
+        let old = try #require(f.host.surfaces.first)
+        old.onPageEvent?(.ready)
+        try await waitForDashboard { f.panel.spareSurface != nil }
+        let spare = try #require(f.panel.spareSurface)
+        f.state.applyConfig(VibeUsageConfig(apiKey: "new-fixture", apiUrl: "https://example.test"))
+        #expect(old.call("resizeHeight", ["height": 888]) == .rejected(.unavailable))
+        try await waitForDashboard { f.host.surfaces.count == 2 && f.host.surfaces[1].shown != nil }
+        #expect(old.onPageEvent == nil && old.onAction == nil && old.delivered.isEmpty)
+        let replacement = f.host.surfaces[1]
+        #expect(replacement === spare && f.host.checksStarted == 2)
+        replacement.onPageEvent?(.ready)
+        f.panel.panelWillOpen()
+        #expect(f.panel.surface === replacement && replacement.delivered.count == 1 && f.panel.size?.height == 420)
+    }
+
+    @Test func aReclaimedSpareIsReplacedWithoutDisturbingThePage() async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        let shown = try await f.showReady(SkinPanelFixture.narrow)
+        try await waitForDashboard { f.panel.spareSurface != nil }
+        let spare = try #require(f.panel.spareSurface)
+        spare.onPageEvent?(.terminated)
+        try await waitForDashboard { f.panel.spareSurface != nil && f.panel.spareSurface !== spare }
+        #expect(f.panel.surface === shown && f.panel.phase == .ready)
+        #expect(f.host.checksStarted == 3 && f.panel.problems.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func losingEligibilityReleasesThePreparedPage(duringOpenSwitch: Bool) async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        let updateHost = try UpdateTestHost(domain: f.domain)
+        let updater = UpdaterViewModel(defaults: f.defaults, updater: updateHost.makeUpdater())
+        let feature = SkinFeature(updater: updater, released: false, preview: true, environment: [:]) { f.panel }
+        updater.selectUpdateChannel(.preview)
+        let panel = try #require(feature.panel)
+        panel.select(SkinPanelFixture.narrow)
+        try await waitForDashboard { f.host.surfaces.first?.shown != nil }
+        weak var page = f.host.surfaces.removeLast()
+        page?.onPageEvent?(.ready)
+        try await waitForDashboard { panel.spareSurface != nil }
+        weak var spare = panel.spareSurface
+        weak var replacement: StubSkinSurface?
+        if duringOpenSwitch {
+            panel.panelWillOpen()
+            panel.select(SkinPanelFixture.wide)
+            try await waitForDashboard { f.host.surfaces.first?.shown != nil }
+            replacement = f.host.surfaces.removeLast()
+            #expect(panel.surface === page && replacement != nil)
+        }
+        updater.selectUpdateChannel(.stable)
+        #expect(page == nil && replacement == nil && spare == nil && feature.panel == nil && panel.surface == nil)
+        #expect(f.state.selectedSkinID == nil)
+        #expect(f.defaults.string(forKey: AppState.selectedSkinKey) == (duringOpenSwitch ? SkinPanelFixture.wide : SkinPanelFixture.narrow))
+    }
+
+    @Test func clearingTheSkinReleasesBothPreparedAndShownViews() async throws {
         let f = SkinPanelFixture()
         defer { f.clean() }
         await f.panel.refreshList()
         f.panel.select(SkinPanelFixture.narrow)
-        try await waitForDashboard { f.host.preflights == 1 }
+        try await waitForDashboard { f.host.surfaces.first?.shown != nil }
+        weak var prepared = f.host.surfaces.removeLast()
+        prepared?.onPageEvent?(.ready)
+        #expect(prepared != nil)
         f.panel.select(nil)
-        #expect(f.host.releases >= 1)
+        #expect(prepared == nil && f.panel.surface == nil)
         #expect(f.state.selectedSkinID == nil && f.defaults.string(forKey: AppState.selectedSkinKey) == nil)
 
         let shown = try await f.showReady(SkinPanelFixture.narrow)
@@ -570,10 +998,14 @@ struct SkinPanelTests {
         #expect(shown.onPageEvent == nil)
     }
 
-    @Test func aFailedHostCheckReleasesTheViewAndTurnsSkinsOffForThisRun() async throws {
+    @Test(arguments: [false, true])
+    func aFailedHostCheckReleasesTheViewAndTurnsSkinsOffForThisRun(open: Bool) async throws {
         let f = SkinPanelFixture(style: .classic)
         defer { f.clean() }
-        try await f.showReady(SkinPanelFixture.narrow)
+        f.panel.select(SkinPanelFixture.narrow)
+        if open { f.panel.panelWillOpen() }
+        try await waitForDashboard { f.host.surfaces.first?.shown != nil }
+        f.host.surfaces.first?.onPageEvent?(.ready)
         f.host.failure = .ruleProbe
         try await waitForDashboard { f.panel.unsupported }
         #expect(f.panel.surface == nil && f.panel.phase == .base && f.panel.size == nil)
@@ -588,6 +1020,38 @@ struct SkinPanelTests {
         f.panel.select(nil)
         f.state.restoreSkinSelection()
         #expect(f.state.selectedSkinID == nil && f.defaults.string(forKey: AppState.selectedSkinKey) == nil)
+    }
+
+    @Test func aTimeoutBeforeFirstOpenIsReleasedSilentlyAndSpendsNoFailure() async throws {
+        let f = SkinPanelFixture(loadTimeout: .milliseconds(80))
+        defer { f.clean() }
+        f.panel.select(SkinPanelFixture.narrow)
+        try await waitForDashboard { f.host.surfaces.count == 1 && f.panel.phase == .base }
+        #expect(f.panel.surface == nil && !f.panel.showsFailureNotice && f.panel.problems.isEmpty)
+        // Each real open still gets one attempt. A persistent failure shows its
+        // notice there and stops automatic attempts only after three such opens.
+        for attempt in 1...3 {
+            f.panel.panelWillOpen()
+            #expect(f.panel.phase == .loading)
+            try await waitForDashboard { f.host.surfaces.count == 1 + attempt && f.panel.phase == .base }
+            #expect(f.panel.showsFailureNotice && f.panel.problems[SkinPanelFixture.narrow] == "加载超时")
+            f.panel.panelDidClose()
+        }
+        f.panel.panelWillOpen()
+        #expect(f.panel.phase == .base && f.panel.showsFailureNotice && f.host.surfaces.count == 4)
+    }
+
+    @Test func aLoadFailureAfterClosingReplenishesTheSpare() async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        f.panel.select(SkinPanelFixture.narrow)
+        f.panel.panelWillOpen()
+        try await waitForDashboard { f.host.surfaces.first != nil }
+        f.panel.panelDidClose()
+        f.host.surfaces.first?.onPageEvent?(.failed)
+        #expect(f.panel.problems[SkinPanelFixture.narrow] == "加载失败")
+        try await waitForDashboard { f.panel.spareSurface != nil }
+        #expect(f.host.checksStarted == 2 && f.panel.surface == nil)
     }
 
     @Test func aPageNotReadyInTimeFallsBackForThisOpenOnly() async throws {
@@ -652,7 +1116,7 @@ struct SkinPanelTests {
         let relinked = try await shown(SkinPanelFixture.narrow)
         f.state.applyConfig(VibeUsageConfig(apiKey: "another", apiUrl: "https://example.test"))
         try await waitForDashboard { relinked.view.superview == nil }
-        #expect(f.panel.surface == nil)
+        #expect(f.panel.surface !== relinked)
     }
 
     /// One timeout does not mark the skin for good: the next successful load clears it.
@@ -829,7 +1293,7 @@ struct SkinPanelTests {
         try await waitForDashboard { f.host.surfaces.count == 4 && f.panel.phase == .base }
         f.panel.panelDidClose()
 
-        // While closed it only clears the count: the next open tries again.
+        // Choosing it while closed clears the count and prepares the next attempt.
         for _ in 1...2 {
             let count = f.host.surfaces.count
             f.panel.panelWillOpen()
@@ -837,7 +1301,7 @@ struct SkinPanelTests {
             f.panel.panelDidClose()
         }
         f.panel.select(SkinPanelFixture.narrow)
-        #expect(f.panel.phase == .base && f.host.surfaces.count == 6)
+        #expect(f.panel.phase == .loading && f.host.surfaces.count == 6)
         f.panel.panelWillOpen()
         #expect(f.panel.phase == .loading)
 

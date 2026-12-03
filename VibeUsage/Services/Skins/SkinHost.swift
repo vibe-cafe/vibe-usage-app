@@ -48,9 +48,9 @@ final class SkinHost {
         if let failure { throw failure }
     }
 
-    /// Drops the verified surface an idle preflight keeps for the first
-    /// `prepare()` (the skin was deselected before any open), so no view stays
-    /// alive for nothing. A later preflight verifies a new one.
+    /// Drops the verified surface `preflightWhenIdle()` keeps for the first
+    /// `prepare()`, so no view stays alive for nothing. The panel no longer
+    /// preflights on its own (it prepares the selected skin's page); tests use this.
     func releaseIdleSurface() {
         if case .ready = first { first = .pending }
     }

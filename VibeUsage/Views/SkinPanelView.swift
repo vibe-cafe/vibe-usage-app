@@ -12,6 +12,7 @@ import SwiftUI
 /// up, still clickable. The page cannot cover it.
 struct SkinPanelView: View {
     let skin: SkinPanel
+    var maxHeight: CGFloat = .infinity
     @Environment(AppState.self) private var appState
 
     var body: some View {
@@ -19,13 +20,26 @@ struct SkinPanelView: View {
         VStack(spacing: 0) {
             ZStack {
                 Color(nsColor: .windowBackgroundColor)
-                if let surface = skin.surface {
-                    SkinWebViewHost(view: surface.view)
-                        .opacity(skin.phase == .ready ? 1 : 0)
-                        .allowsHitTesting(skin.phase == .ready)
-                        // A new view is a new page: never reuse the old host.
-                        .id(ObjectIdentifier(surface))
+                GeometryReader { bounds in
+                    ZStack(alignment: .topTrailing) {
+                        ForEach(skin.mountedViews, id: \.self) { view in
+                            let current = view === skin.surface?.view
+                            let staged = current ? nil : skin.stagedSize
+                            let shown = current && skin.phase == .ready
+                            let stagedHeight = staged.map { min($0.height, maxHeight) - (pause == nil ? 0 : SkinPauseLine.height) }
+                            SkinWebViewHost(view: view)
+                                .frame(width: staged?.width ?? bounds.size.width,
+                                       height: max(0, stagedHeight ?? bounds.size.height))
+                                // Keep the staged WKWebView drawable behind the opaque outgoing panel.
+                                .background(Color(nsColor: .windowBackgroundColor))
+                                .opacity(shown || staged != nil ? 1 : 0)
+                                .allowsHitTesting(shown && skin.acceptsPageInput)
+                                .accessibilityHidden(!shown)
+                        }
+                    }
+                    .frame(width: bounds.size.width, height: bounds.size.height, alignment: .topTrailing)
                 }
+                .clipped()
             }
             if let pause { SkinPauseLine(text: pause) }
         }

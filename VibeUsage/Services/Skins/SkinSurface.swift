@@ -38,7 +38,7 @@ struct SkinPageIssue: Equatable {
 }
 
 @MainActor
-final class SkinSurface: NSObject, WKNavigationDelegate, WKUIDelegate {
+final class SkinSurface: NSObject, WKNavigationDelegate, WKUIDelegate, Sendable {
     let webView: WKWebView
     private let resources: SkinResources
     private var verification: Result<Void, SkinHostError>?

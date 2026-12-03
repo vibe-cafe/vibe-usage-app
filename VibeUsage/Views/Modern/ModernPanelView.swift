@@ -23,11 +23,8 @@ final class ModernPanelLayout {
     var maxHeight: CGFloat = .infinity
 }
 
-/// Root of the menu-bar panel: the classic dashboard or the new panel,
-/// following `interfaceStyle` live, so switching the style swaps the panel
-/// without a restart. A selected skin takes the whole panel while its view
-/// is loading or shown; otherwise (none, or this open fell back) the base
-/// style's panel shows.
+/// Shows the current base style or skin. During an open switch, the replacement
+/// loads in a hidden layer behind the displayed panel until the swap.
 struct PanelRootView: View {
     @Environment(AppState.self) private var appState
     let layout: ModernPanelLayout
@@ -37,10 +34,17 @@ struct PanelRootView: View {
     var onModernHeightChange: (CGFloat) -> Void = { _ in }
 
     var body: some View {
-        if let skin, skin.phase != .base {
-            SkinPanelView(skin: skin)
-        } else {
-            Group {
+        // With skins enabled, the window supplies the viewport even before selection.
+        // AppKit can still be using the base panel's constraints at the instant of a swap.
+        let minimum: CGFloat? = skin == nil ? nil : 0
+        let maximum: CGFloat? = skin == nil ? nil : .infinity
+        ZStack {
+            if let skin, skin.phase != .base || skin.stagedSize != nil {
+                SkinPanelView(skin: skin, maxHeight: layout.maxHeight)
+                    .allowsHitTesting(skin.phase != .base)
+                    .accessibilityHidden(skin.phase == .base)
+            }
+            if (skin?.phase ?? .base) == .base {
                 switch appState.interfaceStyle.current {
                 case .classic:
                     PopoverView()
@@ -49,6 +53,7 @@ struct PanelRootView: View {
                 }
             }
         }
+        .frame(minWidth: minimum, maxWidth: maximum, minHeight: minimum, maxHeight: maximum)
     }
 }
 
