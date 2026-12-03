@@ -553,6 +553,12 @@ final class AppState {
         }
     }
 
+    /// Keep existing figures during a refresh. An empty total needs a
+    /// successful response for the selected range, which can be cached.
+    var hasMenuBarUsageFigures: Bool {
+        loadedRange(at: usageNow()) != nil || !menuBarBuckets.isEmpty
+    }
+
     var menuBarCost: Double {
         menuBarBuckets.reduce(0) { $0 + ($1.estimatedCost ?? 0) }
     }
@@ -929,7 +935,14 @@ final class AppState {
     }
 
     func calendarDayDidChange() {
-        guard usesModernUsageRules else { return }
+        guard usesModernUsageRules else {
+            // Classic also offers Today. Drop its previous day's success
+            // marker so the menu bar refreshes even if the buckets were empty.
+            if case .from(let start) = loadedUsageRange, !Calendar.current.isDate(start, inSameDayAs: usageNow()) {
+                loadedUsageRange = nil
+            }
+            return
+        }
         if isPanelVisible {
             selectUsagePeriod(timeRange)
         } else {

@@ -148,18 +148,16 @@ struct MenuBarLabel: View {
         return fallback
     }()
 
-    /// The text next to the icon: nothing until there is usage to show, then
-    /// the cost and the Token total, each only while its switch is on — two
-    /// switches on means two stacked lines.
+    /// Show one line per enabled metric once its figures are available.
     static func lines(
         isConfigured: Bool,
-        hasUsage: Bool,
+        hasUsageFigures: Bool,
         showCost: Bool,
         showTokens: Bool,
         cost: () -> Double,
         tokens: () -> Int
     ) -> [String] {
-        guard isConfigured, hasUsage else { return [] }
+        guard isConfigured, hasUsageFigures else { return [] }
         var lines: [String] = []
         if showCost { lines.append(Formatters.formatCost(cost())) }
         if showTokens { lines.append(Formatters.formatNumber(tokens())) }
@@ -170,7 +168,7 @@ struct MenuBarLabel: View {
     static func lines(for appState: AppState) -> [String] {
         lines(
             isConfigured: appState.isConfigured,
-            hasUsage: !appState.buckets.isEmpty,
+            hasUsageFigures: appState.hasMenuBarUsageFigures,
             showCost: appState.showCostInMenuBar,
             showTokens: appState.showTokensInMenuBar,
             cost: { appState.menuBarCost },

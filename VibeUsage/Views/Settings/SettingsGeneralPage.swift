@@ -96,10 +96,9 @@ struct SettingsGeneralPage: View {
 /// menu bar floating on it — transparent since macOS 26 — our status item and
 /// the clock on the right, the way System Settings previews Wallpaper and
 /// Appearance above their controls. The status item is the real one
-/// (`MenuBarLabel` fed by `MenuBarLabel.lines(for:)`): only the icon until
-/// there is usage, then cost and / or Token, stacked in two lines when both
-/// switches are on. The text turns dark over a bright picture, like the real
-/// menu bar. Nothing from other apps is drawn.
+/// (`MenuBarLabel` fed by `MenuBarLabel.lines(for:)`) including zero figures
+/// for a successfully read empty period. The text turns dark over a bright
+/// picture, like the real menu bar. Nothing from other apps is drawn.
 ///
 /// The picture comes from `MenuBarWallpaper` (protected places are never
 /// read; anything unreadable falls back to a drawn gradient) and lives only in
