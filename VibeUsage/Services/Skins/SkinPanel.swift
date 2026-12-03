@@ -32,7 +32,7 @@ final class SkinFeature {
                     panel = active
                     active.resumeForChannel()
                 } else {
-                    panel?.suspendForChannel()
+                    panel?.suspend()
                     panel = nil
                 }
             }
@@ -297,9 +297,9 @@ final class SkinPanel {
     @ObservationIgnored private var fellBack = false
     @ObservationIgnored private var health: SkinHealth
     @ObservationIgnored private var loadTask: Task<Void, Never>?
-    /// While the host is checking an empty view, successive choices can wait
-    /// for that one check. Only the current generation may load a package.
-    @ObservationIgnored private var pendingSurface: Task<any SkinPanelSurface, Error>?
+    /// One empty view for the next load. Only the current generation can claim it.
+    @ObservationIgnored private(set) var spareSurface: (any SkinPanelSurface)?
+    @ObservationIgnored private var pendingSurface: Task<Void, Error>?
     @ObservationIgnored private var loadTimer: Task<Void, Never>?
     @ObservationIgnored private var beatTask: Task<Void, Never>?
     /// Runs for `pushInterval` after a push; a change meanwhile waits for its end.
@@ -357,6 +357,9 @@ final class SkinPanel {
         // Today's and the day-based periods move at local midnight.
         kept.append(notificationCenter.publisher(for: .NSCalendarDayChanged).sink { [weak self] _ in
             Task { @MainActor in self?.dataDidChange([.usage, .activity]) }
+        })
+        kept.append(notificationCenter.publisher(for: NSApplication.willTerminateNotification).sink { [weak self] _ in
+            self?.suspend()
         })
     }
 
@@ -418,8 +421,9 @@ final class SkinPanel {
         startTask = Task { await start() }
     }
 
-    fileprivate func suspendForChannel() {
+    fileprivate func suspend() {
         suspended = true
+        spareSurface = nil
         startTask?.cancel()
         startTask = nil
         panelDidClose()
@@ -454,6 +458,7 @@ final class SkinPanel {
             problems[id] = nil
             return retry()
         }
+        if id == nil { spareSurface = nil }
         discardSurface(keepingDisplay: isVisible && id != nil)
         fellBack = false
         showsFailureNotice = false
@@ -498,7 +503,7 @@ final class SkinPanel {
         discardSurface(keepingDisplay: previousPanel != nil)
         fellBack = false
         showsFailureNotice = false
-        if isVisible { prepareSelectedSkin() }
+        if isVisible { prepareSelectedSkin() } else { prepareSpareIfIdle() }
     }
 
     private func updateWatches() {
@@ -557,6 +562,7 @@ final class SkinPanel {
         stopBeats()
         stopPushing()
         dropPageRequests()
+        prepareSpareIfIdle()
     }
 
     /// Something these blocks show changed, such as what the panel cannot
@@ -608,9 +614,15 @@ final class SkinPanel {
                 } else {
                     skins.append(package.manifest)
                 }
-                let surface = try await verifiedSurface()
-                guard generation == self.generation else { return }
+                while spareSurface == nil {
+                    try await checkNextSurface().value
+                    guard generation == self.generation else { return }
+                }
                 guard pageAccount == appState.usageAccount else { return accountDidChange() }
+                guard let surface = spareSurface, surface.isVerified, host.failure == nil else {
+                    throw host.failure ?? SkinHostError.configuration
+                }
+                spareSurface = nil
                 loadTask = nil
                 // A page prepared off screen has no window to lay it out.
                 if !isVisible || previousPanel != nil, let pageSize { surface.view.setFrameSize(pageSize) }
@@ -626,14 +638,35 @@ final class SkinPanel {
         }
     }
 
-    private func verifiedSurface() async throws -> any SkinPanelSurface {
-        if let pendingSurface { return try await pendingSurface.value }
-        let check = Task {
-            defer { pendingSurface = nil }
-            return try await host.makeSurface()
+    private var canKeepSpare: Bool {
+        !suspended && !unsupported && appState.selectedSkinID != nil && host.failure == nil
+    }
+
+    private func prepareSpareIfIdle() {
+        guard pagePhase == .ready || (!isVisible && pagePhase == .base),
+              canKeepSpare, spareSurface == nil else { return }
+        _ = checkNextSurface()
+    }
+
+    /// A waiting page joins the same check as a background refill. An already
+    /// started host check runs to its verdict even if the selection is cleared.
+    private func checkNextSurface() -> Task<Void, Error> {
+        if let pendingSurface { return pendingSurface }
+        let check = Task { [weak self, host] in
+            defer { self?.pendingSurface = nil }
+            guard self?.canKeepSpare == true else { throw CancellationError() }
+            let surface = try await host.makeSurface()
+            guard let self, canKeepSpare else { throw CancellationError() }
+            spareSurface = surface
+            // WebKit may reclaim an idle process before a skin claims it.
+            surface.onPageEvent = { [weak self, weak surface] event in
+                guard event == .terminated, let self, let surface, spareSurface === surface else { return }
+                spareSurface = nil
+                prepareSpareIfIdle()
+            }
         }
         pendingSurface = check
-        return try await check.value
+        return check
     }
 
     private func attach(_ surface: any SkinPanelSurface, skin: String, generation: Int) {
@@ -675,6 +708,7 @@ final class SkinPanel {
                 watchInput()
             }
             startBeats()
+            prepareSpareIfIdle()
         case .failed:
             record(.loadFailed(generation: generation))
         case .issue(let issue):
@@ -695,7 +729,9 @@ final class SkinPanel {
         case .none: break
         case .sendBeat(let beat): sendBeat(beat)
         case .fallBack(let failure): fallBack(failure)
-        case .dropView: discardSurface()
+        case .dropView:
+            discardSurface()
+            prepareSpareIfIdle()
         }
     }
 
@@ -806,6 +842,7 @@ final class SkinPanel {
     private func hostFailed() {
         guard !unsupported else { return }
         unsupported = true
+        spareSurface = nil
         for preview in previews.values { preview.hostFailed() }
         discardSurface()
         appState.selectSkin(nil, remember: false)

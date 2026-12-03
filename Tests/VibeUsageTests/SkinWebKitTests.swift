@@ -145,6 +145,15 @@ final class SkinWebKitTests: XCTestCase {
         XCTAssertTrue(panel.surface?.view === prepared)
         _ = try await Self.receipt(in: prepared, updates: 1)
         print("[skin-open] 预加载后打开：ready \(warmReady)，页面收到首份快照 \(ContinuousClock.now - warmOpen)")
+
+        try await Self.wait { panel.spareSurface != nil }
+        let spare = try XCTUnwrap(panel.spareSurface?.view as? WKWebView)
+        let switched = ContinuousClock.now
+        panel.select("vibe-usage.fixture-640")
+        try await Self.wait(poll: .milliseconds(1)) { panel.phase == .ready && panel.surface?.view === spare }
+        let switchReady = ContinuousClock.now - switched
+        _ = try await Self.receipt(in: spare, updates: 1)
+        print("[skin-open] 面板打开时用备用视图切换：ready \(switchReady)，页面收到首份快照 \(ContinuousClock.now - switched)")
     }
 
     /// #194 with real calls: a skin's own script gets a frozen receipt for
@@ -365,11 +374,12 @@ final class SkinWebKitTests: XCTestCase {
         XCTAssertEqual(view.title, "新皮肤")
     }
 
-    private static func wait(timeout: Duration = .seconds(10), _ condition: () async -> Bool) async throws {
+    private static func wait(timeout: Duration = .seconds(10), poll: Duration = .milliseconds(25),
+                             _ condition: () async -> Bool) async throws {
         let end = ContinuousClock.now + timeout
         while ContinuousClock.now < end {
             if await condition() { return }
-            try await Task.sleep(for: .milliseconds(25))
+            try await Task.sleep(for: poll)
         }
         XCTFail("Timed out")
         throw SkinWebKitFixture.FixtureError.title(nil)

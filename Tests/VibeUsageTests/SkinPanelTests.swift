@@ -14,6 +14,7 @@ final class StubSkinSurface: SkinPanelSurface {
     var isVerified = true
     var onPageEvent: ((SkinPageEvent) -> Void)?
     var onAction: ((Any) -> SkinActionReceipt)?
+    var onShow: ((StubSkinSurface) -> Void)?
     private(set) var shown: SkinPackage?
     private(set) var delivered: [Data] = []
 
@@ -21,7 +22,10 @@ final class StubSkinSurface: SkinPanelSurface {
     var answersHeartbeats = true
     private(set) var heartbeats = 0
 
-    func show(_ package: SkinPackage, preview: Bool) throws { shown = package }
+    func show(_ package: SkinPackage, preview: Bool) throws {
+        shown = package
+        onShow?(self)
+    }
     func deliver(_ payload: Data) { delivered.append(payload) }
 
     func heartbeat(_ answered: @escaping @MainActor () -> Void) {
@@ -50,12 +54,17 @@ final class StubSkinSurface: SkinPanelSurface {
 @Observable
 final class StubSkinHost: SkinViewHost {
     var failure: SkinHostError?
+    /// Keep pages in load order, without retaining the panel's empty spare.
     var surfaces: [StubSkinSurface] = []
+    private(set) var checksStarted = 0
+    private(set) weak var lastCreated: StubSkinSurface?
     var checkGate: AsyncGate?
 
     func makeSurface() async throws -> any SkinPanelSurface {
         let surface = StubSkinSurface()
-        surfaces.append(surface)
+        checksStarted += 1
+        lastCreated = surface
+        surface.onShow = { [weak self] in self?.surfaces.append($0) }
         await checkGate?.wait()
         if let failure { throw failure }
         return surface
@@ -389,6 +398,8 @@ struct SkinPanelTests {
         let manifest = try #require(f.panel.skins.first { $0.id == id })
         let preview = try #require(f.panel.preview(manifest))
         try await waitForDashboard { preview.surface != nil }
+        try await waitForDashboard { f.panel.spareSurface != nil }
+        #expect(preview.surface !== f.panel.spareSurface && f.host.checksStarted == 3)
         let oldAction = try #require(page.onAction)
 
         updater.selectUpdateChannel(.stable)
@@ -552,11 +563,9 @@ struct SkinPanelTests {
         f.user.send(.pressed)
         f.panel.dataDidChange()
 
-        let gate = AsyncGate()
-        f.host.checkGate = gate
+        try await waitForDashboard { f.panel.spareSurface != nil }
+        let next = try #require(f.panel.spareSurface as? StubSkinSurface)
         f.panel.select(SkinPanelFixture.wide)
-        try await waitForDashboard { f.host.surfaces.count == 2 }
-        let next = f.host.surfaces[1]
         #expect(next.shown == nil && f.panel.surface === old && f.panel.phase == .ready)
         #expect(f.state.skinOwnsPanel)
         #expect(old.onPageEvent == nil && old.onAction == nil && f.user.watched == nil)
@@ -566,8 +575,8 @@ struct SkinPanelTests {
         #expect(lateAction(["name": "storage.set", "args": ["key": "x", "value": "1"]]) == .rejected(.unavailable))
         #expect(storage.get("x", skin: SkinPanelFixture.narrow, scope: f.state.accountFingerprint) == "0")
         #expect(lateAction(["name": "resizeHeight", "args": ["height": 800]]) == .rejected(.unavailable))
-        await gate.open()
         try await waitForDashboard { next.shown != nil }
+        #expect(f.host.checksStarted == 2 && f.panel.spareSurface == nil)
         next.onPageEvent?(.loading)
         lateEvents(.ready)
         lateEvents(.terminated)
@@ -583,6 +592,8 @@ struct SkinPanelTests {
         #expect(next.view.isDescendant(of: container))
         #expect(f.user.watched === next.view && f.panel.acceptsPageInput)
         #expect(f.reads.usage == 0 && f.reads.activity == 0)
+        try await waitForDashboard { f.panel.spareSurface != nil }
+        #expect(f.host.checksStarted == 3 && f.panel.spareSurface !== next)
     }
 
     @Test func choosingASkinFromTheOpenBasePanelKeepsTheBaseUntilReady() async throws {
@@ -689,10 +700,14 @@ struct SkinPanelTests {
         try await waitForDashboard { f.host.surfaces.first?.shown != nil }
         let first = try #require(f.host.surfaces.first)
         first.onPageEvent?(.ready)
+        try await waitForDashboard { f.panel.spareSurface != nil }
+        let spare = try #require(f.panel.spareSurface as? StubSkinSurface)
+        #expect(spare.shown == nil && spare.onAction == nil && spare.delivered.isEmpty)
         f.panel.select(SkinPanelFixture.wide)
         #expect(first.onAction == nil && first.onPageEvent == nil)
         try await waitForDashboard { f.host.surfaces.last?.shown?.manifest.id == SkinPanelFixture.wide }
         let second = try #require(f.host.surfaces.last)
+        #expect(second === spare && f.host.checksStarted == 2)
         second.onPageEvent?(.ready)
         f.panel.panelWillOpen()
         #expect(f.panel.phase == .ready && f.panel.surface === second && f.host.surfaces.count == 2)
@@ -707,8 +722,8 @@ struct SkinPanelTests {
         f.host.checkGate = gate
         await f.panel.refreshList()
         f.panel.select(SkinPanelFixture.narrow)
-        try await waitForDashboard { f.host.surfaces.count == 1 }
-        let checking = try #require(f.host.surfaces.first)
+        try await waitForDashboard { f.host.checksStarted == 1 }
+        let checking = try #require(f.host.lastCreated)
         f.panel.panelWillOpen()
         #expect(f.panel.phase == .loading && f.panel.size == CGSize(width: 360, height: 420))
         #expect(f.panel.surface == nil && checking.shown == nil)
@@ -724,8 +739,8 @@ struct SkinPanelTests {
         let gate = AsyncGate()
         f.host.checkGate = gate
         f.panel.select(SkinPanelFixture.narrow)
-        try await waitForDashboard { f.host.surfaces.count == 1 }
-        let checking = try #require(f.host.surfaces.first)
+        try await waitForDashboard { f.host.checksStarted == 1 }
+        let checking = try #require(f.host.lastCreated)
         f.panel.select(SkinPanelFixture.wide)
         try await waitForDashboard { f.panel.skins.contains { $0.id == SkinPanelFixture.wide } }
         #expect(checking.shown == nil && f.panel.surface == nil)
@@ -735,6 +750,62 @@ struct SkinPanelTests {
         #expect(checking.shown?.manifest.id == SkinPanelFixture.wide)
     }
 
+    @Test func rapidSwitchesJoinTheSpareCheckUntilTheLatestPageCanLoad() async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        f.panel.panelWillOpen()
+        f.panel.select(SkinPanelFixture.narrow)
+        try await waitForDashboard { f.host.surfaces.first != nil }
+        let first = try #require(f.host.surfaces.first)
+        #expect(f.host.checksStarted == 1 && f.panel.spareSurface == nil)
+        let gate = AsyncGate()
+        f.host.checkGate = gate
+        first.onPageEvent?(.ready)
+        try await waitForDashboard { f.host.checksStarted == 2 }
+        let checking = try #require(f.host.lastCreated)
+        f.panel.select(SkinPanelFixture.wide)
+        try await waitForDashboard { f.panel.skins.contains { $0.id == SkinPanelFixture.wide } }
+        f.panel.select("vibe-usage.minimal")
+        try await waitForDashboard { f.panel.skins.contains { $0.id == "vibe-usage.minimal" } }
+        #expect(f.panel.surface === first && checking.shown == nil && f.panel.spareSurface == nil)
+        await gate.open()
+        try await waitForDashboard { checking.shown != nil }
+        #expect(checking.shown?.manifest.id == "vibe-usage.minimal" && f.host.checksStarted == 2)
+        checking.onPageEvent?(.ready)
+        try await waitForDashboard { f.panel.spareSurface != nil }
+        #expect(f.panel.surface === checking && f.host.checksStarted == 3)
+    }
+
+    enum SpareInterruption: CaseIterable { case clear, hostFailure, quit }
+
+    @Test(arguments: SpareInterruption.allCases, [false, true])
+    func stoppingReleasesTheSpareAndIgnoresLateVerification(_ stop: SpareInterruption, inFlight: Bool) async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        await f.panel.start(idleDelay: .zero)
+        f.panel.panelWillOpen()
+        f.panel.panelDidClose()
+        await f.settle()
+        #expect(f.host.checksStarted == 0)
+        f.panel.select(SkinPanelFixture.narrow)
+        try await waitForDashboard { f.host.surfaces.first != nil }
+        let gate = AsyncGate()
+        if inFlight { f.host.checkGate = gate }
+        f.host.surfaces.first?.onPageEvent?(.ready)
+        try await waitForDashboard { f.host.checksStarted == 2 && (inFlight || f.panel.spareSurface != nil) }
+        weak var spare = f.host.lastCreated
+        try #require(spare != nil)
+        switch stop {
+        case .clear: f.panel.select(nil)
+        case .hostFailure: f.host.failure = .ruleProbe
+        case .quit: f.notifications.post(name: NSApplication.willTerminateNotification, object: nil)
+        }
+        try await waitForDashboard { f.panel.surface == nil && f.panel.spareSurface == nil }
+        await gate.open()
+        try await waitForDashboard { spare == nil }
+        #expect(f.host.checksStarted == 2 && f.panel.spareSurface == nil)
+    }
+
     @Test func aPreparedPageIsReplacedWhenTheAccountChanges() async throws {
         let f = SkinPanelFixture()
         defer { f.clean() }
@@ -742,14 +813,29 @@ struct SkinPanelTests {
         try await waitForDashboard { f.host.surfaces.first?.shown != nil }
         let old = try #require(f.host.surfaces.first)
         old.onPageEvent?(.ready)
+        try await waitForDashboard { f.panel.spareSurface != nil }
+        let spare = try #require(f.panel.spareSurface)
         f.state.applyConfig(VibeUsageConfig(apiKey: "new-fixture", apiUrl: "https://example.test"))
         #expect(old.call("resizeHeight", ["height": 888]) == .rejected(.unavailable))
         try await waitForDashboard { f.host.surfaces.count == 2 && f.host.surfaces[1].shown != nil }
         #expect(old.onPageEvent == nil && old.onAction == nil && old.delivered.isEmpty)
         let replacement = f.host.surfaces[1]
+        #expect(replacement === spare && f.host.checksStarted == 2)
         replacement.onPageEvent?(.ready)
         f.panel.panelWillOpen()
         #expect(f.panel.surface === replacement && replacement.delivered.count == 1 && f.panel.size?.height == 420)
+    }
+
+    @Test func aReclaimedSpareIsReplacedWithoutDisturbingThePage() async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        let shown = try await f.showReady(SkinPanelFixture.narrow)
+        try await waitForDashboard { f.panel.spareSurface != nil }
+        let spare = try #require(f.panel.spareSurface)
+        spare.onPageEvent?(.terminated)
+        try await waitForDashboard { f.panel.spareSurface != nil && f.panel.spareSurface !== spare }
+        #expect(f.panel.surface === shown && f.panel.phase == .ready)
+        #expect(f.host.checksStarted == 3 && f.panel.problems.isEmpty)
     }
 
     @Test(arguments: [false, true])
@@ -765,6 +851,8 @@ struct SkinPanelTests {
         try await waitForDashboard { f.host.surfaces.first?.shown != nil }
         weak var page = f.host.surfaces.removeLast()
         page?.onPageEvent?(.ready)
+        try await waitForDashboard { panel.spareSurface != nil }
+        weak var spare = panel.spareSurface
         weak var replacement: StubSkinSurface?
         if duringOpenSwitch {
             panel.panelWillOpen()
@@ -774,7 +862,7 @@ struct SkinPanelTests {
             #expect(panel.surface === page && replacement != nil)
         }
         updater.selectUpdateChannel(.stable)
-        #expect(page == nil && replacement == nil && feature.panel == nil && panel.surface == nil)
+        #expect(page == nil && replacement == nil && spare == nil && feature.panel == nil && panel.surface == nil)
         #expect(f.state.selectedSkinID == nil)
         #expect(f.defaults.string(forKey: AppState.selectedSkinKey) == (duringOpenSwitch ? SkinPanelFixture.wide : SkinPanelFixture.narrow))
     }
