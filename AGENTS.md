@@ -164,7 +164,7 @@ node --test scripts/check-cli.test.mjs   # Offline CLI contract-gate tests
 ./scripts/generate-appcast.sh --preview  # Public preview: preview-appcast.xml only
 ```
 
-The three interactive skin tests use `HandTestEvents` to dispatch AppKit events while waiting for input. AppKit handles native menu tracking in its own loop.
+The three interactive skin tests use `HandTestEvents` to dispatch AppKit events while waiting for input. AppKit handles native menu tracking in its own loop. On macOS 27 the test process may not become active (its window stays inactive and stops redrawing after a drag), so `testNativeMenuChoiceByHand` prints what it saw on failure; the same check can be done in a Debug app with a skin whose `<select>` and date field call `setPeriod` and show the receipt (done by hand on 2026-12-03).
 
 CI (`.github/workflows/ci.yml`) runs `check-version.sh`, the offline `test-appcast-channels.py` release gates, `check-cli.test.mjs`, `check-cli-bootstrap.sh --github <ref>` (normally `main` of vibe-usage-windows; a PR that waits on a Windows launcher change may point it at that branch and must set it back before merging), fetches the pinned universal Node, ad-hoc signs it with hardened runtime + `scripts/node.entitlements` and runs the launcher's `--version` with it, then debug/release `swift build` and `swift test` on `macos-26` with Xcode 26.6 for every PR and push to `main`; opt-in acceptance tests remain skipped, with no Developer ID signing or release. Its shallow checkout has no tags, so `check-version.sh` only checks AppConfig/Info.plist version consistency and an integer build number; comparison against all stable and preview `v*` tags is left to the release machine.
 

@@ -313,6 +313,13 @@ final class SkinInputMonitorTests: XCTestCase {
         rig.watch()
         print("皮肤动作手测：请在窗口里按页面上的三步操作，90 秒内完成。")
         fflush(nil)
+        let start = ContinuousClock.now
+        defer {
+            // What the run saw, for a person to compare with what they did.
+            print("页面事件：\(rig.page.map { "\($0.event)@\($0.at - start)" })")
+            print("菜单会话：\(rig.sessions.map { "\($0.began - start)→\($0.ended.map { "\($0 - start)" } ?? "未结束")" })")
+            print("按下：\(rig.reports.filter { $0.input == .pressed }.map { "\($0.at - start)" })")
+        }
         try await HandTestEvents.wait(for: .seconds(90)) {
             rig.page.contains { $0.event.hasPrefix("date") }
                 && rig.sessions.contains { session in
