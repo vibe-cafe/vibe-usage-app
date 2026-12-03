@@ -511,8 +511,9 @@ struct ClaudeUsageProbeTests {
             fileManager: HomeOverridingFileManager(home: directory),
             environment: ["VIBE_USAGE_CLAUDE_BIN": binary.path]
         )
-        #expect(found.map(\.kind) == [.override, .cli])
-        #expect(found.map(\.url) == [binary, fallback])
+        // Only the first two: machine-wide Homebrew or Desktop copies may follow.
+        #expect(Array(found.prefix(2).map(\.kind)) == [.override, .cli])
+        #expect(Array(found.prefix(2).map(\.url)) == [binary, fallback])
     }
 
     @Test
