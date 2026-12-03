@@ -22,7 +22,7 @@ struct SkinPanelView: View {
                 if let surface = skin.surface {
                     SkinWebViewHost(view: surface.view)
                         .opacity(skin.phase == .ready ? 1 : 0)
-                        .allowsHitTesting(skin.phase == .ready)
+                        .allowsHitTesting(skin.acceptsPageInput)
                         // A new view is a new page: never reuse the old host.
                         .id(ObjectIdentifier(surface))
                 }
