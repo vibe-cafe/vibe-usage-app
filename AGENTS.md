@@ -159,8 +159,8 @@ node --test scripts/check-cli.test.mjs   # Offline CLI contract-gate tests
 ./scripts/build-app.sh                   # Build + codesign .app for host arch (runs check-version.sh first)
 ./scripts/build-app.sh --universal       # Build universal (arm64 + x86_64) .app
 ./scripts/build-app.sh --universal --notarize  # Release pipeline: universal + sign + notarize + DMG
-./scripts/generate-appcast.sh --stable   # Stable release: appcast.xml + identical preview-appcast.xml
-./scripts/generate-appcast.sh --preview  # Public preview: preview-appcast.xml only
+./scripts/generate-appcast.sh --stable --notes-file "$notes"   # Stable release: appcast.xml + identical preview-appcast.xml
+./scripts/generate-appcast.sh --preview --notes-file "$notes"  # Public preview: preview-appcast.xml only
 ```
 
 CI (`.github/workflows/ci.yml`) runs `check-version.sh`, the offline `test-appcast-channels.py` release gates, `check-cli.test.mjs`, `check-cli-bootstrap.sh --github <ref>` (normally `main` of vibe-usage-windows; a PR that waits on a Windows launcher change may point it at that branch and must set it back before merging), fetches the pinned universal Node, ad-hoc signs it with hardened runtime + `scripts/node.entitlements` and runs the launcher's `--version` with it, then debug/release `swift build` and `swift test` on `macos-26` with Xcode 26.6 for every PR and push to `main`; opt-in acceptance tests remain skipped, with no Developer ID signing or release. Its shallow checkout has no tags, so `check-version.sh` only checks AppConfig/Info.plist version consistency and an integer build number; comparison against all stable and preview `v*` tags is left to the release machine.
@@ -608,6 +608,8 @@ The new panel follows its content without going back to either bridge. `ModernPa
 - Settings → 关于 → 更新 stores `updateChannel` in the app's preferences. With no preference, the delegate returns nil for the feed (the original Info.plist URL) and an empty set of additional channels. Preview returns the same GitHub `releases/latest/download/` URL with `preview-appcast.xml` and allows `preview` alongside unmarked stable builds. External test bundles have no updater or channel row.
 - A selection saves immediately. During a Sparkle session both delegate answers stay on its original channel. Once idle, switching back clears a preview banner and keeps a stable offer. Switching issues no request and calls no timer reset. The 8-hour check interval, downloader and update preferences apply to both feeds. See Known Constraints for deferred downloads.
 - Sparkle stores 「自动检查更新」 in the app's preferences as `SUEnableAutomaticChecks` (on by default). Changing channels preserves it. When off, the delegate rejects background checks and allows manual checks. External test bundles omit the switch.
+- The main bundle declares `en` (development region) and `zh-Hans` in `Info.plist`. Sparkle resolves Simplified Chinese to its bundled `zh_CN` strings without main-bundle `.lproj` directories. System-provided UI can follow the selected app language.
+- Sparkle selects the inline Markdown description by `xml:lang` from the offered item. Before publishing, check the packaged update window and rendered notes in Simplified Chinese and English on both channels with local feeds. See [the release acceptance steps](docs/RELEASING.md#withdrawal-and-acceptance).
 - Ed25519 public key in `Info.plist` (`SUPublicEDKey`)
 - Ed25519 private key in developer Keychain (used by `generate_appcast`)
 
@@ -746,8 +748,10 @@ Follow [the release guide](docs/RELEASING.md#production-release) to save both li
 
 Both modes require `arm64` and `x86_64` in the app executable and bundled Node inside the new ZIP before Sparkle signs it or writes a feed.
 
-- Stable: `./scripts/generate-appcast.sh --stable` extends the stable seed and writes the same verified bytes to both feeds. Stage the DMG, ZIP and **both** XML files in a draft before publishing it as latest.
-- Preview: `./scripts/generate-appcast.sh --preview` extends the preview seed with one tagged item. Publish its DMG, ZIP and preview snapshot as a prerelease with `--latest=false`. Verify all three assets. Recheck the stable tag and both seeds before replacing only its preview attachment.
+Use one [reviewed UTF-8 Markdown file](docs/RELEASING.md#reviewed-release-notes) with non-empty `## zh-Hans` and `## en` sections, in that order. Pass it to the appcast generator with `--notes-file "$notes"`. Pass the Chinese body extracted by `scripts/release_notes.py` to `gh release create --notes-file`.
+
+- With `--stable`, the generator extends the stable seed and writes the same verified bytes to both feeds. Stage the DMG, ZIP and **both** XML files in a draft before publishing it as latest.
+- With `--preview`, the generator extends the preview seed with one tagged item. Publish its DMG, ZIP and preview snapshot as a prerelease with `--latest=false`. Verify all three assets. Recheck the stable tag and both seeds before replacing only its preview attachment.
 - Compare public reads through both latest URLs to the expected bytes and verify the tagged ZIP. On a failed clobber restore the saved attachment immediately. To withdraw, restore the previous preview from the same baseline, or serve stable bytes under the preview name. Keep all tags and build numbers. Installed previews need a higher build for repairs.
 
 ### Common Release Mistakes

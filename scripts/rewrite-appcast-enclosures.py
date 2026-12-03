@@ -86,12 +86,8 @@ def main() -> int:
             print(f"ERROR: {e}", file=sys.stderr)
         return 1
 
-    tree.write(appcast_path, xml_declaration=True, encoding="UTF-8")
-
-    # Final guard: nothing should still point at the "latest" alias.
-    with open(appcast_path, "r", encoding="utf-8") as f:
-        contents = f.read()
-    if "releases/latest/download/" in contents:
+    # Release notes can mention the alias. Check enclosure URLs only.
+    if any("releases/latest/download/" in enc.get("url", "") for enc in root.iter("enclosure")):
         print(
             "ERROR: appcast.xml still contains a 'releases/latest/download/' "
             "enclosure URL after rewriting.",
@@ -99,6 +95,7 @@ def main() -> int:
         )
         return 1
 
+    tree.write(appcast_path, xml_declaration=True, encoding="UTF-8")
     return 0
 
 

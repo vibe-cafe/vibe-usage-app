@@ -302,18 +302,58 @@ the ZIP or writes the feed, `lipo -archs` checks that the app executable and
 `Contents/Helpers/node` inside the ZIP both contain `arm64` and `x86_64`.
 If either slice is missing, rebuild with `--universal`. The generator checks
 the new item's channel, version, signature, byte length, minimum update build
-25 and fixed ZIP URL, the retained historical entries and the original build 40
-signature and URL. Sparkle compares integer builds. Both modes use
-`releases/download/<tag>/VibeUsage.zip`; set `APPCAST_TAG` for a nonstandard tag.
+25, fixed ZIP URL and both release notes. It also checks the retained historical
+entries and the original build 40 signature and URL. Sparkle compares integer
+builds. Both modes use `releases/download/<tag>/VibeUsage.zip`. Set
+`APPCAST_TAG` for a nonstandard tag.
+
+### Reviewed release notes
+
+Review one UTF-8 Markdown file for both languages. Start with the exact line
+`## zh-Hans` and use the exact line `## en` to start the English section. Each
+marker appears once, in that order. Each section requires a non-empty body.
+Write Markdown without raw HTML. For example, use `&lt;` to show a literal
+opening angle bracket before a tag name.
+
+```markdown
+## zh-Hans
+
+### 新增：
+
+- 显示更新说明。
+
+## en
+
+### Added
+
+- Show release notes.
+```
+
+Set `notes` to the reviewed file path. Keep the existing 新增：／改进：／修复：
+style in its Chinese body. For either channel, extract that body for GitHub
+using the same parser the appcast generator uses:
+
+```bash
+github_notes="$readback/github-release-notes.md"
+python3 scripts/release_notes.py "$notes" > "$github_notes"
+```
+
+Stop if extraction fails. Pass `"$github_notes"` to
+`gh release create --notes-file`. Pass the complete reviewed file to
+`generate-appcast.sh --notes-file`. The generator embeds two Markdown
+descriptions with `xml:lang="zh-Hans"` and `xml:lang="en"` in the new item.
+Preserve retained items byte for byte, apart from the existing migration of
+legacy enclosure URLs to their per-tag URLs. Keep release notes inline in the
+feed.
 
 ### Stable release
 
-Run `./scripts/generate-appcast.sh --stable` (the default). It extends the
-stable seed and copies the verified bytes to `preview-appcast.xml`. In a
-draft release attach all four files. Set `notes` to the reviewed release notes file.
+Run `./scripts/generate-appcast.sh --stable --notes-file "$notes"`. It extends
+the stable seed and copies the verified bytes to `preview-appcast.xml`. In a
+draft release attach all four files.
 
 ```bash
-gh release create "$tag" --draft --target "$(git rev-parse HEAD)" --title "$tag" --notes-file "$notes" \
+gh release create "$tag" --draft --target "$(git rev-parse HEAD)" --title "$tag" --notes-file "$github_notes" \
   dist/VibeUsage.dmg dist/VibeUsage.zip dist/appcast.xml dist/preview-appcast.xml
 gh release view "$tag" --json assets --jq '.assets[].name'
 ```
@@ -338,13 +378,14 @@ next preview ships.
 
 ### Public preview
 
-Run `./scripts/generate-appcast.sh --preview`. Its seed is the current online
-preview feed. Only the new entry receives `sparkle:channel` = `preview`.
+Run `./scripts/generate-appcast.sh --preview --notes-file "$notes"`. Its seed is
+the current online preview feed. Only the new entry receives
+`sparkle:channel` = `preview`.
 The last stable release and the bridge stay available. Publish the DMG, ZIP
 and preview feed snapshot on the new tag with maintainer approval:
 
 ```bash
-gh release create "$tag" --prerelease --latest=false --target "$(git rev-parse HEAD)" --title "$tag" --notes-file "$notes" \
+gh release create "$tag" --prerelease --latest=false --target "$(git rev-parse HEAD)" --title "$tag" --notes-file "$github_notes" \
   dist/VibeUsage.dmg dist/VibeUsage.zip dist/preview-appcast.xml
 ```
 
@@ -392,6 +433,17 @@ Before rollout, rehearse on an isolated Mac with test keys and local feeds:
 | Preview downloaded and deferred, then switch back | No **new** previews. Sparkle 2.9.0 may offer the already deferred download again. Let the existing session finish before applying the selection. |
 | Automatic checks off, open Settings or change channel | No background request. A fresh manual check requests only the selected feed. Both panel buttons use the same updater. |
 | System proxy, PAC, proxy environment only, TUN, unavailable proxy | Check the feed and redirected download routes. No fallback bypassing the user's route, no vendor account headers. |
+
+Before publishing either channel, use the packaged app to verify Sparkle's
+update window in Simplified Chinese and English against both local feeds.
+Use a packaged host with the language declarations and a lower build number
+than the offered fixture. Quit between runs and launch its executable with
+`-AppleLanguages '(zh-Hans)'` or `-AppleLanguages '(en)'`. For each language,
+check the window title, buttons and rendered Markdown. In the stable
+channel verify the stable offer, and in preview verify the tagged preview
+offer. Sparkle picks both the window language and the notes from the host
+app's language preferences, so an older installed host can still show English
+on its first update to a build with the language declarations.
 
 Run `python3 scripts/test-appcast-channels.py` for the offline release gates.
 After a Swift build, pass `--sparkle-bin .build/artifacts/sparkle/Sparkle/bin`

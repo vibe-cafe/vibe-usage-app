@@ -7,8 +7,8 @@ from tempfile import TemporaryDirectory
 import xml.etree.ElementTree as ET
 from zipfile import BadZipFile, ZipFile
 
+from release_notes import HTML_MARKUP, LANGUAGES, NS, XML_LANG
 
-NS = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
 RELEASES = "https://github.com/vibe-cafe/vibe-usage-app/releases"
 BRIDGE_SIGNATURE = "S/YNKAMivfdgf1Tb3TSIa1pjlGzxT3rTX7IPhO1IObALGH+CSv0Xw9tNZefKdbj9UfjIyK/YmcEoqa4OgElwCw=="
 
@@ -30,9 +30,18 @@ def check_archive(path):
 
 
 def read_feed(path, preview, *, seed=False):
+    tree = ET.parse(path)
+    if any(node.tag.rsplit("}", 1)[-1] == "releaseNotesLink" for node in tree.iter()):
+        raise ValueError(f"{path}: releaseNotesLink is forbidden")
     items = {}
-    for item in ET.parse(path).findall("./channel/item"):
+    for item in tree.findall("./channel/item"):
         build = int(item.findtext(NS + "version", ""))
+        for description in item.iter("description"):
+            # Sparkle falls back to HTML for an omitted or unrecognized format.
+            notes_format = description.get(NS + "format", "").lower()
+            if (notes_format not in ("plain-text", "markdown") or len(description)
+                    or (notes_format == "markdown" and HTML_MARKUP.search(description.text or ""))):
+                raise ValueError(f"{path}: HTML release notes are forbidden on build {build}")
         marker = item.findtext(NS + "channel")
         if build in items:
             raise ValueError(f"{path}: duplicate build {build}")
@@ -96,6 +105,12 @@ def validate(mode, stable_path, preview_path, candidate_path, zip_path, build, v
         raise ValueError(f"missing build {build} or incorrect channel")
     if new.findtext(NS + "shortVersionString") != version:
         raise ValueError(f"build {build} does not match version {version}")
+    descriptions = new.findall("description")
+    if (len(descriptions) != len(LANGUAGES)
+            or {description.get(XML_LANG) for description in descriptions} != set(LANGUAGES)
+            or any(description.get(NS + "format") != "markdown" or not (description.text or "").strip()
+                   for description in descriptions)):
+        raise ValueError(f"build {build} needs exactly one non-empty Markdown description for each of zh-Hans and en")
     enc = new.find("enclosure")
     if enc.get("url") != f"{RELEASES}/download/{tag}/VibeUsage.zip" or int(enc.get("length")) != Path(zip_path).stat().st_size:
         raise ValueError(f"build {build} has the wrong ZIP URL or length")
