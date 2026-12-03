@@ -772,10 +772,12 @@ final class SkinPanel {
             swapDeadline?.cancel()
             swapDeadline = nil
             applyPendingHeight()
-            // SwiftUI removes the old view in the same layout that reveals the already mounted one.
             previousPanel = nil
-            // Its web view's delegates are weak. Keep them until it has left the window.
-            withExtendedLifetime(outgoing) { layoutWindow?() }
+            // Keep the outgoing web view's delegates alive through its removal.
+            withExtendedLifetime(outgoing) {
+                layoutWindow?()
+                outgoing.surface?.view.removeFromSuperview()
+            }
             watchInput()
             startBeats()
             prepareSpareIfIdle()

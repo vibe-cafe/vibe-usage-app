@@ -599,6 +599,14 @@ struct SkinPanelTests {
         next.onPageEvent?(.ready)
         let receipt = try #require(next.drawReceipt)
         #expect(next.delivered.count == 1 && f.panel.surface === old && f.user.watched == nil)
+        // AppKit orders sibling views back to front. SwiftUI may wrap each page.
+        let ancestor = try #require(old.view.ancestorShared(with: next.view))
+        let front = try #require(ancestor.subviews.firstIndex { old.view.isDescendant(of: $0) })
+        let back = try #require(ancestor.subviews.firstIndex { next.view.isDescendant(of: $0) })
+        #expect(back < front)
+        let point = CGPoint(x: container.bounds.midX, y: container.bounds.midY)
+        let hit = try #require(container.hitTest(point))
+        #expect(!hit.isDescendant(of: next.view))
         #expect(next.call("resizeHeight", ["height": 350]) == .ok)
         var swapSizes: [CGSize] = []
         f.panel.layoutWindow = { [weak panel = f.panel, weak window] in
@@ -613,43 +621,89 @@ struct SkinPanelTests {
         #expect(old.view.window == nil && next.view.window === window && next.view.superview === mounted)
         #expect(next.view.frame.size == CGSize(width: 640, height: 350))
         #expect(f.user.watched === next.view && f.panel.acceptsPageInput)
+        #expect(container.hitTest(point)?.isDescendant(of: next.view) == true)
         #expect(f.reads.usage == 0 && f.reads.activity == 0)
         try await waitForDashboard { f.panel.spareSurface != nil }
         #expect(f.host.checksStarted == 3 && f.panel.spareSurface !== next)
     }
 
-    @Test func choosingASkinFromTheOpenBasePanelKeepsTheBaseUntilReady() async throws {
-        let f = SkinPanelFixture()
+    @Test(arguments: [InterfaceStyle.classic, .modern], [false, true])
+    func openBasePanelSwapsToNarrowSkinOnce(style: InterfaceStyle, drawTimesOut: Bool) async throws {
+        let f = SkinPanelFixture(style: style)
         defer { f.clean() }
-        let root = PanelRootView(layout: ModernPanelLayout())
+        let layout = ModernPanelLayout()
+        var modernHeight = PopoverPanelSize.classicHeight
+        let root = PanelRootView(layout: layout) { modernHeight = $0 }
             .environment(\.skinPanel, f.panel).environment(f.state)
             .environmentObject(UpdaterViewModel(defaults: f.defaults))
-        let container = NSHostingView(rootView: root)
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 520, height: 620),
-                              styleMask: [.borderless], backing: .buffered, defer: false)
-        window.contentView = container
+        let host = NSHostingView(rootView: AnyView(root))
+        host.sizingOptions = [.minSize, .maxSize]
+        host.translatesAutoresizingMaskIntoConstraints = false
+        let window = PopoverPanel(contentRect: CGRect(x: -20_000, y: -20_000, width: 520, height: 620),
+                                  styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let content = try #require(window.contentView)
+        content.wantsLayer = true
+        content.addSubview(host)
+        NSLayoutConstraint.activate([
+            host.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            host.topAnchor.constraint(equalTo: content.topAnchor),
+            host.bottomAnchor.constraint(equalTo: content.bottomAnchor)
+        ])
+        // The same resize-then-layout sequence as MenuBarController, including when B first mounts.
+        f.panel.layoutWindow = {
+            let size = PopoverPanelSize.target(skin: f.panel.size, style: style, modernHeight: modernHeight,
+                                              maxHeight: layout.maxHeight)
+            PopoverPanelResize.resize(window, width: size.width, height: size.height)
+            host.layoutSubtreeIfNeeded()
+        }
+        defer {
+            f.panel.layoutWindow = nil
+            window.orderOut(nil)
+        }
         f.panel.panelWillOpen()
+        window.orderBack(nil)
+        content.layoutSubtreeIfNeeded()
+        f.panel.layoutWindow?()
+        let baseFrame = window.frame
+        try #require(window.isVisible && baseFrame.width == 520)
+        var frames = [baseFrame]
+        let resizes = NotificationCenter.default.publisher(for: NSWindow.didResizeNotification, object: window)
+            .sink { _ in
+                if frames.last != window.frame { frames.append(window.frame) }
+            }
+        defer { resizes.cancel() }
         f.panel.select(SkinPanelFixture.narrow)
         #expect(f.panel.phase == .base && f.panel.size == nil && !f.state.skinOwnsPanel)
         try await waitForDashboard { f.host.surfaces.first?.shown != nil }
         let next = try #require(f.host.surfaces.first)
         next.onPageEvent?(.loading)
-        container.layoutSubtreeIfNeeded()
+        host.layoutSubtreeIfNeeded()
         #expect(next.view.window === window)
         #expect(f.panel.phase == .base && f.panel.surface == nil && f.panel.size == nil)
         #expect(next.view.frame.size == CGSize(width: 360, height: 420) && next.delivered.isEmpty)
+        #expect(host.fittingSize.width <= next.view.frame.width)
         next.holdFirstDraw = true
         next.onPageEvent?(.ready)
-        let lateReceipt = try #require(next.drawReceipt)
+        let receipt = try #require(next.drawReceipt)
         #expect(next.delivered.count == 1 && f.panel.phase == .base && f.panel.size == nil)
         #expect(next.call("resizeHeight", ["height": 288]) == .ok)
         await f.advance(.milliseconds(299))
         #expect(f.panel.phase == .base && f.panel.size == nil && next.heartbeats == 0 && f.user.watched == nil)
-        await f.advance(.milliseconds(1))
+        #expect(window.frame == baseFrame)
+        if drawTimesOut { await f.advance(.milliseconds(1)) } else { receipt() }
         #expect(f.panel.phase == .ready && f.panel.surface === next)
         #expect(f.state.skinOwnsPanel)
-        lateReceipt()
-        #expect(f.panel.size == CGSize(width: 360, height: 288) && next.delivered.count == 1)
+        let target = CGRect(x: baseFrame.maxX - 360, y: baseFrame.maxY - 288, width: 360, height: 288)
+        #expect(window.frame == target && next.view.frame.size == target.size)
+        receipt() // A late or duplicate receipt cannot swap the page a second time.
+        await withCheckedContinuation { turn in
+            RunLoop.main.perform { turn.resume() }
+        }
+        content.layoutSubtreeIfNeeded()
+        #expect(window.frame == target && next.view.frame.size == target.size)
+        #expect(frames == [baseFrame, target])
+        #expect(f.panel.size == target.size && next.delivered.count == 1)
     }
 
     @Test func aReplacementTimeoutShowsTheNoticeAndCountsAgainstTheSelectedSkin() async throws {
@@ -673,6 +727,8 @@ struct SkinPanelTests {
         let f = SkinPanelFixture()
         defer { f.clean() }
         let original = try await f.showReady(SkinPanelFixture.narrow)
+        let container = NSView() // No SwiftUI layout pass to unmount the outgoing page.
+        container.addSubview(original.view)
         f.panel.select(SkinPanelFixture.wide)
         try await waitForDashboard { f.host.surfaces.last?.shown?.manifest.id == SkinPanelFixture.wide }
         weak var cancelled = f.host.surfaces.removeLast()
@@ -690,7 +746,9 @@ struct SkinPanelTests {
         lateEvent(.failed)
         #expect(lateAction(["name": "useDefaultPanel"]) == .rejected(.unavailable))
         #expect(f.panel.surface === original && f.panel.size == CGSize(width: 360, height: 420))
+        #expect(original.view.superview === container)
         last.onPageEvent?(.ready)
+        #expect(original.view.superview == nil)
         #expect(f.panel.surface === last && f.panel.size == CGSize(width: 360, height: 244))
         #expect(f.panel.problems.isEmpty && original.delivered.count == 1 && last.delivered.count == 1)
     }
