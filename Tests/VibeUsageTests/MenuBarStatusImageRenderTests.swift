@@ -29,6 +29,9 @@ struct MenuBarStatusImageRenderTests {
         ("仅图标", []),
         ("一行", ["¥230.20"]),
         ("两行", ["¥230.20", "364,100,000"]),
+        ("零费用", [Formatters.formatCost(0)]),
+        ("零 Token", [Formatters.formatNumber(0)]),
+        ("两行零值", [Formatters.formatCost(0), Formatters.formatNumber(0)]),
     ]
     private static let dark = CGColor(srgbRed: 0x34 / 255, green: 0x34 / 255, blue: 0x34 / 255, alpha: 1)
     private static let light = CGColor(srgbRed: 0xF2 / 255, green: 0xF2 / 255, blue: 0xF2 / 255, alpha: 1)

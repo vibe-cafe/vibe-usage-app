@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import SwiftUI
 import Testing
 @testable import VibeUsage
@@ -447,19 +448,29 @@ struct SettingsWindowTests {
 
 /// The Settings 通用 preview and the status item share one rule for what the
 /// menu bar shows.
+@MainActor
 struct MenuBarLabelLinesTests {
-    private func lines(configured: Bool = true, usage: Bool = true, cost: Bool, tokens: Bool) -> [String] {
+    private func lines(configured: Bool = true, figures: Bool = true, cost: Bool, tokens: Bool,
+                       totals: (cost: Double, tokens: Int) = (230.2, 364_100_000)) -> [String] {
         MenuBarLabel.lines(
-            isConfigured: configured, hasUsage: usage, showCost: cost, showTokens: tokens,
-            cost: { 230.2 }, tokens: { 364_100_000 }
+            isConfigured: configured, hasUsageFigures: figures, showCost: cost, showTokens: tokens,
+            cost: { totals.cost }, tokens: { totals.tokens }
         )
     }
 
     @Test
-    func iconOnlyUntilThereIsUsageToShow() {
-        #expect(lines(usage: false, cost: true, tokens: true).isEmpty)
+    func iconOnlyWhenSignedOutOrWaitingForUsage() {
+        #expect(lines(figures: false, cost: true, tokens: true).isEmpty)
         #expect(lines(configured: false, cost: true, tokens: true).isEmpty)
-        #expect(lines(cost: false, tokens: false).isEmpty)
+    }
+
+    @Test
+    func loadedEmptyUsageShowsZeroForEachEnabledSwitch() {
+        let empty = (0.0, 0)
+        #expect(lines(cost: true, tokens: false, totals: empty) == ["$0.00"])
+        #expect(lines(cost: false, tokens: true, totals: empty) == ["0"])
+        #expect(lines(cost: true, tokens: true, totals: empty) == ["$0.00", "0"])
+        #expect(lines(cost: false, tokens: false, totals: empty).isEmpty)
     }
 
     @Test
@@ -476,10 +487,84 @@ struct MenuBarLabelLinesTests {
         var costRead = false
         var tokensRead = false
         _ = MenuBarLabel.lines(
-            isConfigured: true, hasUsage: true, showCost: false, showTokens: false,
+            isConfigured: true, hasUsageFigures: true, showCost: false, showTokens: false,
             cost: { costRead = true; return 0 }, tokens: { tokensRead = true; return 0 }
         )
         #expect(!costRead && !tokensRead)
+    }
+
+    @Test(arguments: [InterfaceStyle.modern, .classic])
+    func zeroRequiresASuccessfulReadOfTheSelectedPeriod(style: InterfaceStyle) async {
+        let domain = TestPreferences.makeDomain("MenuBarLabelLines")
+        defer { TestPreferences.remove(domain) }
+        let preference = InterfaceStylePreference(domain: domain, rollout: .externalTest)
+        preference.select(style)
+        var now = Date()
+        var shouldFail = true
+        let empty = UsageResponse(buckets: [], hasAnyData: false, names: nil)
+        let state = AppState(
+            initialConfig: VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test"),
+            loadConfig: { nil },
+            usageFetcher: { _, _, _ in
+                if shouldFail { throw URLError(.timedOut) }
+                return empty
+            },
+            activityFetcher: { _, _, _, _, _ in throw URLError(.notConnectedToInternet) },
+            quotaDefaults: UserDefaults(suiteName: domain)!,
+            interfaceStyle: preference,
+            notificationCenter: NotificationCenter()
+        )
+        state.usageNow = { now }
+        state.applyDefaultTimeRangeForInterfaceStyle()
+        #expect(MenuBarLabel.lines(for: state).isEmpty)
+
+        await state.fetchUsageData()
+        #expect(MenuBarLabel.lines(for: state).isEmpty)
+
+        shouldFail = false
+        await confirmation { figuresChanged in
+            let lines = withObservationTracking {
+                MenuBarLabel.lines(for: state)
+            } onChange: {
+                figuresChanged()
+            }
+            #expect(lines.isEmpty)
+            await state.fetchUsageData()
+        }
+        #expect(MenuBarLabel.lines(for: state) == ["$0.00"])
+
+        shouldFail = true
+        await state.fetchUsageData()
+        #expect(MenuBarLabel.lines(for: state) == ["$0.00"])
+
+        state.timeRange = .sevenDays
+        #expect(MenuBarLabel.lines(for: state).isEmpty)
+        await state.fetchUsageData()
+        #expect(MenuBarLabel.lines(for: state).isEmpty)
+
+        shouldFail = false
+        state.timeRange = .today
+        await state.fetchUsageData()
+        #expect(MenuBarLabel.lines(for: state) == ["$0.00"])
+        await confirmation { figuresChanged in
+            _ = withObservationTracking {
+                MenuBarLabel.lines(for: state)
+            } onChange: {
+                figuresChanged()
+            }
+            now = Calendar.current.date(byAdding: .day, value: 1, to: now)!
+            state.calendarDayDidChange()
+        }
+        #expect(MenuBarLabel.lines(for: state).isEmpty)
+
+        await state.fetchUsageData()
+        #expect(MenuBarLabel.lines(for: state) == ["$0.00"])
+        state.applyConfig(VibeUsageConfig(apiKey: "other-fixture", apiUrl: "https://example.test"))
+        #expect(MenuBarLabel.lines(for: state).isEmpty)
+        await state.fetchUsageData()
+        #expect(MenuBarLabel.lines(for: state) == ["$0.00"])
+        state.applyConfig(nil)
+        #expect(MenuBarLabel.lines(for: state).isEmpty)
     }
 }
 
