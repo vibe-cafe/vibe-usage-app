@@ -176,7 +176,9 @@ enum ClaudeUsageProbe {
                 if limitsAreNotApplicable(payload) {
                     throw ProbeError.limitsNotApplicable
                 }
-                guard var snapshot = parse(payload, now: now) else {
+                guard var snapshot = parse(
+                    payload, initializeSubscriptionType: reply.initializeSubscriptionType, now: now
+                ) else {
                     // Either `rate_limits` was null (the binary's own fetch of
                     // the usage endpoint failed — retryable) or the payload
                     // drifted. Another binary won't parse it differently, but a
@@ -544,7 +546,9 @@ enum ClaudeUsageProbe {
         ["subtype": "get_usage", "skip_behaviors": true]
     }
 
-    private typealias UsageReply = (usage: Data, accountScope: ClaudeQuotaAccountScope?)
+    private typealias UsageReply = (
+        usage: Data, accountScope: ClaudeQuotaAccountScope?, initializeSubscriptionType: String?
+    )
 
     private static func run(
         candidate: Binary,
@@ -681,6 +685,7 @@ enum ClaudeUsageProbe {
 
         var sentUsageRequest = false
         var accountScope: ClaudeQuotaAccountScope?
+        var initializeSubscriptionType: String?
         func handleLine(_ line: Data) throws -> UsageReply? {
             try Task.checkCancellation()
             guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
@@ -695,6 +700,7 @@ enum ClaudeUsageProbe {
                    let account = info["account"] as? [String: Any] {
                     accountScope = ClaudeQuotaAccountScope(email: account["email"] as? String,
                                                           organization: account["organization"] as? String)
+                    initializeSubscriptionType = account["subscriptionType"] as? String
                 }
                 onStep(.initialized)
                 sentUsageRequest = true
@@ -714,7 +720,7 @@ enum ClaudeUsageProbe {
                 else {
                     throw ProbeError.noResponse
                 }
-                return (data, accountScope)
+                return (data, accountScope, initializeSubscriptionType)
             default:
                 break
             }
@@ -835,6 +841,7 @@ enum ClaudeUsageProbe {
     /// payload is shaped in a way we don't recognize.
     static func parse(
         _ payload: [String: Any],
+        initializeSubscriptionType: String? = nil,
         now: Date = Date()
     ) -> ProviderRateLimit? {
         let limits = payload["rate_limits"] as? [String: Any]
@@ -861,7 +868,8 @@ enum ClaudeUsageProbe {
             sevenDayOpus: opus,
             sevenDaySonnet: sonnet,
             extraUsage: extraUsage(limits?["extra_usage"]),
-            planLabel: planLabel(payload["subscription_type"] as? String),
+            planLabel: planLabel(payload["subscription_type"] as? String,
+                                 initializeSubscriptionType: initializeSubscriptionType),
             status: .ok,
             fetchedAt: now,
             // The binary fetched this from the server just now, so the numbers
@@ -945,18 +953,16 @@ enum ClaudeUsageProbe {
     /// `"pro"` / `"max"` / `"team"` → the capitalization users see on the
     /// billing page, matching how Codex plan labels are formatted.
     ///
-    /// Anthropic renamed Max 20x to Ultra on 2026-10-30, but Claude Code (as of
-    /// 2.1.316) still reports `"max"` for those accounts and labels them
-    /// "Claude Max" itself; the tier lives only in `rateLimitTier`, which
-    /// `get_usage` does not return. The badge follows Claude Code's answer and
-    /// never infers Ultra from the window shape (verified Ultra accounts have no
-    /// 5h window, but unverified ones still do). `"ultra"` is listed so the
-    /// mapping stays explicit once Claude Code reports it.
-    private static func planLabel(_ raw: String?) -> String? {
+    /// `get_usage` can report `"max"` for Ultra. Claude Code's display name
+    /// in the same session's `initialize` reply distinguishes Ultra from Max.
+    /// Quota windows only describe the available limits.
+    private static func planLabel(_ raw: String?, initializeSubscriptionType: String?) -> String? {
         guard let raw, !raw.isEmpty else { return nil }
         switch raw.lowercased() {
         case "pro": return "Pro"
-        case "max": return "Max"
+        case "max":
+            let displayName = initializeSubscriptionType?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return displayName?.lowercased() == "claude ultra" ? "Ultra" : "Max"
         case "ultra": return "Ultra"
         case "team": return "Team"
         case "enterprise": return "Enterprise"
