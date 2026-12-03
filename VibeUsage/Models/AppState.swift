@@ -553,8 +553,8 @@ final class AppState {
         }
     }
 
-    /// Keep existing figures during a refresh. An empty total needs a
-    /// successful response for the selected range, which can be cached.
+    /// Zero figures need a successful read for the selected range (it may be
+    /// cached). Non-empty buckets keep showing while another range loads.
     var hasMenuBarUsageFigures: Bool {
         loadedRange(at: usageNow()) != nil || !menuBarBuckets.isEmpty
     }
