@@ -11,13 +11,23 @@ stable="$dist/appcast.xml"
 preview="$dist/preview-appcast.xml"
 releases=https://github.com/vibe-cafe/vibe-usage-app/releases
 
-if (( $# > 1 )); then echo "Usage: $0 [--stable | --preview]" >&2; exit 2; fi
-case "${1:---stable}" in
-    --stable) mode=stable; seed="$stable"; set -- ;;
-    --preview) mode=preview; seed="$preview"; set -- --channel preview ;;
-    *) echo "Usage: $0 [--stable | --preview]" >&2; exit 2 ;;
+mode=stable
+case "${1:-}" in
+    --stable|--preview) mode="${1#--}"; shift ;;
 esac
+if [[ $# != 2 || "$1" != --notes-file ]]; then
+    echo "Usage: $0 [--stable | --preview] --notes-file <reviewed-notes.md>" >&2
+    exit 2
+fi
+notes="$2"
+seed="$stable"
+set --
+if [[ "$mode" == preview ]]; then
+    seed="$preview"
+    set -- --channel preview
+fi
 
+python3 "$SCRIPT_DIR/release_notes.py" "$notes" >/dev/null
 "$SCRIPT_DIR/check-version.sh"
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")
 build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")
@@ -27,12 +37,13 @@ bin="$PROJECT_DIR/.build/artifacts/sparkle/Sparkle/bin"
 stage=$(mktemp -d "$dist/.appcast.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 ln "$dist/VibeUsage.zip" "$stage/VibeUsage.zip"
-python3 "$SCRIPT_DIR/validate-appcast.py" --check-archive "$stage/VibeUsage.zip"
+python3 -B "$SCRIPT_DIR/validate-appcast.py" --check-archive "$stage/VibeUsage.zip"
 cp "$seed" "$stage/appcast.xml"
 "$bin/generate_appcast" --download-url-prefix "$releases/download/$tag/" \
     --minimum-update-version 25 "$@" "$stage"
 python3 "$SCRIPT_DIR/rewrite-appcast-enclosures.py" "$stage/appcast.xml" "$releases"
-signature=$(python3 "$SCRIPT_DIR/validate-appcast.py" "$mode" "$stable" "$preview" \
+python3 "$SCRIPT_DIR/release_notes.py" "$notes" --embed "$stage/appcast.xml" "$seed" "$build"
+signature=$(python3 -B "$SCRIPT_DIR/validate-appcast.py" "$mode" "$stable" "$preview" \
     "$stage/appcast.xml" "$dist/VibeUsage.zip" "$build" "$version" "$tag")
 "$bin/sign_update" --verify "$dist/VibeUsage.zip" "$signature"
 
