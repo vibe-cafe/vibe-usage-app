@@ -311,9 +311,9 @@ builds. Both modes use `releases/download/<tag>/VibeUsage.zip`. Set
 
 Review one UTF-8 Markdown file for both languages. Start with the exact line
 `## zh-Hans` and use the exact line `## en` to start the English section. Each
-marker appears once, in that order. Each section requires a non-empty body.
-Write Markdown without raw HTML. For example, use `&lt;` to show a literal
-opening angle bracket before a tag name.
+marker appears once, in that order. Each section requires a non-empty
+Markdown body with no images or raw HTML. Use `&lt;` to show a literal opening
+angle bracket before a tag name.
 
 ```markdown
 ## zh-Hans
@@ -435,7 +435,22 @@ Before rollout, rehearse on an isolated Mac with test keys and local feeds:
 | System proxy, PAC, proxy environment only, TUN, unavailable proxy | Check the feed and redirected download routes. No fallback bypassing the user's route, no vendor account headers. |
 
 Before publishing either channel, use the packaged app to verify Sparkle's
-update window in Simplified Chinese and English against both local feeds.
+update window in Simplified Chinese and English against both local feeds from
+the isolated rehearsal above. Serve the fixtures with
+`python3 -m http.server 8765 --bind 127.0.0.1 --directory "$rehearsal_dir"`.
+Before ad-hoc signing the rehearsal app, set its `SUFeedURL` to
+`http://localhost:8765/appcast.xml`. In the rehearsal checkout, point
+`UpdaterViewModel.feedURLString(for:)` at
+`http://localhost:8765/preview-appcast.xml` for the preview channel. The
+delegate takes precedence over `SUFeedURL` there. Use local enclosure URLs in
+both feeds.
+
+Set `SUPublicEDKey` in the rehearsal host and update fixtures to the public
+half of the EdDSA test pair used by `scripts/test-appcast-channels.py`. Sign
+the fixture ZIPs with the matching test key via
+`generate_appcast --ed-key-file "$rehearsal_key"`. Use the production Sparkle
+key only for a real release.
+
 Use a packaged host with the language declarations and a lower build number
 than the offered fixture. Quit between runs and launch its executable with
 `-AppleLanguages '(zh-Hans)'` or `-AppleLanguages '(en)'`. For each language,

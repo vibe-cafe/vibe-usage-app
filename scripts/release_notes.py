@@ -18,7 +18,7 @@ XML_ATTRIBUTE = re.compile(rb"""([^\s=]+)\s*=\s*("[^"]*"|'[^']*')""")
 
 
 def read_notes(path):
-    lines = path.read_text(encoding="utf-8").split("\n")
+    lines = path.read_text(encoding="utf-8-sig").split("\n")
     chinese, english = ("## " + language for language in LANGUAGES)
     if lines[0] != chinese or lines.count(chinese) != 1 or lines.count(english) != 1:
         raise ValueError("release notes must begin with one '## zh-Hans' section followed by one '## en' section")
@@ -30,6 +30,8 @@ def read_notes(path):
             raise ValueError(f"{language} release notes are empty")
         if HTML_MARKUP.search(body):
             raise ValueError(f"{language} release notes must use Markdown without raw HTML")
+        if "![" in body:
+            raise ValueError(f"{language} release notes must use Markdown without images")
     return dict(zip(LANGUAGES, notes))
 
 

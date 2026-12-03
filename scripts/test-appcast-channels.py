@@ -160,9 +160,12 @@ class AppcastTests(unittest.TestCase):
 
     def test_reviewed_file_validation_and_chinese_extraction(self):
         command = [sys.executable, str(SCRIPTS / "release_notes.py"), str(self.notes)]
-        result = subprocess.run(command, capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, ZH_NOTES + "\n")
+        for encoding in ("utf-8", "utf-8-sig"):
+            with self.subTest(encoding=encoding):
+                self.notes.write_text(REVIEWED_NOTES, encoding=encoding)
+                result = subprocess.run(command, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, ZH_NOTES + "\n")
 
         for source in (EN_NOTES, "preamble\n" + REVIEWED_NOTES, REVIEWED_NOTES + "\n## en\n",
                        REVIEWED_NOTES.replace(EN_NOTES, " "), REVIEWED_NOTES.replace(ZH_NOTES, "<b>HTML</b>")):
@@ -172,6 +175,26 @@ class AppcastTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertTrue(result.stderr.startswith("ERROR:"), result.stderr)
                 self.assertEqual(result.stdout, "")
+
+    def test_reviewed_file_rejects_markdown_images_in_either_language(self):
+        for language, body in (("zh-Hans", ZH_NOTES), ("en", EN_NOTES)):
+            with self.subTest(language=language):
+                self.notes.write_text(
+                    REVIEWED_NOTES.replace(body, "![Screenshot](https://example.invalid/screenshot.png)"),
+                    encoding="utf-8",
+                )
+                result = subprocess.run(
+                    [sys.executable, str(SCRIPTS / "release_notes.py"), str(self.notes)],
+                    capture_output=True, text=True,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"{language} release notes must use Markdown without images", result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_app_declares_english_development_region_and_both_localizations(self):
+        plist = plistlib.loads((SCRIPTS.parent / "VibeUsage/Info.plist").read_bytes())
+        self.assertEqual(plist["CFBundleDevelopmentRegion"], "en")
+        self.assertLessEqual({"en", "zh-Hans"}, set(plist["CFBundleLocalizations"]))
 
     def test_embedding_preserves_old_items_and_round_trips_notes(self):
         fixture = (b"<description xml:lang='en' sparkle:format='markdown'>"
@@ -294,6 +317,20 @@ class AppcastTests(unittest.TestCase):
                 self.assertIn(f"{entry} is missing x86_64", result.stderr)
                 self.assertEqual(stable.read_bytes(), self.stable.read_bytes())
                 self.assertEqual(preview.read_bytes(), self.preview.read_bytes())
+
+    def test_stable_generator_requires_notes_and_leaves_dist_unchanged(self):
+        dist = self.prepare_release()
+        original = {path.name: path.read_bytes() for path in (self.stable, self.preview, self.archive)}
+        for name, content in original.items():
+            (dist / name).write_bytes(content)
+
+        result = subprocess.run([self.root / "scripts/generate-appcast.sh", "--stable"], cwd=self.root,
+                                capture_output=True, text=True)
+
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("--notes-file", result.stderr)
+        self.assertCountEqual((path.name for path in dist.iterdir()), original)
+        self.assertEqual({name: (dist / name).read_bytes() for name in original}, original)
 
     def test_version_gate_sees_withdrawn_tag_on_other_branch(self):
         # A withdrawn preview no longer appears in either feed.

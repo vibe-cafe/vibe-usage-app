@@ -13,7 +13,7 @@ vibe-usage-app/                    # SwiftUI macOS menu bar app (SPM, Swift 6, m
 │   ├── Info.plist                 # Bundle metadata (versions, Sparkle SUFeedURL, SUPublicEDKey)
 │   ├── App/
 │   │   ├── VibeUsageApp.swift     # @main AppKit entry (no SwiftUI scenes, #72), AppDelegate lifecycle hooks
-│   │   ├── ApplicationMenu.swift  # Hand-built main menu (Settings… ⌘, → SettingsWindowController, Edit actions via the responder chain)
+│   │   ├── ApplicationMenu.swift  # Main menu (Simplified Chinese when the bundle prefers zh-Hans, English otherwise; edit actions via the responder chain)
 │   │   ├── AppResources.swift     # Bundle.appResources helper
 │   │   └── AppFonts.swift         # Registers the new panel's bundled fonts for this process
 │   ├── Models/
