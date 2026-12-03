@@ -90,10 +90,8 @@ struct ClaudeUsageProbeTests {
         #expect(snapshot.planLabel == "Max")
     }
 
-    /// Verified Ultra accounts (Max 20x was renamed on 2026-10-30) have no 5h
-    /// window: `five_hour` is null and only the weekly window is left. That is
-    /// an ordinary subscription answer, not "plan limits don't apply", and
-    /// Claude Code still reports `subscription_type: "max"` for those accounts.
+    /// A weekly window is sufficient for a subscription answer, and its
+    /// presence alone provides no tier distinction.
     @Test
     func weeklyOnlyPlanParsesWithoutAFiveHourWindow() throws {
         var live = payload(subscriptionType: "max")
@@ -116,6 +114,64 @@ struct ClaudeUsageProbeTests {
             let snapshot = try #require(ClaudeUsageProbe.parse(payload(subscriptionType: raw), now: now))
             #expect(snapshot.planLabel == label)
         }
+    }
+
+    @Test(arguments: [
+        ("max", "Claude Ultra", true, "Ultra"),
+        ("max", " \tcLaUdE uLtRa\n", false, "Ultra"),
+        ("max", "Claude Max", false, "Max"),
+        ("max", nil, false, "Max"),
+        ("max", "Claude Ultra Max", false, "Max"),
+        ("ultra", "Claude Max", true, "Ultra"),
+        ("pro", "Claude Ultra", true, "Pro"),
+    ] as [(String, String?, Bool, String)])
+    func stdioPlanBadgeUsesTheInitializeReply(
+        usageType: String, initializeType: String?, hasFiveHour: Bool, expectedBadge: String
+    ) async throws {
+        var usage = payload(subscriptionType: usageType)
+        if !hasFiveHour {
+            var limits = try #require(usage["rate_limits"] as? [String: Any])
+            limits["five_hour"] = NSNull()
+            usage["rate_limits"] = limits
+        }
+        var expected = try #require(ClaudeUsageProbe.parse(usage, now: now))
+        expected.planLabel = expectedBadge
+
+        func reply(id: String, payload: [String: Any]) throws -> String {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "type": "control_response",
+                "response": ["request_id": id, "subtype": "success", "response": payload],
+            ])
+            return String(decoding: data, as: UTF8.self)
+        }
+        var account: [String: String] = [:]
+        account["subscriptionType"] = initializeType
+        let initReply = try reply(id: "vibe-init", payload: ["account": account])
+        let usageReply = try reply(id: "vibe-usage", payload: usage)
+
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("claude-plan-badge-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let binary = directory.appendingPathComponent("stdio-fixture")
+        let script = """
+            #!/bin/sh
+            IFS= read -r line || exit 1
+            printf '%s\\n' '\(initReply)'
+            IFS= read -r line || exit 1
+            printf '%s\\n' '\(usageReply)'
+            """
+        try Data(script.utf8).write(to: binary)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
+
+        let snapshot = try await ClaudeUsageProbe.fetch(
+            candidates: [.init(url: binary, kind: .override, label: "badge fixture")],
+            now: now, timeout: 5, attemptLog: .init(), environment: [:]
+        )
+        #expect(snapshot.planLabel == expectedBadge)
+        // The rest of the snapshot, including every quota row, matches the
+        // same get_usage payload parsed without the initialize reply.
+        #expect(snapshot == expected)
     }
 
     /// Verbatim shape of a real `get_usage` control response (trimmed to the
@@ -376,9 +432,10 @@ struct ClaudeUsageProbeTests {
             return ClaudeUsageProbe.Binary(url: url, kind: .cli, label: name, template: "模板-\(name)")
         }
         let initReply = #"{"type":"control_response","response":{"request_id":"vibe-init","subtype":"success","response":{}}}"#
-        let usageReply = #"{"type":"control_response","response":{"request_id":"vibe-usage","subtype":"success","response":{"rate_limits":{"five_hour":{"utilization":12,"resets_at":"2099-01-01T00:00:00Z"}},"subscription_type":"pro"}}}"#
+        let ultraInitReply = #"{"type":"control_response","response":{"request_id":"vibe-init","subtype":"success","response":{"account":{"subscriptionType":"Claude Ultra"}}}}"#
+        let usageReply = #"{"type":"control_response","response":{"request_id":"vibe-usage","subtype":"success","response":{"rate_limits":{"five_hour":{"utilization":12,"resets_at":"2099-01-01T00:00:00Z"}},"subscription_type":"max"}}}"#
         let hangs = try script("hangs", "while IFS= read -r line; do :; done")
-        let silent = try script("silent", "read -r line\necho '\(initReply)'\nread -r line\nexit 0")
+        let silent = try script("silent", "read -r line\necho '\(ultraInitReply)'\nread -r line\nexit 0")
         let answers = try script("answers", "read -r line\necho '\(initReply)'\nread -r line\nprintf '%s' '\(usageReply)'")
 
         func settledLog(_ store: ClaudeUsageProbe.AttemptLogStore) async throws -> ClaudeUsageProbe.AttemptLog {
@@ -410,6 +467,8 @@ struct ClaudeUsageProbeTests {
             candidates: [silent, answers], timeout: 5, attemptLog: store, environment: [:])
         #expect(snapshot.status == .ok)
         #expect(snapshot.fiveHour?.utilization == 12)
+        // The failed candidate's plan name cannot label the next session.
+        #expect(snapshot.planLabel == "Max")
         let log = try await settledLog(store)
         #expect(log.attempts.map(\.template) == ["模板-silent", "模板-answers"])
         #expect(log.untriedCount == 0)
@@ -436,17 +495,24 @@ struct ClaudeUsageProbeTests {
 
     @Test
     func explicitOverrideOutranksEverythingElse() throws {
-        let binary = FileManager.default.temporaryDirectory
+        let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("claude-override-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let binary = directory.appendingPathComponent("claude")
         try Data().write(to: binary)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
-        defer { try? FileManager.default.removeItem(at: binary) }
+        let fallback = directory.appendingPathComponent(".local/bin/claude")
+        try FileManager.default.createDirectory(at: fallback.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: binary, to: fallback)
 
         let found = ClaudeUsageProbe.discoverBinaries(
+            fileManager: HomeOverridingFileManager(home: directory),
             environment: ["VIBE_USAGE_CLAUDE_BIN": binary.path]
         )
-        #expect(found.first?.kind == .override)
-        #expect(found.first?.url == binary)
+        #expect(found.map(\.kind) == [.override, .cli])
+        #expect(found.map(\.url) == [binary, fallback])
     }
 
     @Test
