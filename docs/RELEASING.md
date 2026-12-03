@@ -244,7 +244,9 @@ only WebTransport), and it leaves that sample out of the required count.
 For the first rollout, open a one-line PR setting `AppConfig.skinsPreview`
 to `true`. Before merging it, run the command above on the candidate SHA on
 the release Mac and run `testLinkPreviewByHand` on that SHA on a Mac with a
-Force Touch trackpad (see AGENTS.md). Manually dispatch **Skin lockdown**
+Force Touch trackpad (see AGENTS.md). Force click both links within 60 s:
+the control window first, then click the other window's title bar and force
+click its link. Manually dispatch **Skin lockdown**
 on the candidate branch and verify both jobs passed on the same SHA. A
 switch-only PR falls outside the workflow's path filters, and ordinary PR
 runs test the merge ref.

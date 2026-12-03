@@ -836,14 +836,19 @@ final class SkinWebKitTests: XCTestCase {
         defer { settings.skins = SkinFeature(); panel.closePreview("sample") }
         let updater = UpdaterViewModel()
         settings.show(appState: f.state, updaterViewModel: updater, destination: .page(.skins))
+        // Activation and key status arrive as AppKit events.
+        try await HandTestEvents.wait(for: .seconds(5)) { NSApp.keyWindow != nil }
         let settingsWindow = try XCTUnwrap(NSApp.keyWindow)
         defer { if settingsWindow.isVisible { settingsWindow.close() } }
         NSWorkspace.shared.activateFileViewerSelecting([source])
         print("把 Finder 选中的文件夹拖进皮肤页，点 ⋯ → 预览。再用 ⋯ → 在 Finder 中显示，关闭设置，用编辑器删掉已安装副本 pages/index.html 的 throw 行，保存，再点回预览。")
-        try await Self.wait(timeout: .seconds(180)) { panel.previews["sample"]?.issues.contains { $0.kind == .script } == true }
+        fflush(nil)
+        try await HandTestEvents.wait(for: .seconds(180)) {
+            panel.previews["sample"]?.issues.contains { $0.kind == .script } == true
+        }
         let preview = try XCTUnwrap(panel.previews["sample"])
-        try await Self.wait(timeout: .seconds(180)) { !settingsWindow.isVisible && !NSApp.isActive }
-        try await Self.wait(timeout: .seconds(180)) {
+        try await HandTestEvents.wait(for: .seconds(180)) { !settingsWindow.isVisible && !NSApp.isActive }
+        try await HandTestEvents.wait(for: .seconds(180)) {
             preview.ready && preview.issues.isEmpty && NSApp.isActive && preview.surface?.view.window?.isKeyWindow == true
         }
         let menu = MenuBarController(appState: f.state, updaterViewModel: updater, skins: settings.skins)

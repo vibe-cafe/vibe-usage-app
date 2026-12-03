@@ -18,7 +18,7 @@ final class SkinLockdownRegressionTests: XCTestCase {
     func testLinkPreviewByHand() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["VIBE_USAGE_TEST_SKIN_LINK_PREVIEW_BY_HAND"] == "1",
                           "Set VIBE_USAGE_TEST_SKIN_LINK_PREVIEW_BY_HAND=1 and force click both links.")
-        let (control, locked) = try await LockdownHarness().linkPreviewByHand(seconds: 30)
+        let (control, locked) = try await LockdownHarness().linkPreviewByHand(seconds: 60)
         let sample = LockdownSample("linkPreviewByHand", "链接预览（手测）", .readback)
         let verdict = LockdownJudgment.judge(sample, control: control, locked: locked, environment: nil)
         print("链接预览手测：对照抵达 \(control.arrivals)，封堵组收到重按 \(locked.executed ? "是" : "否")，"
