@@ -175,7 +175,7 @@ private final class RenderSkinSurface: SkinPanelSurface {
     var onPageEvent: ((SkinPageEvent) -> Void)?
     var onAction: ((Any) -> SkinActionReceipt)?
     func show(_ package: SkinPackage, preview: Bool) throws {}
-    func deliver(_ payload: Data) {}
+    func deliver(_ payload: Data, afterDrawing: (@MainActor () -> Void)?) { afterDrawing?() }
     func heartbeat(_ answered: @escaping @MainActor () -> Void) { answered() }
 }
 

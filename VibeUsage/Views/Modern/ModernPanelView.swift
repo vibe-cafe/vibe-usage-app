@@ -37,10 +37,13 @@ struct PanelRootView: View {
     var onModernHeightChange: (CGFloat) -> Void = { _ in }
 
     var body: some View {
-        if let skin, skin.phase != .base {
-            SkinPanelView(skin: skin)
-        } else {
-            Group {
+        ZStack {
+            if let skin, skin.phase != .base || skin.stagedSize != nil {
+                SkinPanelView(skin: skin, maxHeight: layout.maxHeight)
+                    .allowsHitTesting(skin.phase != .base)
+                    .accessibilityHidden(skin.phase == .base)
+            }
+            if (skin?.phase ?? .base) == .base {
                 switch appState.interfaceStyle.current {
                 case .classic:
                     PopoverView()

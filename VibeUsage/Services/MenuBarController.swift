@@ -612,11 +612,14 @@ final class MenuBarController: NSObject {
         resizePanel()
     }
 
-    /// A skin took the panel, changed or left it: the size follows on the
-    /// next run-loop turn and is read then, so a report that arrives late
-    /// (an older skin's, or the base panel's while a skin shows) never wins.
+    /// A visible replacement mounts and swaps synchronously. Coalesce ordinary
+    /// size changes and read the current size when applying them.
     private func observeSkinSize() {
         withObservationTracking {
+            skinPanel?.layoutWindow = { [weak self] in
+                self?.resizePanel()
+                self?.panelHost?.layoutSubtreeIfNeeded()
+            }
             _ = skinPanel?.size
         } onChange: { [weak self] in
             Task { @MainActor in
@@ -753,9 +756,11 @@ final class MenuBarController: NSObject {
     private func closePanel() {
         guard let panel, panel.isVisible, !isAnimating else { return }
         appState.rateLimitPanelVisibilityChanged(visible: false)
-        skinPanel?.panelDidClose()
+        let closingSkin = skinPanel
+        closingSkin?.panelWillClose()
         animateClose(panel) { [weak self] in
             panel.orderOut(nil)
+            closingSkin?.panelDidClose()
             ActivationCoordinator.shared.popupDidClose()
             self?.removeEventMonitors()
         }
