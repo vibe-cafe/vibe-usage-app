@@ -1,7 +1,15 @@
 import SwiftUI
 
-/// The native dark panel palette and typography.
+extension EnvironmentValues {
+    @Entry var modernTheme: ModernTheme = .dark
+}
+
+/// Each native panel owns its palette. Both appearances share metrics and typefaces.
 enum ModernTheme {
+    case dark, light
+
+    var colorScheme: ColorScheme { self == .light ? .light : .dark }
+
     // MARK: Panel
 
     static let panelWidth: CGFloat = 520
@@ -18,37 +26,39 @@ enum ModernTheme {
 
     // MARK: Surfaces
 
-    static let panel = Color(settingsHex: 0x131619)
-    static let cardTop = Color(settingsHex: 0x1E2227)
-    static let cardBottom = Color(settingsHex: 0x181B1F)
+    var panel: Color { Color(settingsHex: self == .light ? 0xECEEF0 : 0x131619) }
+    var cardTop: Color { Color(settingsHex: self == .light ? 0xFFFFFF : 0x1E2227) }
+    var cardBottom: Color { Color(settingsHex: self == .light ? 0xF8F9FA : 0x181B1F) }
     /// The filter menu's selection lamp.
-    static let well = Color(settingsHex: 0x0D1013)
-    static let lampOn = Color(settingsHex: 0xEEF0F2)
-    static let lampOff = Color(settingsHex: 0x2B3036)
+    var well: Color { Color(settingsHex: self == .light ? 0xDDE0E4 : 0x0D1013) }
+    var lampOn: Color { Color(settingsHex: self == .light ? 0x171B1E : 0xEEF0F2) }
+    var lampOff: Color { Color(settingsHex: self == .light ? 0xF6F7F8 : 0x2B3036) }
 
     // MARK: Text
 
-    static let text = Color(settingsHex: 0xE7EBEE)
+    var text: Color { Color(settingsHex: self == .light ? 0x171B1E : 0xE7EBEE) }
     /// Names that sit just below primary (the error label, row icons).
-    static let strongText = text.opacity(0.86)
-    static let secondaryText = text.opacity(0.62)
+    var strongText: Color { text.opacity(0.86) }
+    var secondaryText: Color { text.opacity(self == .light ? 0.68 : 0.62) }
     /// Units and small icons.
-    static let tertiaryText = text.opacity(0.5)
+    var tertiaryText: Color { text.opacity(self == .light ? 0.56 : 0.5) }
+    var mutedFigure: Color { text.opacity(self == .light ? 0.46 : 0.3) }
     /// Vertical separators in the header and footer.
-    static let separator = text.opacity(0.14)
+    var separator: Color { text.opacity(0.14) }
+    var hairline: Color { text.opacity(0.1) }
     /// Fill of a chip (「发现更新」, the selected period).
-    static let chip = text.opacity(0.1)
+    var chip: Color { text.opacity(0.1) }
     /// A loading block where a number will be (134).
-    static let placeholder = text.opacity(0.07)
+    var placeholder: Color { text.opacity(0.07) }
     /// Label of the one prominent button, on a `text`-colored capsule.
-    static let prominentLabel = Color(settingsHex: 0x16191C)
+    var prominentLabel: Color { self == .light ? .white : Color(settingsHex: 0x16191C) }
 
     // MARK: Accents
 
-    /// `oklch(0.80 0.11 75)`: a quota being used faster than its window.
-    static let amber = Color(settingsHex: 0xE7B369)
-    /// `oklch(0.70 0.14 28)`: nearly out, and errors.
-    static let red = Color(settingsHex: 0xE8796C)
+    var attention: Color { Color(settingsHex: self == .light ? 0xAA691B : 0xD2BC8A) }
+    var red: Color { Color(settingsHex: self == .light ? 0xB63B32 : 0xE8796C) }
+    var ink: Color { Color(settingsHex: self == .light ? 0x2C3136 : 0xEDE9E1) }
+    var inkOff: Color { self == .light ? text.opacity(0.16) : ink.opacity(0.13) }
 
     // MARK: Type
 
@@ -61,9 +71,9 @@ enum ModernTheme {
         }
     }
 
-    static func figure(_ size: CGFloat) -> Font { mono(size, .light) }
+    func figure(_ size: CGFloat) -> Font { .custom(figureFace, fixedSize: size) }
     static let figureTracking: CGFloat = -0.06
-    static let figureFace = "JetBrainsMono-Light"
+    var figureFace: String { self == .light ? "JetBrainsMono-Regular" : "JetBrainsMono-Light" }
 
     /// JetBrains Mono, for every number.
     static func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
@@ -106,10 +116,25 @@ enum ModernTheme {
 /// The card surface: a top-to-bottom gradient, a 7% white highlight along the
 /// top edge and a tight drop shadow (design §4).
 struct ModernCardBackground: View {
+    @Environment(\.modernTheme) private var theme
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: ModernTheme.cardCornerRadius, style: .continuous)
-        return shape
-            .fill(LinearGradient(colors: [ModernTheme.cardTop, ModernTheme.cardBottom],
+        if theme == .light {
+            shape.fill(theme.cardBottom)
+                .overlay(alignment: .top) {
+                    LinearGradient(colors: [theme.cardTop, theme.cardBottom], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 260)
+                }
+                .clipShape(shape)
+                .shadow(color: theme.text.opacity(0.1), radius: 1, y: 1)
+        } else {
+            darkCard(shape)
+        }
+    }
+
+    private func darkCard(_ shape: RoundedRectangle) -> some View {
+        shape
+            .fill(LinearGradient(colors: [theme.cardTop, theme.cardBottom],
                                  startPoint: .top, endPoint: .bottom))
             .overlay {
                 // `inset 0 1px 0 rgba(255,255,255,.07)`: a one-point line along

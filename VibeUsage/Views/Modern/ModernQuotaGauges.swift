@@ -1,13 +1,5 @@
 import SwiftUI
 
-extension ModernTheme {
-    /// Warm white of ticks, rings and bars: `rgb(237,233,225)` (design §4).
-    static let ink = Color(red: 237 / 255, green: 233 / 255, blue: 225 / 255)
-    /// Unlit ticks use the same ink as the bar.
-    static let inkOff = ink.opacity(0.13)
-
-}
-
 /// Actual and expected fill in the user's selected display mode.
 struct ModernGaugeValue: Equatable {
     let fraction: Double
@@ -21,6 +13,7 @@ struct ModernGaugeValue: Equatable {
 }
 
 struct ModernQuotaBar: View {
+    @Environment(\.modernTheme) private var theme
     let value: ModernGaugeValue?
     var body: some View {
         Canvas { context, size in
@@ -32,9 +25,10 @@ struct ModernQuotaBar: View {
                 let p = (Double(index) + 0.5) / Double(count)
                 var color: Color
                 if let value, value.fraction > 0, p <= value.fraction {
-                    color = ModernTheme.ink.opacity(0.45 + 0.45 * p / value.fraction)
+                    let progress = p / value.fraction
+                    color = theme.ink.opacity(theme == .light ? 0.84 + 0.16 * progress : 0.45 + 0.45 * progress)
                 } else {
-                    color = ModernTheme.inkOff
+                    color = theme.inkOff
                 }
                 let rect = CGRect(x: CGFloat(index) * step, y: 5, width: 1.5, height: 5)
                 context.fill(Path(rect), with: .color(color))
@@ -46,7 +40,7 @@ struct ModernQuotaBar: View {
                 triangle.addLine(to: CGPoint(x: x + 2.5, y: 0))
                 triangle.addLine(to: CGPoint(x: x, y: 4))
                 triangle.closeSubpath()
-                context.fill(triangle, with: .color(ModernTheme.text.opacity(0.7)))
+                context.fill(triangle, with: .color(theme.text.opacity(0.7)))
             }
         }
         .frame(height: 10)

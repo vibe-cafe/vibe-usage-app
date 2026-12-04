@@ -136,6 +136,7 @@ extension QuotaSubscriptionDisplay {
 }
 
 struct ModernQuotaRow: View {
+    @Environment(\.modernTheme) private var theme
     let row: QuotaSubscriptionDisplay
     let gap: CGFloat
     let selectable: Bool
@@ -146,7 +147,6 @@ struct ModernQuotaRow: View {
     static let nameWidth: CGFloat = 116
     /// 两根条中间 25 pt。
     static let meterGap: CGFloat = 25
-    static let alertYellow = Color(settingsHex: 0xD2BC8A)
 
     @Environment(\.modernQuotaPreview) private var preview
     @State private var hoverState = false
@@ -174,7 +174,7 @@ struct ModernQuotaRow: View {
                     .frame(height: QuotaRowLayout.nameLine)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(ModernTextButtonStyle(color: ModernTheme.strongText))
+                .buttonStyle(ModernTextButtonStyle(color: theme.strongText))
                 .accessibilityLabel("\(row.provider.displayName)，\(fixLabel)")
             }
         }
@@ -200,7 +200,7 @@ struct ModernQuotaRow: View {
         .background {
             if selectable && (isHovered || isSelected) {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(ModernTheme.text.opacity(isSelected ? 0.1 : 0.06))
+                    .fill(theme.text.opacity(isSelected ? 0.1 : 0.06))
                     .padding(.horizontal, -8)
                     .padding(.vertical, -(gap - 1) / 2)
             }
@@ -307,9 +307,9 @@ struct ModernQuotaRow: View {
 
     private var messageColor: Color {
         switch row.readState {
-        case .needsLogin, .loginExpired: ModernTheme.strongText
-        case .normal where row.comment == "已用完": ModernTheme.strongText
-        default: ModernTheme.secondaryText
+        case .needsLogin, .loginExpired: theme.strongText
+        case .normal where row.comment == "已用完": theme.strongText
+        default: theme.secondaryText
         }
     }
 
@@ -330,12 +330,12 @@ struct ModernQuotaRow: View {
     private var appNameCell: some View {
         HStack(alignment: .center, spacing: 9) {
             ModernQuotaAppTile(attention: Self.tileAttention(for: row)) {
-                ProviderGlyph(provider: row.provider, size: QuotaRowLayout.appGlyph).foregroundStyle(ModernTheme.strongText)
+                ProviderGlyph(provider: row.provider, size: QuotaRowLayout.appGlyph).foregroundStyle(theme.strongText)
             }
             .anchorPreference(key: ModernQuotaBadgeAnchorKey.self, value: .bounds) { [row.provider: $0] }
             Text(row.provider.rowName)
                 .font(ModernTheme.text(13, .medium))
-                .foregroundStyle(ModernTheme.text)
+                .foregroundStyle(theme.text)
                 .lineLimit(1)
                 .fixedSize()
             Spacer(minLength: 0)
@@ -344,13 +344,14 @@ struct ModernQuotaRow: View {
 }
 
 struct ModernQuotaAppTile<Glyph: View>: View {
+    @Environment(\.modernTheme) private var theme
     let attention: ModernQuotaRow.Attention?
     @ViewBuilder var glyph: Glyph
 
     var body: some View {
         glyph
             .frame(width: QuotaRowLayout.appTile, height: QuotaRowLayout.appTile)
-            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(ModernTheme.text.opacity(0.07)))
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(theme.text.opacity(0.07)))
             .overlay(alignment: .topTrailing) {
                 if let attention {
                     ModernCornerBadge(attention: attention)
@@ -362,20 +363,21 @@ struct ModernQuotaAppTile<Glyph: View>: View {
 
 /// 角标：淡黄底深色感叹号；读取停了是灰底暂停，读不到是灰底感叹号。外面一圈底色把它和图标分开。
 struct ModernCornerBadge: View {
+    @Environment(\.modernTheme) private var theme
     let attention: ModernQuotaRow.Attention
-    var ring = Color(settingsHex: 0x1C1F24)
+    var ring: Color?
 
     var body: some View {
         let dot = QuotaRowLayout.appDot
         ZStack {
-            Circle().fill(ring).frame(width: dot + 3, height: dot + 3)
+            Circle().fill(ring ?? Color(settingsHex: theme == .light ? 0xFCFCFD : 0x1C1F24))
+                .frame(width: dot + 3, height: dot + 3)
             Circle()
-                .fill(attention == .alert ? ModernQuotaRow.alertYellow
-                      : Color(settingsHex: 0x8E9296))
+                .fill(attention == .alert ? theme.attention : Color(settingsHex: theme == .light ? 0x7B8188 : 0x8E9296))
                 .frame(width: dot, height: dot)
             Image(systemName: attention == .paused ? "pause.fill" : "exclamationmark")
                 .font(.system(size: dot * (attention == .paused ? 0.5 : 0.68), weight: .heavy))
-                .foregroundStyle(Color(settingsHex: 0x1D2025))
+                .foregroundStyle(theme == .light ? .white : Color(settingsHex: 0x1D2025))
         }
     }
 }
@@ -401,6 +403,7 @@ struct QuotaPopoverItem {
 }
 
 struct ModernQuotaMeter: View {
+    @Environment(\.modernTheme) private var theme
     enum Content {
         case meter(QuotaPanelMeter)
         /// 整家读不到：一句话写在标签的位置，下面一根暗条。
@@ -419,7 +422,7 @@ struct ModernQuotaMeter: View {
                 case .meter(let meter):
                     Text(meter.label)
                         .font(ModernTheme.mono(11))
-                        .foregroundStyle(ModernTheme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                     Spacer(minLength: 4)
                     if let value = meter.percent(in: mode) {
                         ModernMeterChip(value: value, mode: mode).fixedSize()
@@ -434,7 +437,7 @@ struct ModernQuotaMeter: View {
                     Spacer(minLength: 0)
                 case .skeleton:
                     RoundedRectangle(cornerRadius: 3, style: .continuous)
-                        .fill(ModernTheme.placeholder)
+                        .fill(theme.placeholder)
                         .frame(width: 50, height: 9)
                     Text(" ").font(ModernTheme.mono(13))
                     Spacer(minLength: 0)
@@ -457,12 +460,13 @@ struct ModernQuotaMeter: View {
             ModernQuotaBar(value: nil)
         case .skeleton:
             RoundedRectangle(cornerRadius: 3, style: .continuous)
-                .fill(ModernTheme.placeholder)
+                .fill(theme.placeholder)
                 .frame(height: 5)
         }
     }
 }
 struct ModernQuotaRemainder: View {
+    @Environment(\.modernTheme) private var theme
     let remainder: QuotaOverviewDisplay.Remainder
 
     /// 读屏：数量，加上收起的几家里有没有要留意的、读取暂停的。
@@ -484,7 +488,7 @@ struct ModernQuotaRemainder: View {
             Text(" 个")
         }
         .font(ModernTheme.text(13, .medium))
-        .foregroundStyle(ModernTheme.secondaryText)
+        .foregroundStyle(theme.secondaryText)
         .fixedSize()
     }
 
@@ -509,7 +513,7 @@ struct ModernQuotaRemainder: View {
                         ForEach(remainder.providers, id: \.self) { provider in
                             ProviderGlyph(provider: provider, size: 14)
                                 .frame(width: 14, height: 14)
-                                .foregroundStyle(ModernTheme.tertiaryText)
+                                .foregroundStyle(theme.tertiaryText)
                         }
                     }
                 }
@@ -526,6 +530,7 @@ struct ModernQuotaRemainder: View {
 }
 
 struct ModernQuotaRowPopoverContent: View {
+    @Environment(\.modernTheme) private var theme
     let row: QuotaSubscriptionDisplay
 
     static func breakdownLines(for meter: QuotaPanelMeter) -> [String] {
@@ -548,29 +553,29 @@ struct ModernQuotaRowPopoverContent: View {
                 }
             }
             .font(ModernTheme.text(11))
-            .foregroundStyle(ModernTheme.secondaryText)
+            .foregroundStyle(theme.secondaryText)
             if !items.alerts.isEmpty {
                 ModernQuotaPopoverAlerts(items: items.alerts).padding(.top, 7)
             }
             if !row.rows.isEmpty {
-                Rectangle().fill(ModernQuotaWindows.hairline).frame(height: 1).padding(.vertical, 8)
+                Rectangle().fill(theme.hairline).frame(height: 1).padding(.vertical, 8)
                 Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
                     ForEach(Array(row.rows.enumerated()), id: \.offset) { _, meter in
                         GridRow(alignment: .firstTextBaseline) {
                             Text(meter.label)
                                 .font(ModernTheme.mono(11))
-                                .foregroundStyle(ModernTheme.secondaryText)
+                                .foregroundStyle(theme.secondaryText)
                             if let percent = meter.percent(in: row.mode) {
                                 ModernQuotaPopoverPercent(text: ModernQuotaFormat.percent(percent, mode: row.mode))
                                     .gridColumnAlignment(.trailing)
                             } else {
                                 Text(meter.message ?? "—")
                                     .font(ModernTheme.text(11))
-                                    .foregroundStyle(ModernTheme.secondaryText)
+                                    .foregroundStyle(theme.secondaryText)
                             }
                             Text(ModernQuotaRow.resetText(meter, usedUp: meter.remaining == 0) ?? "")
                                 .font(ModernTheme.text(11))
-                                .foregroundStyle(ModernTheme.secondaryText)
+                                .foregroundStyle(theme.secondaryText)
                         }
                         let breakdown = Self.breakdownLines(for: meter)
                         if !breakdown.isEmpty {
@@ -580,7 +585,7 @@ struct ModernQuotaRowPopoverContent: View {
                                 }
                             }
                             .font(ModernTheme.text(11))
-                            .foregroundStyle(ModernTheme.secondaryText)
+                            .foregroundStyle(theme.secondaryText)
                             .padding(.leading, 10)
                         }
                     }
@@ -589,7 +594,7 @@ struct ModernQuotaRowPopoverContent: View {
             if let note = items.sourceNote {
                 Text(note)
                     .font(ModernTheme.text(11))
-                    .foregroundStyle(ModernTheme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
                     .padding(.top, 8)
             }
         }
@@ -599,6 +604,7 @@ struct ModernQuotaRowPopoverContent: View {
 
 /// 浮层里的提醒：标题一行、什么时候一行，和角标浮层一样。
 struct ModernQuotaPopoverAlerts: View {
+    @Environment(\.modernTheme) private var theme
     let items: [QuotaPopoverItem]
 
     var body: some View {
@@ -607,11 +613,11 @@ struct ModernQuotaPopoverAlerts: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(item.title)
                         .font(ModernTheme.text(12, .medium))
-                        .foregroundStyle(ModernTheme.text)
+                        .foregroundStyle(theme.text)
                     if let detail = item.detail {
                         Text(detail)
                             .font(ModernTheme.text(11))
-                            .foregroundStyle(ModernTheme.secondaryText)
+                            .foregroundStyle(theme.secondaryText)
                     }
                 }
             }
@@ -620,22 +626,24 @@ struct ModernQuotaPopoverAlerts: View {
 }
 
 struct ModernQuotaPopoverPercent: View {
+    @Environment(\.modernTheme) private var theme
     let text: String
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             Text(text)
                 .font(ModernTheme.mono(12, .medium))
-                .foregroundStyle(ModernTheme.text)
+                .foregroundStyle(theme.text)
             Text("%")
                 .font(ModernTheme.mono(12))
-                .foregroundStyle(ModernTheme.tertiaryText)
+                .foregroundStyle(theme.tertiaryText)
         }
     }
 }
 
 /// 指着「其余 N 个」：要留意的写在最上面（带名字），下面每家一行主要的两个额度。
 struct ModernQuotaRemainderPopoverContent: View {
+    @Environment(\.modernTheme) private var theme
     let remainder: QuotaOverviewDisplay.Remainder
 
     var body: some View {
@@ -643,7 +651,7 @@ struct ModernQuotaRemainderPopoverContent: View {
         VStack(alignment: .leading, spacing: 0) {
             if !alerts.isEmpty {
                 ModernQuotaPopoverAlerts(items: alerts)
-                Rectangle().fill(ModernQuotaWindows.hairline).frame(height: 1).padding(.vertical, 8)
+                Rectangle().fill(theme.hairline).frame(height: 1).padding(.vertical, 8)
             }
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
                 ForEach(remainder.hiddenRows, id: \.provider) { row in
@@ -652,7 +660,7 @@ struct ModernQuotaRemainderPopoverContent: View {
                     GridRow(alignment: .firstTextBaseline) {
                         Text(row.provider.displayName)
                             .font(ModernTheme.text(12, .medium))
-                            .foregroundStyle(ModernTheme.text)
+                            .foregroundStyle(theme.text)
                             .lineLimit(1)
                             .fixedSize()
                         ForEach(0..<2, id: \.self) { slot in
@@ -660,13 +668,13 @@ struct ModernQuotaRemainderPopoverContent: View {
                                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                                     Text(windows[slot].label)
                                         .font(ModernTheme.mono(11))
-                                        .foregroundStyle(ModernTheme.secondaryText)
+                                        .foregroundStyle(theme.secondaryText)
                                     ModernQuotaPopoverPercent(text: ModernQuotaFormat.percent(percent, mode: row.mode))
                                 }
                             } else if slot == 0 {
                                 Text(row.comment ?? row.stateTitle ?? "")
                                     .font(ModernTheme.text(11))
-                                    .foregroundStyle(ModernTheme.secondaryText)
+                                    .foregroundStyle(theme.secondaryText)
                             } else {
                                 Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
                             }
@@ -697,18 +705,22 @@ struct ModernDisclosureBox<Content: View>: View {
 /// 底色比卡片深、上半深一点；上沿往里压一道内阴影，像被上面的边挡住了光；
 /// 下沿一道很淡的亮线，像盒子底边接住了光。
 struct ModernInsetWell: View {
+    @Environment(\.modernTheme) private var theme
     var radius: CGFloat = 8
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let light = theme == .light
+        let stops = light ? [Color(settingsHex: 0xF0F2F4), Color(settingsHex: 0xF4F5F7)]
+                          : [Color.black.opacity(0.26), Color.black.opacity(0.15)]
         return shape
-            .fill(LinearGradient(colors: [Color.black.opacity(0.26), Color.black.opacity(0.15)],
+            .fill(LinearGradient(colors: stops,
                                  startPoint: .top, endPoint: .bottom)
-                .shadow(.inner(color: .black.opacity(0.6), radius: 2.5, x: 0, y: 1.5)))
+                .shadow(.inner(color: light ? theme.text.opacity(0.16) : .black.opacity(0.6), radius: 2.5, x: 0, y: 1.5)))
             .overlay {
                 // 上沿：一圈深色细边，越往下越淡。
                 shape
-                    .strokeBorder(Color.black.opacity(0.45), lineWidth: 1)
+                    .strokeBorder(light ? theme.text.opacity(0.13) : .black.opacity(0.45), lineWidth: 1)
                     .mask(alignment: .top) {
                         LinearGradient(colors: [.white, .clear], startPoint: .top, endPoint: .bottom)
                             .frame(height: radius * 2)
@@ -717,7 +729,7 @@ struct ModernInsetWell: View {
             .overlay {
                 // 下沿：接住光的一道亮线，往上很快淡掉。
                 shape
-                    .strokeBorder(Color.white.opacity(0.07), lineWidth: 1)
+                    .strokeBorder(Color.white.opacity(light ? 1 : 0.07), lineWidth: 1)
                     .mask(alignment: .bottom) {
                         LinearGradient(colors: [.clear, .white], startPoint: .top, endPoint: .bottom)
                             .frame(height: radius)
@@ -726,18 +738,20 @@ struct ModernInsetWell: View {
     }
 }
 struct ModernDisclosureChevron: View {
+    @Environment(\.modernTheme) private var theme
     let expanded: Bool
     static let rowHeight: CGFloat = 20
 
     var body: some View {
         Image(systemName: "chevron.right")
             .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(ModernTheme.secondaryText)
+            .foregroundStyle(theme.secondaryText)
             .rotationEffect(.degrees(expanded ? 90 : 0))
             .frame(width: 10)
     }
 }
 struct ModernDetailsToggleRow: View {
+    @Environment(\.modernTheme) private var theme
     @Environment(AppState.self) private var appState
 
     var body: some View {
@@ -756,7 +770,7 @@ struct ModernDetailsToggleRow: View {
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(ModernTextButtonStyle(color: ModernTheme.secondaryText))
+            .buttonStyle(ModernTextButtonStyle(color: theme.secondaryText))
             .accessibilityLabel("详情")
             .accessibilityValue(expanded ? "已展开" : "已收起")
             if expanded {

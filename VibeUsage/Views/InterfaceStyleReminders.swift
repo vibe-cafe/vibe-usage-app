@@ -70,6 +70,7 @@ struct ClassicStyleReminderBanner: View {
 /// the 28 pt line, the × under the gear, a flat 6 % fill with the cards' 10 pt
 /// corners (flat, so it does not read as a third card), 13 pt.
 struct ModernSwitchBackBanner: View {
+    @Environment(\.modernTheme) private var theme
     static let lead = "想换回经典，可以在 "
     /// Read as 「设置 → 通用 → 界面样式」; the arrows are the header's own
     /// SF Symbol arrows (as in 「网页版 ↗」), not the text face's.
@@ -85,19 +86,19 @@ struct ModernSwitchBackBanner: View {
             Button(action: openGeneralSettings) {
                 HStack(spacing: 0) {
                     Text(Self.lead)
-                        .foregroundStyle(ModernTheme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                     ForEach(Array(Self.path.enumerated()), id: \.offset) { index, step in
                         if index > 0 {
                             Image(systemName: "arrow.right")
                                 .font(.system(size: 8, weight: .bold))
-                                .foregroundStyle(ModernTheme.tertiaryText)
+                                .foregroundStyle(theme.tertiaryText)
                                 .padding(.horizontal, 5)
                         }
                         Text(step)
-                            .foregroundStyle(ModernTheme.text)
+                            .foregroundStyle(theme.text)
                     }
                     Text(Self.tail)
-                        .foregroundStyle(ModernTheme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                 }
                 .font(ModernTheme.text(13))
                 .lineLimit(1)
@@ -114,7 +115,7 @@ struct ModernSwitchBackBanner: View {
                     .frame(width: 14, height: 14)
                     .modernHitArea()
             }
-            .buttonStyle(ModernIconButtonStyle(color: ModernTheme.tertiaryText))
+            .buttonStyle(ModernIconButtonStyle(color: theme.tertiaryText))
             .help("关闭")
             .accessibilityLabel("关闭")
         }
@@ -122,7 +123,7 @@ struct ModernSwitchBackBanner: View {
         .frame(height: Self.height)
         .background(
             RoundedRectangle(cornerRadius: ModernTheme.cardCornerRadius, style: .continuous)
-                .fill(ModernTheme.text.opacity(0.06))
+                .fill(theme.text.opacity(0.06))
         )
     }
 }

@@ -32,6 +32,7 @@ private enum DetailsPhase {
 }
 
 private struct ModernDetailsGrid: View {
+    @Environment(\.modernTheme) private var theme
     @Environment(AppState.self) private var appState
     @Environment(\.controlActiveState) private var windowState
     let figures: UsageFigures
@@ -69,7 +70,7 @@ private struct ModernDetailsGrid: View {
     }
 
     private var vrule: some View {
-        Rectangle().fill(ModernQuotaWindows.hairline).frame(width: 1)
+        Rectangle().fill(theme.hairline).frame(width: 1)
     }
 
     @ViewBuilder private var cards: some View {
@@ -79,7 +80,7 @@ private struct ModernDetailsGrid: View {
                 vrule
                 tokenCard
             }
-            Rectangle().fill(ModernQuotaWindows.hairline).frame(height: 1)
+            Rectangle().fill(theme.hairline).frame(height: 1)
             HStack(alignment: .top, spacing: 16) {
                 distribution(.terminal, title: "终端分布")
                 vrule
@@ -243,6 +244,7 @@ private final class RemainderDismissal {
 // MARK: - Card
 
 private struct ModernDetailCard: View {
+    @Environment(\.modernTheme) private var theme
     let title: String
     let metric: MetricMode
     let ranking: UsageRanking?
@@ -259,7 +261,7 @@ private struct ModernDetailCard: View {
             HStack(spacing: 8) {
                 Text(title)
                     .font(ModernTheme.text(12, .medium))
-                    .foregroundStyle(ModernTheme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
                 Spacer(minLength: 0)
             }
             .frame(height: 20)
@@ -291,27 +293,27 @@ private struct ModernDetailCard: View {
                     centerValue(DetailsFormat.center(ranking?.total ?? 0, metric))
                 case .loading:
                     RoundedRectangle(cornerRadius: 3, style: .continuous)
-                        .fill(ModernTheme.placeholder)
+                        .fill(theme.placeholder)
                         .frame(width: 44, height: 10)
                         .frame(height: 16)
                 case .empty:
                     centerValue(DetailsFormat.center(0, metric)).opacity(0.3)
                 case .unavailable:
-                    centerValue("—", color: ModernTheme.secondaryText)
+                    centerValue("—", color: theme.secondaryText)
                 }
                 Text(metric.label)
                     .font(metric == .tokens ? ModernTheme.mono(11) : ModernTheme.text(11))
-                    .foregroundStyle(ModernTheme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
                     .frame(height: 14)
             }
         }
         .frame(width: ModernDistributionRing.size, height: ModernDistributionRing.size)
     }
 
-    private func centerValue(_ text: String, color: Color = ModernTheme.text) -> some View {
+    private func centerValue(_ text: String, color: Color? = nil) -> some View {
         Text(text)
             .font(ModernTheme.mono(13, .medium))
-            .foregroundStyle(color)
+            .foregroundStyle(color ?? theme.text)
             .lineLimit(1)
             .minimumScaleFactor(0.75)
             .frame(maxWidth: ModernDistributionRing.centerWidth)
@@ -320,9 +322,9 @@ private struct ModernDetailCard: View {
 
     private var segments: [ModernDistributionRing.Segment] {
         guard let figures else { return [] }
-        var segments = figures.top.map { ModernDistributionRing.Segment(value: $0.value, color: $0.color.swatch) }
+        var segments = figures.top.map { ModernDistributionRing.Segment(value: $0.value, color: theme.swatch($0.color)) }
         if !figures.remainder.isEmpty {
-            segments.append(.init(value: figures.remainderValue, color: UsageRanking.RankColor.gray.swatch))
+            segments.append(.init(value: figures.remainderValue, color: theme.swatch(.gray)))
         }
         return segments
     }
@@ -348,14 +350,14 @@ private struct ModernDetailCard: View {
         -> some View {
         Button(action: remainder.toggle) {
             ModernDetailRowLayout(
-                swatch: UsageRanking.RankColor.gray.swatch,
+                swatch: theme.swatch(.gray),
                 name: Text("其余 ") + Text("\(figures.collapsed.count)").font(ModernTheme.mono(13, .medium)) + Text(" 个"),
                 value: DetailsFormat.value(figures.remainderValue, metric, cardTotal: figures.total),
                 share: figures.total > 0 ? figures.remainderValue / figures.total : 0
             )
             .contentShape(Rectangle())
         }
-        .buttonStyle(ModernTextButtonStyle(color: ModernTheme.secondaryText))
+        .buttonStyle(ModernTextButtonStyle(color: theme.secondaryText))
         .anchorPreference(key: RemainderAnchorKey.self, value: .bounds) { [remainder.dimension: $0] }
         .accessibilityLabel("其余 \(figures.collapsed.count) 个")
     }
@@ -365,6 +367,7 @@ private struct ModernDetailCard: View {
 /// period chips' look, the selected one lit. Its text edge stays on the
 /// card's 28 pt line (the chip padding hangs past it).
 struct ModernMetricSwitch: View {
+    @Environment(\.modernTheme) private var theme
     let metric: MetricMode
     let select: (MetricMode) -> Void
 
@@ -386,10 +389,10 @@ struct ModernMetricSwitch: View {
                 .font(option == .tokens ? ModernTheme.mono(11, weight) : ModernTheme.text(11, weight))
                 .padding(.horizontal, 8)
                 .frame(height: 20)
-                .background(Capsule().fill(isOn ? ModernTheme.chip : .clear))
+                .background(Capsule().fill(isOn ? theme.chip : .clear))
                 .contentShape(Capsule())
         }
-        .buttonStyle(ModernTextButtonStyle(color: isOn ? ModernTheme.text : ModernTheme.secondaryText))
+        .buttonStyle(ModernTextButtonStyle(color: isOn ? theme.text : theme.secondaryText))
         .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 }
@@ -398,6 +401,7 @@ struct ModernMetricSwitch: View {
 
 /// A ranked row: rank swatch, name, value and share.
 private struct ModernDetailRow: View {
+    @Environment(\.modernTheme) private var theme
     let row: UsageRanking.Row
     let metric: MetricMode
     /// The card's total, whose unit every Token figure of the card takes.
@@ -408,13 +412,13 @@ private struct ModernDetailRow: View {
 
     var body: some View {
         ModernDetailRowLayout(
-            swatch: swatch ?? row.color.swatch,
+            swatch: swatch ?? theme.swatch(row.color),
             name: Text(row.name),
             value: DetailsFormat.value(row.value, metric, cardTotal: cardTotal),
             share: row.share,
             truncatesInMiddle: namesAreDynamic
         )
-        .foregroundStyle(ModernTheme.text)
+        .foregroundStyle(theme.text)
         .help(namesAreDynamic ? row.name : "")
     }
 }
@@ -423,6 +427,7 @@ private struct ModernDetailRow: View {
 /// long), at least 8 pt, the value, and the share right-aligned in 32 pt.
 /// Name and value take the inherited color; the share stays secondary.
 private struct ModernDetailRowLayout: View {
+    @Environment(\.modernTheme) private var theme
     let swatch: Color
     let name: Text
     let value: String
@@ -447,7 +452,7 @@ private struct ModernDetailRowLayout: View {
                     .fixedSize()
                 Text(DetailsFormat.share(share))
                     .font(ModernTheme.mono(11))
-                    .foregroundStyle(ModernTheme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
                     .frame(width: 32, alignment: .trailing)
                     .fixedSize()
             }
@@ -460,6 +465,7 @@ private struct ModernDetailRowLayout: View {
 /// 135d's list: a raised card a step lighter than the cards, with the
 /// remaining rows in the card's columns.
 private struct ModernRemainderList: View {
+    @Environment(\.modernTheme) private var theme
     let rows: [UsageRanking.Row]
     let metric: MetricMode
     let cardTotal: Double
@@ -492,7 +498,7 @@ private struct ModernRemainderList: View {
         VStack(spacing: 0) {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 ModernDetailRow(row: row, metric: metric, cardTotal: cardTotal, namesAreDynamic: true,
-                                swatch: UsageRanking.RankColor.gray.swatch)
+                                swatch: theme.swatch(.gray))
             }
         }
         .padding(.top, RemainderListPlacement.verticalPadding)
@@ -508,6 +514,7 @@ private struct ModernRemainderList: View {
 /// left dark as the gap to the next. One share alone is a closed ring;
 /// without figures every tick is off.
 struct ModernDistributionRing: View {
+    @Environment(\.modernTheme) private var theme
     struct Segment {
         let value: Double
         let color: Color
@@ -529,7 +536,7 @@ struct ModernDistributionRing: View {
         let owners = Self.tickOwners(segments.map(\.value))
         ZStack {
             Ticks(indices: owners.indices.filter { owners[$0] == nil })
-                .stroke(segments.isEmpty ? ModernTheme.ringOff : ModernTheme.ringGap, lineWidth: Self.lineWidth)
+                .stroke(segments.isEmpty ? theme.inkOff : theme.ringGap, lineWidth: Self.lineWidth)
             ForEach(segments.indices, id: \.self) { segment in
                 Ticks(indices: owners.indices.filter { owners[$0] == segment })
                     .stroke(segments[segment].color, lineWidth: Self.lineWidth)
@@ -594,27 +601,18 @@ struct ModernDistributionRing: View {
 
 // MARK: - Palette and numbers
 
-extension ModernTheme {
+private extension ModernTheme {
     /// Rank colors (design §4): only on swatches and ring ticks, never on text.
-    static let rankBlue = Color(settingsHex: 0x608ECA)
-    static let rankTeal = Color(settingsHex: 0x4EB397)
-    static let rankMagenta = Color(settingsHex: 0x9C5B88)
-    static let rankGray = text.opacity(0.26)
-    /// The rings' warm white, `rgb(237,233,225)`: unlit ticks at 13%, the
-    /// gap between two shares at 7%.
-    static let ringOff = Color(red: 237 / 255, green: 233 / 255, blue: 225 / 255).opacity(0.13)
-    static let ringGap = Color(red: 237 / 255, green: 233 / 255, blue: 225 / 255).opacity(0.07)
-}
-
-private extension UsageRanking.RankColor {
-    var swatch: Color {
-        switch self {
-        case .blue: ModernTheme.rankBlue
-        case .teal: ModernTheme.rankTeal
-        case .magenta: ModernTheme.rankMagenta
-        case .gray: ModernTheme.rankGray
+    func swatch(_ rank: UsageRanking.RankColor) -> Color {
+        switch rank {
+        case .blue: Color(settingsHex: self == .light ? 0x4477BD : 0x608ECA)
+        case .teal: Color(settingsHex: self == .light ? 0x2A927A : 0x4EB397)
+        case .magenta: Color(settingsHex: self == .light ? 0x93507F : 0x9C5B88)
+        case .gray: text.opacity(self == .light ? 0.3 : 0.26)
         }
     }
+
+    var ringGap: Color { self == .light ? text.opacity(0.08) : ink.opacity(0.07) }
 }
 
 enum DetailsFormat {
