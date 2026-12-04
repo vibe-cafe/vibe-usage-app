@@ -349,8 +349,6 @@ struct SkinPanelTests {
                                               debugOverride: true))
             }
         }
-        #expect(SettingsPage.sidebar(skins: false) == [.general, .quotas, .sync, .directories, .about])
-        #expect(SettingsPage.sidebar(skins: true) == [.general, .skins, .quotas, .sync, .directories, .about])
     }
 
     @Test func aBuildWithoutAFeedUsesStableAndOnlyDebugHonorsTheEnvironment() {
@@ -385,7 +383,7 @@ struct SkinPanelTests {
         }
         f.state.rateLimitPanelVisibilityChanged(visible: true)
         #expect(creations == 0 && f.state.selectedSkinID == nil)
-        #expect(!SettingsPage.sidebar(skins: feature.panel != nil).contains(.skins))
+        #expect(feature.panel?.appearanceTab == nil)
         #expect(feature.panel?.diagnosticSkinKind == nil)
         #expect(f.host.surfaces.isEmpty)
 
@@ -393,7 +391,7 @@ struct SkinPanelTests {
         updater.sessionDidChange(true)
         updater.selectUpdateChannel(.preview)
         #expect(creations == 1 && f.state.selectedSkinID == id)
-        #expect(SettingsPage.sidebar(skins: feature.panel != nil).contains(.skins))
+        #expect(feature.panel?.appearanceTab == .skins)
         try await waitForDashboard { f.host.surfaces.first?.shown != nil }
         let page = try #require(f.host.surfaces.first)
         page.onPageEvent?(.ready)
@@ -407,7 +405,7 @@ struct SkinPanelTests {
         let oldAction = try #require(page.onAction)
 
         updater.selectUpdateChannel(.stable)
-        #expect(!SettingsPage.sidebar(skins: feature.panel != nil).contains(.skins))
+        #expect(feature.panel?.appearanceTab == nil)
         #expect(feature.panel?.diagnosticSkinKind == nil)
         #expect(f.state.selectedSkinID == nil && f.state.interfaceStyle.current == style)
         #expect(f.panel.phase == .base && !f.state.skinOwnsPanel && f.panel.surface == nil)
@@ -419,38 +417,35 @@ struct SkinPanelTests {
 
         updater.selectUpdateChannel(.preview)
         #expect(creations == 1 && f.state.selectedSkinID == id)
+        #expect(feature.panel?.appearanceTab == .skins)
         try await waitForDashboard { f.host.surfaces.count == 3 && f.host.surfaces.last?.shown != nil }
         updater.selectUpdateChannel(.stable)
         #expect(f.reads.usage == 0 && f.reads.activity == 0)
     }
 
-    @Test func openSettingsSidebarGainsAndLosesTheSkinsRow() async throws {
-        _ = NSApplication.shared
-        let f = SkinPanelFixture()
+    @Test func tabsRememberTheSkinAndAcceptTheFrozenSettingsDestination() async throws {
+        let f = SkinPanelFixture(linked: false)
         defer { f.clean() }
-        let updateHost = try UpdateTestHost(domain: f.domain)
-        let updater = UpdaterViewModel(defaults: f.defaults, updater: updateHost.makeUpdater())
-        let feature = SkinFeature(updater: updater, released: false, preview: true, environment: [:]) { f.panel }
-        let sidebar = NSHostingView(rootView: SettingsSidebar()
-            .environment(f.state)
-            .environment(SettingsNavigation())
-            .modifier(SkinFeatureEnvironment(skins: feature))
-            .frame(width: 180)
-            .fixedSize(horizontal: false, vertical: true))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 180, height: 460),
-                              styleMask: [.borderless], backing: .buffered, defer: false)
-        window.contentView = sidebar
-        sidebar.layoutSubtreeIfNeeded()
-        let stableHeight = sidebar.fittingSize.height
-        updater.selectUpdateChannel(.preview)
-        try await waitForDashboard { sidebar.fittingSize.height > stableHeight }
-        updater.selectUpdateChannel(.stable)
-        try await waitForDashboard { sidebar.fittingSize.height == stableHeight }
-        #expect(f.host.surfaces.isEmpty)
-        withExtendedLifetime(window) {}
+        await f.panel.refreshList()
+        let navigation = SettingsNavigation()
+        navigation.open(.page(.appearance), zCodeKeyConfigured: false, skinPanel: f.panel)
+        #expect(f.panel.appearanceTab == .native && f.host.checksStarted == 0)
+        navigation.open(.skins, zCodeKeyConfigured: false, skinPanel: f.panel)
+        #expect(navigation.page == .appearance && f.panel.appearanceTab == .skins)
+        #expect(f.state.selectedSkinID == BuiltInSkins.minimalID)
+        f.panel.select(SkinPanelFixture.wide)
+        f.panel.selectAppearanceTab(.native)
+        #expect(f.state.selectedSkinID == nil && f.panel.phase == .base)
+        // A new app and panel reading the same preference domain.
+        let state = AppState(loadConfig: { nil }, quotaDefaults: f.defaults)
+        let panel = SkinPanel(appState: state, library: f.panel.library, host: StubSkinHost())
+        state.restoreSkinSelection()
+        #expect(panel.appearanceTab == .native)
+        panel.selectAppearanceTab(.skins)
+        #expect(state.selectedSkinID == SkinPanelFixture.wide)
     }
 
-    @Test func closingSkinsLeavesTheSkinsPageAndClearsTheOldDiagnosticPreview() async throws {
+    @Test func appearanceOnNativeTabNeverPrewarmsAndSurvivesChannelChanges() async throws {
         _ = NSApplication.shared
         let f = SkinPanelFixture()
         defer { f.clean() }
@@ -459,7 +454,7 @@ struct SkinPanelTests {
         let updater = UpdaterViewModel(defaults: f.defaults, updater: updateHost.makeUpdater())
         let feature = SkinFeature(updater: updater, released: false, preview: true, environment: [:]) { f.panel }
         let navigation = SettingsNavigation()
-        navigation.page = .skins
+        navigation.page = .appearance
         let model = SettingsModel(appState: f.state)
         model.copiedDiagnosticSummary = "当前皮肤：内置"
         let host = NSHostingView(rootView: SettingsWindowContent()
@@ -470,8 +465,16 @@ struct SkinPanelTests {
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
         host.layoutSubtreeIfNeeded()
+        await f.settle()
+        #expect(f.panel.appearanceTab == .native && f.host.checksStarted == 0)
         updater.selectUpdateChannel(.stable)
-        try await waitForDashboard { navigation.page == .general && model.copiedDiagnosticSummary == nil }
+        try await waitForDashboard { model.copiedDiagnosticSummary == nil }
+        #expect(navigation.page == .appearance && feature.panel == nil)
+        updater.selectUpdateChannel(.preview)
+        await f.settle()
+        #expect(feature.panel?.appearanceTab == .native && f.host.checksStarted == 0)
+        f.panel.selectAppearanceTab(.skins)
+        try await waitForDashboard { f.host.checksStarted >= 2 }
         withExtendedLifetime(window) {}
     }
 
@@ -1128,6 +1131,7 @@ struct SkinPanelTests {
         f.host.surfaces.first?.onPageEvent?(.ready)
         f.host.failure = .ruleProbe
         try await waitForDashboard { f.panel.unsupported }
+        #expect(f.panel.appearanceTab == .skins)
         #expect(f.panel.surface == nil && f.panel.phase == .base && f.panel.size == nil)
         // The base panel with its own rules; the saved choice waits for the next launch.
         #expect(f.state.selectedSkinID == nil && !f.state.usesModernUsageRules)
@@ -1354,6 +1358,8 @@ struct SkinPanelTests {
         #expect(f.host.surfaces.count == 3)
         #expect(f.panel.problems[SkinPanelFixture.narrow] == "加载超时")
 
+        #expect(f.panel.appearanceTab == .skins)
+
         // 「重试」 tries now; this page loads.
         f.panel.retry()
         #expect(f.panel.phase == .loading && !f.panel.showsFailureNotice)
@@ -1450,7 +1456,7 @@ struct SkinPanelTests {
         #expect(!f.panel.showsFailureNotice)
     }
 
-    /// The status item's 「恢复默认面板」 is choosing the default panel:
+    /// The status item's 「恢复原生面板」 is choosing the default panel:
     /// saved, so a relaunch keeps it.
     @Test func theStatusMenuRestoresTheDefaultPanelForGood() async throws {
         let f = SkinPanelFixture()
@@ -1463,7 +1469,7 @@ struct SkinPanelTests {
         let owner = SkinStatusMenu(restoreDefault: { f.panel.select(nil) },
                                    openSettings: { opened += 1 }, quit: { quit += 1 })
         let menu = owner.make()
-        #expect(menu.items.filter { !$0.isSeparatorItem }.map(\.title) == ["恢复默认面板", "设置…", "退出"])
+        #expect(menu.items.filter { !$0.isSeparatorItem }.map(\.title) == ["恢复原生面板", "设置…", "退出"])
         menu.performActionForItem(at: 0)
         #expect(f.state.selectedSkinID == nil && f.panel.phase == .base && f.panel.surface == nil)
         #expect(f.defaults.string(forKey: AppState.selectedSkinKey) == nil)

@@ -52,9 +52,9 @@ struct SkinActionTests {
         #expect(parse("refreshQuotas") == .success(.refreshQuotas(nil)))
         #expect(parse("refreshQuotas", [String: Any]()) == .success(.refreshQuotas(nil)))
         #expect(parse("refreshQuotas", ["provider": "kimi-code"]) == .success(.refreshQuotas(.kimiCode)))
-        #expect(parse("openSettings") == .success(.openSettings(nil)))
+        #expect(parse("openSettings") == .success(.openSettings(.standard)))
         for page in SettingsPage.allCases {
-            #expect(parse("openSettings", ["page": page.rawValue]) == .success(.openSettings(page)))
+            #expect(parse("openSettings", ["page": page.rawValue]) == .success(.openSettings(.page(page))))
         }
 
         for name: Any? in [nil, 7, "", "OpenWeb", "sync", "Quit", "setperiod"] {
@@ -802,7 +802,9 @@ struct SkinActionTests {
             f.user.send(.pressed)
             #expect(surface.call("openSettings", ["page": page.rawValue]) == .ok)
         }
-        #expect(f.world.settings == [.standard] + SettingsPage.allCases.map(SettingsDestination.page))
+        f.user.send(.pressed)
+        #expect(surface.call("openSettings", ["page": "skins"]) == .ok)
+        #expect(f.world.settings == [.standard] + SettingsPage.allCases.map(SettingsDestination.page) + [.skins])
     }
 
     @Test func checkForUpdatesOpensSparkleOnlyForAnUpdateItFound() async throws {

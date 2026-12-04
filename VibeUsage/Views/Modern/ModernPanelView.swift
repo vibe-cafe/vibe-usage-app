@@ -141,7 +141,7 @@ struct ModernPanelView: View {
                 ModernSwitchBackBanner {
                     appState.interfaceStyle.dismissSwitchBackReminder()
                     SettingsWindowController.shared.show(
-                        appState: appState, updaterViewModel: updaterViewModel, destination: .general
+                        appState: appState, updaterViewModel: updaterViewModel, destination: .page(.appearance)
                     )
                 } dismiss: {
                     appState.interfaceStyle.dismissSwitchBackReminder()

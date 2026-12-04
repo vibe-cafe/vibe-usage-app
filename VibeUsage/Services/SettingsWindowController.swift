@@ -41,7 +41,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         if let window, window.isVisible {
             navigation.open(
                 destination, zCodeKeyConfigured: appState.zCodeAPIKeyConfigured,
-                cursorNeedsSignIn: appState.cursorSignInNeeded
+                cursorNeedsSignIn: appState.cursorSignInNeeded, skinPanel: skins.panel
             )
             window.makeKeyAndOrderFront(nil)
             return
@@ -51,7 +51,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         navigation = SettingsNavigation()
         navigation.open(
             destination, zCodeKeyConfigured: appState.zCodeAPIKeyConfigured,
-            cursorNeedsSignIn: appState.cursorSignInNeeded
+            cursorNeedsSignIn: appState.cursorSignInNeeded, skinPanel: skins.panel
         )
 
         let settingsView = SettingsView()

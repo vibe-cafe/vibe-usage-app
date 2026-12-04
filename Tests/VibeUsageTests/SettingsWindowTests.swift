@@ -95,16 +95,14 @@ struct SettingsWindowTests {
         #expect(navigation.focusedProvider == nil)
     }
 
-    /// The new panel's switch-back banner (#113) opens 通用, where
-    /// 「界面样式」 is, even when Settings already shows another page.
     @Test @MainActor
-    func switchBackBannerOpensGeneral() {
+    func switchBackBannerOpensAppearance() {
         let navigation = SettingsNavigation()
         navigation.page = .about
 
-        navigation.open(.general, zCodeKeyConfigured: false)
+        navigation.open(.page(.appearance), zCodeKeyConfigured: false)
 
-        #expect(navigation.page == .general)
+        #expect(navigation.page == .appearance)
         #expect(navigation.focusedProvider == nil)
     }
 
@@ -113,7 +111,7 @@ struct SettingsWindowTests {
     /// keeps the open window's page.
     @Test @MainActor
     func eachPageOpensInANewWindowAndInTheOneAlreadyOpen() {
-        #expect(SettingsPage.allCases.map(\.rawValue) == ["general", "skins", "quotas", "sync", "directories", "about"])
+        #expect(SettingsPage.allCases.map(\.rawValue) == ["general", "appearance", "quotas", "sync", "directories", "about"])
         for page in SettingsPage.allCases {
             let fresh = SettingsNavigation()
             fresh.open(.page(page), zCodeKeyConfigured: false)

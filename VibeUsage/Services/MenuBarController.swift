@@ -353,12 +353,12 @@ enum PanelKey: Equatable {
 }
 
 /// The status item's menu while a skin is selected (#195): native, so it
-/// works whatever the page does, a hung one included. 「恢复默认面板」 clears
+/// works whatever the page does, a hung one included. 「恢复原生面板」 clears
 /// the choice (saved: the default panel after a relaunch too), unlike the
 /// skin's own `useDefaultPanel`, which only leaves this open.
 @MainActor
 final class SkinStatusMenu: NSObject, NSMenuDelegate {
-    static let titles = ["恢复默认面板", "设置…", "退出"]
+    static let titles = ["恢复原生面板", "设置…", "退出"]
 
     private let restoreDefault: () -> Void
     private let openSettings: () -> Void

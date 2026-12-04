@@ -216,7 +216,7 @@ struct PopoverView: View {
         .animation(.easeInOut(duration: 0.2), value: appState.isRefreshingData)
     }
 
-    /// The selected skin failed (#195): 「皮肤出错，已切回默认面板」 and 「重试」.
+    /// The selected skin failed (#195): 「皮肤出错，已切回原生面板」 and 「重试」.
     @ViewBuilder
     private var skinFailureNotice: some View {
         if let skinPanel, skinPanel.showsFailureNotice {

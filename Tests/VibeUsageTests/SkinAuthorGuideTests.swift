@@ -65,6 +65,7 @@ struct SkinAuthorGuideTests {
             .replacingOccurrences(of: "{{contract}}", with: contract.trimmingCharacters(in: .newlines))
         let actual = try CopiedSkinGuide.read()
         #expect(actual.hasSuffix(contract))
+        #expect(actual.contains("在「设置 → 外观 → 自定义皮肤」导入"))
         #expect(actual.contains("vibeUsage.data.quota[].modelMeters[].breakdown[]"))
         #expect(actual.contains("\"虚构项目\""))
         #expect(actual.utf8.elementsEqual(expected.utf8))

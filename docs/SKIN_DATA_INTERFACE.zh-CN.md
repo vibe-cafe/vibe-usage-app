@@ -52,20 +52,20 @@ if (vibeUsage.data) render(vibeUsage.data);
   - 页面加载中、面板关着、`onUpdate` 回调执行中调用，一律拒绝。脚本模拟的点击（`click()`、`dispatchEvent`）App 看不到，不算。
   - 所以请在 `click`、`change` 这类事件的处理函数里直接调用。
 
-App 只认面板里当前这个页面的主框架发来的调用，参数在 App 这边再校验一遍。页面重新加载、面板关闭、切换皮肤或退回默认面板之后，之前的操作和还没生效的调高一律作废。
+App 只认面板里当前这个页面的主框架发来的调用，参数在 App 这边再校验一遍。页面重新加载、面板关闭、切换皮肤或退回原生面板之后，之前的操作和还没生效的调高一律作废。
 
 不要用 `history.pushState` / `replaceState` 改路径或查询参数，改了以后动作一律返回 `unavailable`。只改 `#` 后面的部分不受影响，请用 `history.replaceState(null, '', '#…')`；直接给 `location.hash` 赋值会被拦下，地址不变。
 
 | 动作 | `args` | 效果 |
 |---|---|---|
 | `resizeHeight` | `{ height: 数字 }`，单位 pt | 调整面板高度：不低于 200，不超过屏幕可用高度。连着调用只按最后一次；面板关着时调用，下次打开时生效。调过的高度保留到这个页面被替换 |
-| `useDefaultPanel` | 不传，或 `{}` | 这次打开改用默认面板，下次打开仍是这个皮肤（不取消皮肤选择）。面板关着时返回 `unavailable` |
+| `useDefaultPanel` | 不传，或 `{}` | 这次打开改用原生面板，下次打开仍是这个皮肤（不取消皮肤选择）。面板关着时返回 `unavailable` |
 | `openWeb` | `{ id: "dashboard" }` 或 `{ id: "leaderboard" }` | 在浏览器打开网页版或排行榜，地址由 App 按当前服务器决定 |
-| `setPeriod` | `{ id: "today" }`，`id` 也可以是 `"24h"`、`"7d"`、`"30d"`、`"90d"`；或 `{ id: "custom", from: "2026-11-03", to: "2026-11-18" }` | 切换周期，和默认面板选周期一样，菜单栏数字跟着变。自定义日期只接受 ASCII 数字的公历 `YYYY-MM-DD`，按本地日界，起止两天都算在内，`from` 不晚于 `to`，都不晚于今天。和当前周期相同（自定义时起止两天都相同）就什么都不做，也不推送 |
+| `setPeriod` | `{ id: "today" }`，`id` 也可以是 `"24h"`、`"7d"`、`"30d"`、`"90d"`；或 `{ id: "custom", from: "2026-11-03", to: "2026-11-18" }` | 切换周期，和原生面板选周期一样，菜单栏数字跟着变。自定义日期只接受 ASCII 数字的公历 `YYYY-MM-DD`，按本地日界，起止两天都算在内，`from` 不晚于 `to`，都不晚于今天。和当前周期相同（自定义时起止两天都相同）就什么都不做，也不推送 |
 | `setFilters` | `{ tools, models, terminals }`，每项是字符串数组，可以只给其中几项 | 设置筛选，值取 `usage.options` 里的 `id`（或当前已生效的值）：工具是来源 id，模型是显示名，终端是电脑名；被打码的 `id` 选中打码后相同的全部模型。没给的项保持不变，空数组表示不筛。有一个值不认识，整次返回 `invalidArgs`，什么都不改。和当前相同就什么都不做。菜单栏不跟筛选变 |
 | `syncUsage` | 不传，或 `{}` | 同步用量，和面板底栏的「同步用量」一样。没链接账号时返回 `unavailable` |
 | `refreshQuotas` | 不传或 `{}`：全部已开启的订阅；`{ provider: "codex" }`：一个订阅，值见 `quota[].provider` | 刷新额度，和面板上的「刷新额度」一样。涉及的订阅有一个正在读，整次返回 `cooldown`；没开启任何订阅、或这个订阅没开启时返回 `unavailable` |
-| `openSettings` | 不传；或 `{ page: "general" }`，`page` 也可以是 `"skins"`、`"quotas"`、`"sync"`、`"directories"`、`"about"` | 打开设置窗口的这一页；不传时和面板的「设置」一样，窗口已开着就停在当前页。没链接账号时，`{ page: "sync" }` 就是去链接 |
+| `openSettings` | 不传；或 `{ page: "general" }`，`page` 也可以是 `"appearance"`、`"skins"`、`"quotas"`、`"sync"`、`"directories"`、`"about"` | 打开设置窗口的这一页。`"appearance"` 打开外观页，`"skins"` 打开外观页并选中「自定义皮肤」。不传时和面板的「设置」一样，窗口已开着就停在当前页。没链接账号时，`{ page: "sync" }` 就是去链接 |
 | `checkForUpdates` | 不传，或 `{}` | App 已发现新版本（`app.updateAvailable`）时，打开 Sparkle 自己的更新窗口；没有时返回 `unavailable` |
 | `quit` | 不传，或 `{}` | 退出 App |
 
@@ -90,7 +90,7 @@ button.addEventListener('click', async () => {
 
 ## 小存储
 
-每个皮肤有一份自己的小存储，用来记用户的选择，比如显示美元还是人民币。页面自己的 `localStorage` 在切换皮肤、退回默认面板、换账号或重启 App 之后就没了，要长期保存请用小存储。代码在 `VibeUsage/Services/Skins/SkinStorage.swift`，测试在 `Tests/VibeUsageTests/SkinStorageTests.swift`。
+每个皮肤有一份自己的小存储，用来记用户的选择，比如显示美元还是人民币。页面自己的 `localStorage` 在切换皮肤、退回原生面板、换账号或重启 App 之后就没了，要长期保存请用小存储。代码在 `VibeUsage/Services/Skins/SkinStorage.swift`，测试在 `Tests/VibeUsageTests/SkinStorageTests.swift`。
 
 | 调用 | 回执 |
 |---|---|
@@ -236,7 +236,7 @@ if (!receipt.ok) console.warn(receipt.reason);
 
 ## `quota`：订阅额度
 
-按设置里的顺序列出**全部**已开启的订阅（和默认面板概览的排序、折叠无关）。没开启任何订阅时是空数组。
+按设置里的顺序列出**全部**已开启的订阅（和原生面板概览的排序、折叠无关）。没开启任何订阅时是空数组。
 
 | 字段 | 类型 | 含义 |
 |---|---|---|
@@ -250,7 +250,7 @@ if (!receipt.ok) console.warn(receipt.reason);
 | `read.fetchedAt` | 时间或 `null` | 读取的时间 |
 | `read.dataAsOf` | 时间或 `null` | 数字本身的时间（比如缓存写下的时间） |
 | `alert.tone` | `"neutral"` / `"amber"` / `"red"` | 告急程度：正常、偏快、快用完。始终按真实剩余量和速度判断，和「已用 / 剩余」偏好无关 |
-| `alert.comment` | 字符串或 `null` | 默认面板同款的短评，例如「超额 17%」「进度正常」「已暂停读取」。只用来显示，不要解析 |
+| `alert.comment` | 字符串或 `null` | 原生面板同款的短评，例如「超额 17%」「进度正常」「已暂停读取」。只用来显示，不要解析 |
 | `tightestMeterId` | 字符串或 `null` | 剩余最少的那一项的 `id`，在 `meters` 或 `modelMeters` 里，**可能指向模型额度**。已过重置的项和按量付费不参与；没有可比的项时为 `null` |
 | `meters` | 额度项数组 | 通用窗口（5h、7d、1d、mo 等）和功能额度 |
 | `modelMeters` | 额度项数组 | 单个模型的额度（Fable、Opus、Sonnet 等），不和 `meters` 重复 |
@@ -334,7 +334,7 @@ if (!receipt.ok) console.warn(receipt.reason);
 皮肤运行在断网的网页视图里，拿不到账号和密钥。
 
 - 快照里没有：账号令牌、API Key、设备码、登录邮箱、服务器地址、本机路径、配置文件内容、IP 和网络出口地区。
-- 项目名和电脑名给真名，和默认面板一致。项目名是项目文件夹的名字。
+- 项目名和电脑名给真名，和原生面板一致。项目名是项目文件夹的名字。
 - 服务器认不出的模型，名字是工具上报的原始 id；其中像本机路径、网址、邮箱或密钥的部分会被换成 `***`。打码后相同的名字在 `options`、`filters` 和排行里都合成一个值；筛选时传 `***`，等于选中所有打码后为 `***` 的模型。
 - 同步失败只给 `"failed"`，不给错误文字；暂停只给类型化的原因，不给地区。
 - 小存储只存在本机（`~/Library/Application Support/Vibe Usage/Skin Storage/`），不上传；旁边记的是账号和服务器的单向摘要，不是 Key 本身。

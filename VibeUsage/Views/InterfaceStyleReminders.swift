@@ -62,7 +62,7 @@ struct ClassicStyleReminderBanner: View {
 /// After the classic banner's 「切换新版」: the first thing in the new panel's
 /// scrolling middle (under the 概览 row, or under the header with one
 /// subscription) until its × or its path is clicked (the path opens Settings
-/// on 通用, where 「界面样式」 is), or the style is switched in Settings. It
+/// on 外观, where 「样式」 is), or the style is switched in Settings. It
 /// counts in the content height, so the panel is 44 pt taller (36 + the 8 pt
 /// card spacing) while it shows.
 ///
@@ -71,18 +71,18 @@ struct ClassicStyleReminderBanner: View {
 /// corners (flat, so it does not read as a third card), 13 pt.
 struct ModernSwitchBackBanner: View {
     static let lead = "想换回经典，可以在 "
-    /// Read as 「设置 → 通用 → 界面样式」; the arrows are the header's own
+    /// Read as 「设置 → 外观 → 样式」; the arrows are the header's own
     /// SF Symbol arrows (as in 「网页版 ↗」), not the text face's.
-    static let path = ["设置", "通用", "界面样式"]
+    static let path = ["设置", "外观", "样式"]
     static let tail = " 里切换"
     static let height: CGFloat = 36
 
-    let openGeneralSettings: () -> Void
+    let openAppearanceSettings: () -> Void
     let dismiss: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
-            Button(action: openGeneralSettings) {
+            Button(action: openAppearanceSettings) {
                 HStack(spacing: 0) {
                     Text(Self.lead)
                         .foregroundStyle(ModernTheme.secondaryText)

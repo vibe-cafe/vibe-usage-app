@@ -48,7 +48,8 @@ final class SkinFeature {
 enum BuiltInSkins {
     /// Folder by skin id: the minimal skin (「极简」) and 「全部数据（开发参考）」,
     /// which reads every field of the interface (`fields.js`).
-    static let shipped = ["vibe-usage.minimal": "minimal", "vibe-usage.all-data": "all-data"]
+    static let minimalID = "vibe-usage.minimal"
+    static let shipped = [minimalID: "minimal", "vibe-usage.all-data": "all-data"]
     /// Test fixtures, equal height and different widths; listed in Debug builds only.
     static let fixtures = ["vibe-usage.fixture-360": "fixture-360", "vibe-usage.fixture-640": "fixture-640"]
 
@@ -498,11 +499,38 @@ final class SkinPanel {
 
     // MARK: - Choice
 
-    /// The 皮肤 page. `nil` is the default panel. Takes effect at once; while
+    enum AppearanceTab { case native, skins }
+
+    // A revoked host clears the effective choice. Keep its explanation accessible
+    // until the user explicitly returns to the native tab.
+    private var showsUnsupportedTab = false
+
+    var appearanceTab: AppearanceTab {
+        appState.selectedSkinID != nil || showsUnsupportedTab ? .skins : .native
+    }
+
+    func selectAppearanceTab(_ tab: AppearanceTab) {
+        guard !suspended, tab != appearanceTab else { return }
+        switch tab {
+        case .native:
+            select(nil)
+        case .skins:
+            if unsupported {
+                showsUnsupportedTab = true
+            } else if let id = appState.lastSkinID, skins.isEmpty || skins.contains(where: { $0.id == id }) {
+                select(id)
+            } else {
+                select(BuiltInSkins.minimalID)
+            }
+        }
+    }
+
+    /// The appearance picker. `nil` is the default panel. Takes effect at once; while
     /// the panel is closed its page prepares for the next open. Choosing the
     /// selected skin again clears its reason and count and retries a failed page.
     func select(_ id: String?) {
         guard !suspended, id == nil || !unsupported else { return }
+        if id == nil { showsUnsupportedTab = false }
         setManagementFeedback()
         guard id != appState.selectedSkinID else {
             // An automatic fallback can leave a saved choice behind.
@@ -1043,6 +1071,7 @@ final class SkinPanel {
     /// Revocation only stops loading: the page stays until its view is gone.
     private func hostFailed() {
         guard !unsupported else { return }
+        showsUnsupportedTab = appState.selectedSkinID != nil || choosingSkin
         unsupported = true
         clearWarmPages()
         spares.removeAll()
@@ -1103,7 +1132,7 @@ final class SkinPanel {
             requestHeight(height)
         case .useDefaultPanel:
             // This open only, and no failure: no notice, no count, no reason
-            // on the 皮肤 page; the choice stays (unlike 「恢复默认面板」).
+            // on the 皮肤 page; the choice stays (unlike 「恢复原生面板」).
             guard isVisible else { return .rejected(.unavailable) }
             discardSurface()
             fellBack = true
@@ -1131,8 +1160,8 @@ final class SkinPanel {
             cooldowns.acceptQuotas(involved, at: instant)
             let scope = provider.map(QuotaRefreshScope.one) ?? .all
             Task { [appState] in await appState.refreshQuotas(scope) }
-        case .openSettings(let page):
-            openSettings(page.map(SettingsDestination.page) ?? .standard)
+        case .openSettings(let destination):
+            openSettings(destination)
         case .checkForUpdates:
             // Only once Sparkle found one: the path of the panel's 「发现更新」.
             guard updateVersion() != nil else { return .rejected(.unavailable) }

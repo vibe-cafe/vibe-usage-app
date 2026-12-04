@@ -86,11 +86,11 @@ struct SkinPauseLine: View {
 }
 
 /// The base panel's first line after the selected skin failed (#195):
-/// 「皮肤出错，已切回默认面板」 and 「重试」. Content, like the style banners:
+/// 「皮肤出错，已切回原生面板」 and 「重试」. Content, like the style banners:
 /// the classic panel keeps its 620 pt and the rest moves down; the new panel
 /// grows by the line and the card spacing. The reason is on the 皮肤 page.
 struct SkinFailureNotice: View {
-    static let message = "皮肤出错，已切回默认面板"
+    static let message = "皮肤出错，已切回原生面板"
     static let retryTitle = "重试"
     /// The new panel's line (its switch-back banner's height).
     static let modernHeight: CGFloat = 36

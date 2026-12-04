@@ -9,7 +9,7 @@ struct SkinConflict {
     let installedName: String
 }
 
-/// What a skin's menu on the 皮肤 page offers.
+/// What a skin's menu on the 自定义皮肤 tab offers.
 enum SkinMenuItem: Equatable {
     case preview, showInFinder, duplicate, delete
 
@@ -23,7 +23,7 @@ enum SkinMenuItem: Equatable {
     }
 }
 
-/// The 皮肤 page's management (#196): 「导入…」 and a drop take the same
+/// The 自定义皮肤 tab's management (#196): 「导入…」 and a drop take the same
 /// path, a same-id import asks first, copies and new skins get new ids, a
 /// deleted skin goes to the Trash with its small store, and Finder opens the
 /// installed copy. The library validates and installs; this keeps the list,
@@ -102,6 +102,7 @@ extension SkinPanel {
             try await library.delete(id)
             closePreview(id)
             if id == appState.selectedSkinID { select(nil) }
+            appState.forgetRemovedSkin(id)
             storage?.remove(skin: id)
             setManagementFeedback()
         } catch {
