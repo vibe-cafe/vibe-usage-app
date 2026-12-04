@@ -5,7 +5,7 @@ enum AppConfig {
     static let interfaceStyleReleased = true
     /// Web skins for every channel, or only for users who opt into preview.
     static let skinsReleased = false
-    static let skinsPreview = false
+    static let skinsPreview = true
     /// The classic panel's 「Vibe Usage 有新版皮肤了」 banner. Paused 2026-12-01
     /// (maintainer): upgraded users are no longer nudged toward the new panel.
     /// The pending state is kept, so turning this back on shows it to users
