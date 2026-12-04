@@ -80,7 +80,7 @@ struct ModernQuotaRows: View {
     }
 
     private func quotaRow(_ row: QuotaSubscriptionDisplay) -> some View {
-        ModernQuotaRow(row: row, gap: gap, badgeHover: { hovered in
+        ModernQuotaRow(row: row, gap: gap, selectable: overview.total > 1, badgeHover: { hovered in
             if hovered { hoveredBadge = row.provider }
             else if hoveredBadge == row.provider { hoveredBadge = nil }
         }, isSelected: selected == row.provider, fix: { fix(row) }) {
@@ -105,6 +105,20 @@ struct ModernQuotaBadgeAnchorKey: PreferenceKey {
 }
 
 extension QuotaSubscriptionDisplay {
+    var rowWindows: [QuotaPanelMeter] {
+        let split = ModernQuotaWindows.split(self)
+        return [split.short, split.long].compactMap { $0 }
+    }
+
+    // Keep region-specific copy in the native panel. Skins receive the short comment.
+    var emptyRowMessage: String? {
+        switch readState {
+        case .paused: stateTitle
+        case .organizationPolicy: QuotaStatusText.policyBlocksReading
+        default: comment
+        }
+    }
+
     enum Recovery: String { case login = "去登录", retry = "重试", settings = "去设置" }
 
     var recovery: Recovery? {
@@ -125,6 +139,7 @@ extension QuotaSubscriptionDisplay {
 struct ModernQuotaRow: View {
     let row: QuotaSubscriptionDisplay
     let gap: CGFloat
+    let selectable: Bool
     var badgeHover: (Bool) -> Void = { _ in }
     var isSelected = false
     var fix: (() -> Void)? = nil
@@ -140,30 +155,17 @@ struct ModernQuotaRow: View {
     private var isHovered: Bool { hoverState || preview.hoveredOverviewRow == row.provider }
 
     var body: some View {
-        Button(action: action) {
-            HStack(alignment: .top, spacing: 0) {
-                appNameCell
-                    .frame(width: Self.nameWidth, height: QuotaRowLayout.height, alignment: .leading)
-                HStack(alignment: .top, spacing: Self.meterGap) {
-                    ForEach(Array(meters.enumerated()), id: \.offset) { index, meter in
-                        ModernQuotaMeter(content: meter, mode: row.mode, dimmed: keepsStateBesideMeters)
-                    }
-                }
-                .frame(maxWidth: .infinity)
+        ZStack(alignment: .topTrailing) {
+            if selectable {
+                Button(action: action) { rowContent }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Self.accessibilityLabel(for: row))
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+            } else {
+                rowContent
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Self.accessibilityLabel(for: row))
             }
-            .frame(height: QuotaRowLayout.height, alignment: .top)
-            .background {
-                if isHovered || isSelected {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(ModernTheme.text.opacity(isSelected ? 0.1 : 0.06))
-                        .padding(.horizontal, -8)
-                        .padding(.vertical, -(gap - 1) / 2)
-                }
-            }
-            .contentShape(Rectangle().inset(by: -(gap - 1) / 2))
-        }
-        .buttonStyle(.plain)
-        .overlay(alignment: .topTrailing) {
             if let fixLabel, let fix {
                 Button(action: fix) {
                     HStack(spacing: 6) {
@@ -174,49 +176,94 @@ struct ModernQuotaRow: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(ModernTextButtonStyle(color: ModernTheme.strongText))
+                .accessibilityLabel("\(row.provider.displayName)，\(fixLabel)")
             }
         }
+        .accessibilityElement(children: .contain)
         .onHover { on in
             hoverState = on
             badgeHover(on)
         }
-        .accessibilityLabel("\(row.provider.displayName) \(row.comment ?? "")")
+    }
+
+    private var rowContent: some View {
+        HStack(alignment: .top, spacing: 0) {
+            appNameCell
+                .frame(width: Self.nameWidth, height: QuotaRowLayout.height, alignment: .leading)
+            HStack(alignment: .top, spacing: Self.meterGap) {
+                ForEach(Array(meters.enumerated()), id: \.offset) { _, meter in
+                    ModernQuotaMeter(content: meter, mode: row.mode, dimmed: keepsStateBesideMeters)
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .frame(height: QuotaRowLayout.height, alignment: .top)
+        .background {
+            if selectable && (isHovered || isSelected) {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(ModernTheme.text.opacity(isSelected ? 0.1 : 0.06))
+                    .padding(.horizontal, -8)
+                    .padding(.vertical, -(gap - 1) / 2)
+            }
+        }
+        .contentShape(Rectangle().inset(by: -(gap - 1) / 2))
     }
 
     private var fixLabel: String? {
-        guard windows.isEmpty, !row.showsSkeleton else { return nil }
+        guard row.rowWindows.isEmpty, !row.showsSkeleton else { return nil }
         return row.recovery?.rawValue
-    }
-
-    private var windows: [QuotaPanelMeter] {
-        let split = ModernQuotaWindows.split(row)
-        return [split.short, split.long].compactMap { $0 }
     }
 
     /// 读得到数字、但整家另有一句话要说（已暂停读取、组织策略）。
     private var keepsStateBesideMeters: Bool {
-        !windows.isEmpty && row.readState != .normal && !row.showsSkeleton
+        !row.rowWindows.isEmpty && row.readState != .normal && !row.showsSkeleton
     }
 
     private var meters: [ModernQuotaMeter.Content] {
         if row.showsSkeleton { return [.skeleton] }
-        if windows.isEmpty {
-            return [.message(row.comment ?? "", messageColor)]
+        if row.rowWindows.isEmpty {
+            return [.message(row.emptyRowMessage ?? "", messageColor)]
         }
-        return windows.map { .meter($0) }
+        return row.rowWindows.map { .meter($0) }
+    }
+
+    static func accessibilityLabel(for row: QuotaSubscriptionDisplay) -> String {
+        var parts = [row.provider.displayName, row.planLabel].compactMap { $0 }
+        let windows = row.rowWindows
+        if windows.isEmpty {
+            let reason = row.readState == .organizationPolicy ? row.emptyRowMessage : row.stateTitle
+            parts += [reason ?? row.emptyRowMessage, row.detailReason].compactMap { $0 }
+        }
+        for meter in windows {
+            if let percent = meter.percent(in: row.mode) {
+                let direction = row.mode == .used ? "已用" : "剩余"
+                parts.append("\(meter.label) \(direction) \(ModernQuotaFormat.percent(percent, mode: row.mode))%")
+            }
+            if let reset = resetText(meter, usedUp: meter.remaining == 0) { parts.append(reset) }
+        }
+        switch attention(for: row) {
+        case .alert: parts.append("需要留意")
+        case .paused where !windows.isEmpty: parts.append("读取已暂停")
+        case .stale:
+            parts.append("显示上次读取的额度")
+            if let reason = row.stateTitle { parts.append(reason) }
+        default: break
+        }
+        return parts.joined(separator: "，")
     }
     /// 浮层里的几段：读取停了写原因；否则每个快了的额度一段，Fable 这类没有条的也算。
     /// 每段两行，第一行说哪个额度怎么了，第二行说什么时候（12-02「写的不是很好读」：
     /// 不再是「5h 88% 29 分钟后用完 ↻ 21:21」这样一串碎片）。
-    static func popoverItems(_ row: QuotaSubscriptionDisplay, named: Bool = false,
-                             withReset: Bool = true) -> [QuotaPopoverItem] {
-        let split = ModernQuotaWindows.split(row)
-        let windows = [split.short, split.long].compactMap { $0 }
-        let prefix = named ? "\(row.provider.overviewName) " : ""
-        if !windows.isEmpty, row.readState != .normal {
-            let reason = row.stateTitle ?? row.comment ?? ""
-            // 只写原因一行（12-02：「这个留一行就行」）。
-            return [.init(title: prefix + reason, detail: nil)]
+    static func popoverItems(_ row: QuotaSubscriptionDisplay) -> (alerts: [QuotaPopoverItem], sourceNote: String?) {
+        (popoverAlerts(row), row.sourceNote)
+    }
+
+    static func popoverAlerts(_ row: QuotaSubscriptionDisplay, named: Bool = false) -> [QuotaPopoverItem] {
+        let windows = row.rowWindows
+        let prefix = named ? "\(row.provider.displayName) " : ""
+        if row.readState != .normal || (row.rows.isEmpty && !named) {
+            let title = row.stateTitle ?? row.comment
+            return title.map { [.init(title: prefix + $0, detail: row.detailReason)] } ?? []
         }
         var hot = windows.filter { $0.tone != .neutral }
         if let extra = row.additionalAlert, !hot.contains(extra) { hot.append(extra) }
@@ -226,14 +273,14 @@ struct ModernQuotaRow: View {
             let title = usedUp ? "\(name)已用完" : meter.tone == .red ? "\(name)快用完了" : "\(name)用得偏快"
             var parts: [String] = []
             // 没有条的额度（Fable），卡上看不到它用了多少，这里写出来。
-            if withReset, !windows.contains(meter), let percent = meter.percent(in: row.mode) {
+            if named, !windows.contains(meter), let percent = meter.percent(in: row.mode) {
                 let value = ModernQuotaFormat.percent(percent, mode: row.mode)
                 parts.append(row.mode == .used ? "已用 \(value)%" : "还剩 \(value)%")
             }
             if !usedUp, case .runsOutIn(let seconds) = meter.prediction {
                 parts.append("预计 \(ModernQuotaFormat.roughly(seconds))后用完")
             }
-            if withReset, let reset = resetText(meter, usedUp: usedUp) { parts.append(reset) }
+            if named, let reset = resetText(meter, usedUp: usedUp) { parts.append(reset) }
             return .init(title: title, detail: parts.isEmpty ? nil : parts.joined(separator: "，"))
         }
     }
@@ -272,11 +319,11 @@ struct ModernQuotaRow: View {
                 ProviderGlyph(provider: row.provider, size: QuotaRowLayout.appGlyph).foregroundStyle(ModernTheme.strongText)
             }
             .anchorPreference(key: ModernQuotaBadgeAnchorKey.self, value: .bounds) { [row.provider: $0] }
-            Text(row.provider.overviewName)
+            Text(row.provider.rowName)
                 .font(ModernTheme.text(13, .medium))
                 .foregroundStyle(ModernTheme.text)
                 .lineLimit(1)
-                .truncationMode(.tail)
+                .fixedSize()
             Spacer(minLength: 0)
         }
     }
@@ -449,6 +496,8 @@ struct ModernQuotaRemainder: View {
         }
         .buttonStyle(.plain)
         .onHover { badgeHover($0 && !expanded) }
+        .accessibilityLabel("其余 \(remainder.providers.count) 个订阅")
+        .accessibilityValue(expanded ? "已展开" : "已收起")
     }
 }
 
@@ -456,10 +505,10 @@ struct ModernQuotaRowPopoverContent: View {
     let row: QuotaSubscriptionDisplay
 
     var body: some View {
-        let alerts = ModernQuotaRow.popoverItems(row, withReset: false)
+        let items = ModernQuotaRow.popoverItems(row)
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text(row.provider.overviewName)
+                Text(row.provider.displayName)
                 if let plan = row.planLabel { Text(plan) }
                 if let credits = row.resetCreditsCount, credits > 0 {
                     Spacer(minLength: 14)
@@ -468,8 +517,8 @@ struct ModernQuotaRowPopoverContent: View {
             }
             .font(ModernTheme.text(11))
             .foregroundStyle(ModernTheme.secondaryText)
-            if !alerts.isEmpty {
-                ModernQuotaPopoverAlerts(items: alerts).padding(.top, 7)
+            if !items.alerts.isEmpty {
+                ModernQuotaPopoverAlerts(items: items.alerts).padding(.top, 7)
             }
             if !row.rows.isEmpty {
                 Rectangle().fill(ModernQuotaWindows.hairline).frame(height: 1).padding(.vertical, 8)
@@ -493,11 +542,12 @@ struct ModernQuotaRowPopoverContent: View {
                         }
                     }
                 }
-            } else if alerts.isEmpty, let reason = row.stateTitle ?? row.comment {
-                Text(reason)
-                    .font(ModernTheme.text(12, .medium))
-                    .foregroundStyle(ModernTheme.text)
-                    .padding(.top, 7)
+            }
+            if let note = items.sourceNote {
+                Text(note)
+                    .font(ModernTheme.text(11))
+                    .foregroundStyle(ModernTheme.secondaryText)
+                    .padding(.top, 8)
             }
         }
         .fixedSize()
@@ -546,7 +596,7 @@ struct ModernQuotaRemainderPopoverContent: View {
     let remainder: QuotaOverviewDisplay.Remainder
 
     var body: some View {
-        let alerts = remainder.hiddenRows.flatMap { ModernQuotaRow.popoverItems($0, named: true) }
+        let alerts = remainder.hiddenRows.flatMap { ModernQuotaRow.popoverAlerts($0, named: true) }
         VStack(alignment: .leading, spacing: 0) {
             if !alerts.isEmpty {
                 ModernQuotaPopoverAlerts(items: alerts)
@@ -557,7 +607,7 @@ struct ModernQuotaRemainderPopoverContent: View {
                     let split = ModernQuotaWindows.split(row)
                     let windows = [split.short, split.long].compactMap { $0 }
                     GridRow(alignment: .firstTextBaseline) {
-                        Text(row.provider.overviewName)
+                        Text(row.provider.displayName)
                             .font(ModernTheme.text(12, .medium))
                             .foregroundStyle(ModernTheme.text)
                             .lineLimit(1)
@@ -664,6 +714,8 @@ struct ModernDetailsToggleRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(ModernTextButtonStyle(color: ModernTheme.secondaryText))
+            .accessibilityLabel("详情")
+            .accessibilityValue(expanded ? "已展开" : "已收起")
             if expanded {
                 metricSwitch
             }

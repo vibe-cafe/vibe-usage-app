@@ -77,7 +77,7 @@ struct InterfaceStyleReminderRenderTests {
     }
 
     /// The README's two screenshots (`docs/demo-1.png`, `docs/demo-2.png`):
-    /// the new panel on 概览 and inside one subscription, on a transparent
+    /// four subscriptions and the same panel filtered to Codex, on a transparent
     /// background so they sit on GitHub's light and dark pages. States that
     /// list terminal names are left out (the fixtures' names are made up but
     /// personal-looking).
@@ -87,10 +87,12 @@ struct InterfaceStyleReminderRenderTests {
         AppFonts.register(from: bundle)
         let directory = URL(fileURLWithPath: Self.readmeDirectory!, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        for (name, selected) in [("demo-1", nil), ("demo-2", ProviderRateLimit.Provider.claudeCode)] {
+        let sampleTime = RecentUsageFixtures.now
+        for (name, selected) in [("demo-1", nil), ("demo-2", ProviderRateLimit.Provider.codex)] {
             let fixture = PanelFixture(PanelScene(
-                id: "readme", title: "README", selected: selected, recent: RecentUsageScene()
-            ))
+                id: "readme", title: "README", subscriptions: Self.fourSubscriptions, selected: selected,
+                recent: RecentUsageScene(), quotaPreview: .init(now: sampleTime)
+            ), now: sampleTime)
             defer { fixture.tearDown() }
             try await fixture.prepare()
             let (png, _) = try await Self.renderModern(fixture: fixture, transparent: true)
@@ -144,6 +146,7 @@ struct InterfaceStyleReminderRenderTests {
         let reported = ReportedHeight()
         let measuring = ModernPanelView { reported.value = $0 }
             .environment(fixture.state)
+            .environment(\.modernQuotaPreview, fixture.scene.quotaPreview)
             .environment(\.recentUsagePreview, preview)
             .environmentObject(fixture.updater)
         let probe = BannerOffscreenHost(measuring, size: CGSize(width: 520, height: 2_000), appearance: .darkAqua)
@@ -155,6 +158,7 @@ struct InterfaceStyleReminderRenderTests {
         let inset = transparent ? 32 : margin
         let framed = ModernPanelView()
             .environment(fixture.state)
+            .environment(\.modernQuotaPreview, fixture.scene.quotaPreview)
             .environment(\.recentUsagePreview, preview)
             .environmentObject(fixture.updater)
             .frame(width: 520, height: height)

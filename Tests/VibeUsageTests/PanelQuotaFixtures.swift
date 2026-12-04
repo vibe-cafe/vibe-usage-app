@@ -33,6 +33,8 @@ enum PanelQuotas: Sendable {
     case cursorNotEntitled
     /// 132q: Claude's live read timed out; the cache is shown.
     case claudeStale
+    case kimiIncompatible
+    case savedReading(ProviderRateLimit.Provider, ProviderRateLimit.Source, timedOut: Bool)
     /// 133d: Claude needs a sign-in, Cursor's read failed.
     case dots
     /// Cursor needs the separate sign-in, or Cursor ended it.
@@ -105,6 +107,11 @@ enum PanelQuotas: Sendable {
             claude.source = .cache
             claude.liveFailure = .claudeTimedOut
             set(claude)
+        case .kimiIncompatible:
+            set(b.empty(.kimiCode, status: .error("fixture"), failure: .cliSchemaMismatch))
+        case let .savedReading(provider, source, timedOut):
+            byProvider[provider]?.source = source
+            byProvider[provider]?.liveFailure = timedOut ? .endpointTimedOut : nil
         case .dots:
             set(b.empty(.claudeCode, status: .unauthorized, failure: .credentialsNotFound))
             set(b.empty(.cursor, status: .retryableError, failure: .endpointTimedOut))

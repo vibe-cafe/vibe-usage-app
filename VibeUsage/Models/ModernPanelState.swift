@@ -49,6 +49,11 @@ final class ModernPanelState {
         }
     }
 
+    func toggleSubscription(_ provider: ProviderRateLimit.Provider, enabled: [ProviderRateLimit.Provider]) {
+        guard enabled.count > 1, enabled.contains(provider) else { return }
+        selectedSubscription = selectedSubscription == provider ? nil : provider
+    }
+
     /// The selected curve in 近期消耗.
     var hero: ChartMode {
         get { usage.hero }

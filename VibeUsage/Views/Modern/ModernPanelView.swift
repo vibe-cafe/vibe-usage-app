@@ -265,6 +265,7 @@ struct ModernFilterChip: View {
             }
             .buttonStyle(.plain)
             .help("看全部")
+            .accessibilityLabel("取消只看\(provider.displayName)")
         }
         .padding(.leading, 7)
         .padding(.trailing, 4)

@@ -162,7 +162,7 @@ struct QuotaSubscriptionDisplay {
         } else {
             rows = []
         }
-        sourceNote = rows.isEmpty ? nil : QuotaStatusText.sourceNote(for: snapshot)
+        sourceNote = rows.isEmpty ? nil : QuotaStatusText.sourceNote(for: snapshot, inPopover: true)
         let plan = rows.filter { !$0.isExtra }
         let current = plan.filter { $0.remaining != nil }
         tightest = current.min { ($0.remaining ?? 100) < ($1.remaining ?? 100) }

@@ -1,6 +1,7 @@
 /// Fixed quota read messages shared by both panels and diagnostics.
 enum QuotaStatusText {
     static let readFailureTitle = "暂时读不到额度"
+    static let policyBlocksReading = liveFailureText(.claudeBlockedByPolicy, provider: .claudeCode) + " · 无法读取"
 
     static func authorizationText(for snapshot: ProviderRateLimit, zCodeRegion: ZCodeQuotaRegion = .bigModel) -> String {
         if let failure = snapshot.liveFailure, failure != .credentialsNotFound, failure != .credentialsRejected {
@@ -46,7 +47,7 @@ enum QuotaStatusText {
             default: return "本机暂无记录"
             }
         case .nonessentialTrafficDisabled:
-            return "组织策略关闭了 Claude Code 非必要流量 · 无法读取"
+            return policyBlocksReading
         case nil:
             // The live read's own fixed reason (e.g. no Claude Code binary)
             // is more specific than local detection, which only saw a folder.
@@ -73,9 +74,14 @@ enum QuotaStatusText {
         }
     }
 
-    static func sourceNote(for snapshot: ProviderRateLimit) -> String? {
-        guard snapshot.status == .ok, let failure = snapshot.liveFailure else { return nil }
-        let reason = liveFailureText(failure, provider: snapshot.provider)
+    static func sourceNote(for snapshot: ProviderRateLimit, inPopover: Bool = false) -> String? {
+        guard snapshot.status == .ok else { return nil }
+        let failure = snapshot.liveFailure
+        guard failure != nil || (inPopover && snapshot.source != .live) else { return nil }
+        // The popover has already named a paused read above the meters.
+        let reason = inPopover && failure?.isPause == true ? nil : failure.map {
+            liveFailureText($0, provider: snapshot.provider)
+        }
         let source: String
         switch snapshot.source {
         case .live: source = "上次实时读取"
@@ -84,7 +90,7 @@ enum QuotaStatusText {
         case .localLog: source = "本地日志"
         case nil: return reason
         }
-        return "来源：\(source) · \(reason)"
+        return ["来源：\(source)", reason].compactMap { $0 }.joined(separator: " · ")
     }
 
     /// Our own fixed copy for every reason a live read can report. Nothing
@@ -122,7 +128,7 @@ enum QuotaStatusText {
         case .cliRuntimeMissing: return "缺少 Node.js"
         case .cliFailed: return "配额 CLI 出错"
         case .cliUnrecognizedOutput: return "配额 CLI 输出无法识别"
-        case .cliSchemaMismatch: return "配额 CLI 版本不兼容"
+        case .cliSchemaMismatch: return "配额 CLI 版本不兼容，请联网后点「重试」更新 CLI"
         case .cliNoResult: return "配额 CLI 没有返回结果"
         case .cliReportedFailure: return "实时读取失败"
         case let .egressRegionUnsupported(region): return "网络出口\(egressPlace(region))，已暂停读取"

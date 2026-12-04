@@ -70,9 +70,7 @@ struct ModernQuotaCardBody: View {
                 ModernQuotaEmptyState { openSettings(focus: nil) }
             } else {
                 ModernQuotaRows(overview: display.overview, select: { provider in
-                    guard appState.quotaCardProviders.count > 1 else { return }
-                    let panel = appState.modernPanel
-                    panel.selectedSubscription = panel.selectedSubscription == provider ? nil : provider
+                    appState.modernPanel.toggleSubscription(provider, enabled: appState.quotaCardProviders)
                 }, fix: { row in
                     if row.recovery == .retry {
                         Task { await appState.refreshRateLimit(for: row.provider) }
@@ -126,8 +124,12 @@ struct ModernQuotaEmptyState: View {
 }
 
 extension ProviderRateLimit.Provider {
-    var overviewName: String {
-        self == .antigravity ? "Antigravity" : displayName
+    var rowName: String {
+        switch self {
+        case .antigravity: "Antigravity"
+        case .opencodeGo: "OpenCode"
+        default: displayName
+        }
     }
 }
 

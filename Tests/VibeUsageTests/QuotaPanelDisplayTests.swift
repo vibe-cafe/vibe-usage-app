@@ -421,7 +421,7 @@ struct QuotaPanelDisplayTests {
                 #expect(kept.buttonRemaining == remaining && kept.tone == tone && kept.showsWhiteDot)
                 #expect(kept.readState == .paused && kept.commentTone == .neutral)
                 #expect(kept.buttonStatus == "读取已暂停" && kept.comment == "已暂停读取")
-                #expect(kept.sourceNote == "来源：缓存 · \(reason)" && kept.detailTitle == nil && kept.action == nil)
+                #expect(kept.sourceNote == "来源：缓存" && kept.detailTitle == nil && kept.action == nil)
             }
         }
     }
@@ -433,7 +433,7 @@ struct QuotaPanelDisplayTests {
         for (source, label) in sources {
             var quota = fixtures[0]
             quota.source = source
-            #expect(panel(quota).detail?.sourceNote == nil)
+            #expect(panel(quota).detail?.sourceNote == (source == .live ? nil : "来源：\(label)"))
             quota.liveFailure = .endpointTimedOut
             let kept = try #require(panel(quota).detail)
             #expect(kept.sourceNote == "来源：\(label) · 读取超时")
@@ -449,7 +449,7 @@ struct QuotaPanelDisplayTests {
         #expect(kept.buttonRemaining == 72 && kept.outer?.remaining == 72 && kept.rows.count == 1)
         #expect(kept.detailTitle == nil && !kept.showsWhiteDot && kept.action == nil)
         #expect(kept.readState == .organizationPolicy && kept.comment == "组织策略")
-        #expect(kept.sourceNote == "来源：Claude 桌面端记录 · 组织策略关闭了 Claude Code 非必要流量")
+        #expect(kept.sourceNote == "来源：Claude 桌面端记录")
         quota.status = .noData
         let empty = try #require(panel(quota).detail)
         #expect(empty.rows.isEmpty && empty.showsWhiteDot && empty.sourceNote == nil)

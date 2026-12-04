@@ -26,11 +26,13 @@ struct ModernQuotaFormatTests {
         #expect(ModernQuotaFormat.percent(100, mode: .used) == "100")
     }
 
-    @Test func onlyTheOverviewRowShortensAntigravity() {
-        #expect(ProviderRateLimit.Provider.antigravity.overviewName == "Antigravity")
+    @Test func shortNamesFitTheRowAndLeaveFullNamesAvailable() {
+        #expect(ProviderRateLimit.Provider.antigravity.rowName == "Antigravity")
         #expect(ProviderRateLimit.Provider.antigravity.displayName == "Antigravity / AGY")
-        for provider in ProviderRateLimit.Provider.allCases where provider != .antigravity {
-            #expect(provider.overviewName == provider.displayName)
+        #expect(ProviderRateLimit.Provider.opencodeGo.rowName == "OpenCode")
+        #expect(ProviderRateLimit.Provider.opencodeGo.displayName == "OpenCode Go")
+        for provider in ProviderRateLimit.Provider.allCases where provider != .antigravity && provider != .opencodeGo {
+            #expect(provider.rowName == provider.displayName)
         }
     }
 
@@ -105,7 +107,7 @@ struct ModernQuotaFormatTests {
     }
 
     private func overviewRow(_ snapshot: ProviderRateLimit, models: [RateLimitMeter] = []) throws -> QuotaSubscriptionDisplay {
-        let display = QuotaPanelDisplay(snapshots: [snapshot], enabled: [snapshot.provider, .grok], selected: nil, now: now,
+        let display = QuotaPanelDisplay(snapshots: [snapshot], enabled: [snapshot.provider], selected: nil, now: now,
                                        modelMeters: [snapshot.provider: models])
         return try #require(display.overview.rows.first { $0.provider == snapshot.provider })
     }
@@ -137,11 +139,84 @@ struct ModernQuotaFormatTests {
         let windows = ModernQuotaWindows.split(row)
         #expect(windows.short?.label == "5h" && windows.long?.label == "7d")
         #expect(row.additionalAlert?.label == "Fable")
-        #expect(ModernQuotaRow.popoverItems(row).contains { $0.title.contains("Fable") })
+        #expect(ModernQuotaRow.popoverItems(row).alerts.contains { $0.title.contains("Fable") })
         let weeklyOnly = ProviderRateLimit(provider: .claudeCode, sevenDay: window(62, 168 * hours, due: 55),
                                            status: .ok, fetchedAt: now)
         let single = ModernQuotaWindows.split(try overviewRow(weeklyOnly))
         #expect(single.short == nil && single.long?.label == "7d")
+    }
+
+    @Test func recoveryButtonsMatchTheReadOutcome() throws {
+        let examples: [(PanelQuotas, ProviderRateLimit.Provider, QuotaSubscriptionDisplay.Recovery?)] = [
+            (.cursorSignIn, .cursor, .login), (.cursorSignInExpired, .cursor, .login),
+            (.cursorReadFailed, .cursor, .retry), (.kimiIncompatible, .kimiCode, .retry),
+            (.claudeNonSubscription, .claudeCode, .settings), (.claudePolicy, .claudeCode, nil),
+            (.codexPausedEmpty, .codex, nil), (.normal, .codex, nil),
+        ]
+        for (fixture, provider, expected) in examples {
+            let snapshot = try #require(fixture.snapshots(now: now).first { $0.provider == provider })
+            #expect(try overviewRow(snapshot).recovery == expected)
+        }
+    }
+
+    @Test func badgesDistinguishUrgencyFromPausedAndOlderReadings() throws {
+        let examples: [(PanelQuotas, ProviderRateLimit.Provider, ModernQuotaRow.Attention?)] = [
+            (.design, .codex, .alert), (.design, .claudeCode, .alert), (.normal, .codex, nil),
+            (.codexPausedKept, .codex, .paused), (.codexPausedEmpty, .codex, .paused),
+            (.claudePolicyKept, .claudeCode, .stale), (.claudePolicy, .claudeCode, nil),
+            (.cursorReadFailed, .cursor, nil),
+        ]
+        for (fixture, provider, expected) in examples {
+            let snapshot = try #require(fixture.snapshots(now: now).first { $0.provider == provider })
+            #expect(try ModernQuotaRow.attention(for: overviewRow(snapshot)) == expected)
+        }
+        let cold = QuotaPanelDisplay(snapshots: [], enabled: [.cursor], selected: nil, now: now, refreshing: [.cursor])
+        let row = try #require(cold.detail)
+        #expect(row.showsSkeleton && ModernQuotaRow.attention(for: row) == nil)
+    }
+
+    @Test func popoversSeparateFailureDetailsAndSources() throws {
+        let examples: [(PanelQuotas, ProviderRateLimit.Provider, String, String?, String?)] = [
+            (.codexPausedKept, .codex, "网络出口在中国大陆，已暂停读取", nil, "来源：缓存"),
+            (.claudePolicyKept, .claudeCode, "组织策略关闭了 Claude Code 非必要流量", nil, "来源：Claude 桌面端记录"),
+            (.codexPausedEmpty, .codex, "网络出口在中国大陆，已暂停读取", nil, nil),
+            (.claudePolicy, .claudeCode, QuotaStatusText.policyBlocksReading, nil, nil),
+            (.cursorReadFailed, .cursor, "暂时读不到额度", "读取超时", nil),
+            (.kimiIncompatible, .kimiCode, "暂时读不到额度", "配额 CLI 版本不兼容，请联网后点「重试」更新 CLI", nil),
+        ]
+        for (fixture, provider, title, detail, source) in examples {
+            let snapshot = try #require(fixture.snapshots(now: now).first { $0.provider == provider })
+            let row = try overviewRow(snapshot)
+            let items = ModernQuotaRow.popoverItems(row)
+            #expect(items.alerts.map(\.title) == [title])
+            #expect(items.alerts.first?.detail == detail)
+            #expect(items.sourceNote == source)
+            if row.rows.isEmpty && row.recovery == nil { #expect(row.emptyRowMessage == title) }
+        }
+    }
+
+    @Test func rowAccessibilitySpeaksTheDisplayedWindowsStatusAndFullReasons() throws {
+        var quota = ProviderRateLimit(provider: .opencodeGo,
+                                     fiveHour: .init(utilization: 98, resetsAt: now.addingTimeInterval(hours)),
+                                     sevenDay: .init(utilization: 41, resetsAt: now.addingTimeInterval(4 * 24 * hours)),
+                                     planLabel: "Pro", status: .ok)
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        let reset = formatter.string(from: now.addingTimeInterval(hours))
+        for mode in QuotaDisplayMode.allCases {
+            let panel = QuotaPanelDisplay(snapshots: [quota], enabled: [.opencodeGo], selected: nil, now: now, mode: mode)
+            let row = try #require(panel.detail)
+            let used = mode == .used
+            let expected = "OpenCode Go，Pro，5h \(used ? "已用 98" : "剩余 2")%，\(reset) 重置，7d \(used ? "已用 41" : "剩余 59")%，4 天后重置，需要留意"
+            #expect(ModernQuotaRow.accessibilityLabel(for: row) == expected)
+        }
+        quota.liveFailure = .egressRegionUnsupported("CN")
+        #expect(try ModernQuotaRow.accessibilityLabel(for: overviewRow(quota)).contains("读取已暂停"))
+        quota.status = .noData
+        #expect(try ModernQuotaRow.accessibilityLabel(for: overviewRow(quota)) == "OpenCode Go，Pro，网络出口在中国大陆，已暂停读取")
+        quota.status = .retryableError
+        quota.liveFailure = .endpointTimedOut
+        #expect(try ModernQuotaRow.accessibilityLabel(for: overviewRow(quota)) == "OpenCode Go，Pro，暂时读不到额度，读取超时")
     }
 
     @Test(arguments: QuotaDisplayMode.allCases)

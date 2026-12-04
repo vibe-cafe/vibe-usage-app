@@ -51,7 +51,7 @@ struct ModernPanelTests {
     func refreshAlwaysReadsAllEnabledSubscriptions() {
         let state = ModernPanelState()
         #expect(state.quotaRefreshScope(enabled: []) == nil)
-        // A single subscription has no 概览: its detail is the view.
+        // Refresh also covers the single, non-filtering row.
         #expect(state.quotaRefreshScope(enabled: [.cursor]) == .all)
         #expect(state.quotaRefreshScope(enabled: [.codex, .claudeCode]) == .all)
 
@@ -60,6 +60,52 @@ struct ModernPanelTests {
         // A selection whose product was turned off falls back to 概览.
         #expect(state.quotaRefreshScope(enabled: [.codex, .grok]) == .all)
         #expect(state.focusedSubscription(enabled: [.codex, .grok]) == nil)
+    }
+
+    @Test @MainActor
+    func selectingARowFiltersUntilSelectedAgainAndALoneRowDoesNothing() {
+        let state = ModernPanelState()
+        let enabled: [ProviderRateLimit.Provider] = [.codex, .grok]
+        var changes = 0
+        state.onSubscriptionSelection = { changes += 1 }
+        state.toggleSubscription(.codex, enabled: enabled)
+        #expect(state.focusedSubscription(enabled: enabled) == .codex)
+        state.toggleSubscription(.grok, enabled: enabled)
+        #expect(state.focusedSubscription(enabled: enabled) == .grok)
+        state.toggleSubscription(.grok, enabled: enabled)
+        #expect(state.selectedSubscription == nil)
+        state.toggleSubscription(.codex, enabled: [.codex])
+        #expect(state.selectedSubscription == nil && changes == 3)
+    }
+
+    @Test @MainActor
+    func recoveryIsAnIndependentAccessibilityButton() async throws {
+        _ = NSApplication.shared
+        let snapshot = ProviderRateLimit(provider: .cursor, status: .noData, liveFailure: .signInExpired)
+        let panel = QuotaPanelDisplay(snapshots: [snapshot], enabled: [.cursor], selected: nil, now: Date())
+        let row = panel.overview.rows[0]
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 464, height: 40),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        // SwiftUI nodes implement the AppKit selectors without declaring NSAccessibilityProtocol.
+        func buttonLabels(_ element: AnyObject) -> [String] {
+            if element.accessibilityRole?() == .button {
+                return [element.accessibilityLabel?(), element.accessibilityTitle?()].compactMap { $0 }
+            }
+            return (element.accessibilityChildren?() ?? []).flatMap { buttonLabels($0 as AnyObject) }
+        }
+        for selectable in [false, true] {
+            let content = ModernQuotaRow(row: row, gap: 7, selectable: selectable, fix: {}) {}
+                .environment(\.accessibilityEnabled, true)
+            let host = NSHostingView(rootView: content)
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            _ = host.accessibilityChildren()
+            try await Task.sleep(for: .milliseconds(50))
+            host.displayIfNeeded()
+            let labels = buttonLabels(host)
+            #expect(labels.contains("Cursor，去登录"))
+            #expect(labels.contains(ModernQuotaRow.accessibilityLabel(for: row)) == selectable)
+        }
     }
 
     @Test @MainActor
