@@ -940,7 +940,7 @@ private final class PanelSnapshotWindow: NSWindow {
 /// `cacheDisplay` draws it into a bitmap; AppKit-backed views such as the
 /// panel's `ScrollView` draw too, which `ImageRenderer` cannot do.
 @MainActor
-private final class OffscreenHost<Content: View> {
+final class OffscreenHost<Content: View> {
     private let window: NSWindow
     private let host: NSHostingView<Content>
 

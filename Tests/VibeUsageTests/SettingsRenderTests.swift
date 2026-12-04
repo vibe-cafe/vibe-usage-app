@@ -59,15 +59,20 @@ struct SettingsRenderTests {
     @Test(arguments: [InterfaceStyle.classic, .modern])
     func appearanceButtonsSwitchTheModeAndPanel(style: InterfaceStyle) async throws {
         _ = NSApplication.shared
-        let f = SkinPanelFixture(style: style, linked: false, appliesAppearancePreference: true)
+        let f = SkinPanelFixture(style: style, appliesAppearancePreference: true)
         defer { f.clean() }
         await f.panel.refreshList()
+        f.state.filters.models = ["private-model"]
+        f.state.modernPanel.filterMenu.open(.time)
+        f.state.modernPanel.selectedSubscription = .codex
         // Host the production controls directly so the off-screen scroll view does not virtualize its AX children.
         let controls = VStack {
-            AppearanceChoices(preference: f.state.appearance)
+            AppearanceChoices(preference: f.state.appearance, panelStyle: style)
             SettingsPanelTabs(panel: f.panel)
         }
         .environment(\.settingsTheme, SettingsTheme.of(style))
+        .environment(f.state)
+        .environment(\.skinPanel, f.panel)
         .environment(\.accessibilityEnabled, true)
         let host = NSHostingView(rootView: controls)
         let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 520, height: 800),
@@ -99,7 +104,13 @@ struct SettingsRenderTests {
             let selected = try await control(label)
             #expect(selected.isAccessibilitySelected?() == true)
             #expect(f.state.appearance.mode == mode)
+            #expect(f.defaults.string(forKey: AppearancePreference.key) == mode.rawValue)
         }
+        #expect(f.reads.usage == 0 && f.reads.activity == 0)
+        #expect(f.host.checksStarted == 0 && f.host.surfaces.isEmpty)
+        #expect(f.state.filters.models == ["private-model"])
+        #expect(f.state.modernPanel.selectedSubscription == .codex)
+        #expect(f.state.modernPanel.filterMenu.submenu == .time)
         let custom = try await control("自定义皮肤")
         #expect(custom.accessibilityPerformPress?() == true)
         let selected = try await control("自定义皮肤")
@@ -110,6 +121,67 @@ struct SettingsRenderTests {
         let restored = try await control("原生面板")
         #expect(restored.isAccessibilitySelected?() == true)
         #expect(f.state.selectedSkinID == nil)
+    }
+
+    /// The fixture alone opens the gate. At the normal 700 pt window width the
+    /// first tile spans x=211…351 (classic 207…346); the shared interior below
+    /// its header must contain actual panel ink before any screenshot is saved.
+    @Test(arguments: [InterfaceStyle.modern, .classic])
+    func renderAppearanceThumbnails(style: InterfaceStyle) async throws {
+        _ = AppFonts.register(from: .appResources)
+        let fixture = try SettingsRenderFixture(style: style, state: .init(
+            name: "thumbnails", page: .appearance, appearancePicker: true
+        ), updatesEnabled: false)
+        defer { fixture.cleanUp() }
+        let host = OffscreenHost(fixture.window, size: SettingsTheme.windowSize)
+
+        func red(_ bitmap: NSBitmapImageRep, _ x: Int, _ y: Int) throws -> CGFloat {
+            let color = try #require(bitmap.colorAt(x: 2 * x, y: 2 * y)?.usingColorSpace(.sRGB))
+            return color.redComponent
+        }
+
+        for mode in [AppearanceMode.light, .dark, .system] {
+            fixture.appState.appearance.select(mode)
+            var rendered: NSBitmapImageRep?
+            let deadline = ContinuousClock.now + .seconds(3)
+            repeat {
+                try await host.settle()
+                let bitmap = try #require(NSBitmapImageRep(data: host.png(scale: 2)))
+                let hasInk = try (82...124).contains { y in
+                    try (234...317).contains { x in try red(bitmap, x, y) < 0.5 }
+                }
+                if hasInk { rendered = bitmap }
+            } while rendered == nil && ContinuousClock.now < deadline
+            let bitmap = try #require(rendered, "Missing panel in the light tile")
+
+            // Equal inset on both sides of each classic panel exposes the
+            // three fields even below the header. The modern card fills them.
+            if style == .classic {
+                #expect(try red(bitmap, 215, 100) > 0.85)
+                #expect(try red(bitmap, 373, 100) < 0.15)
+                #expect(try red(bitmap, 530, 100) > 0.85)
+                #expect(try red(bitmap, 652, 100) < 0.15)
+                for center in [277, 435, 592] {
+                    #expect(try red(bitmap, center, 88) < 0.2)
+                }
+            } else {
+                #expect(try red(bitmap, 260, 68) > 0.85)
+                #expect(try red(bitmap, 420, 68) < 0.15)
+                #expect(try red(bitmap, 580, 68) > 0.85)
+                #expect(try red(bitmap, 610, 68) < 0.15)
+            }
+
+            if let path = Self.outputDirectory {
+                let directory = URL(fileURLWithPath: path, isDirectory: true)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let left = SettingsTheme.of(style).sidebarWidth * 2
+                let crop = CGRect(x: left, y: 0, width: CGFloat(bitmap.pixelsWide) - left,
+                                  height: style == .modern ? 364 : 416)
+                let header = try #require(bitmap.cgImage?.cropping(to: crop))
+                let png = try #require(NSBitmapImageRep(cgImage: header).representation(using: .png, properties: [:]))
+                try png.write(to: directory.appendingPathComponent("\(style.rawValue)-\(mode.rawValue).png"))
+            }
+        }
     }
 
     @Test(.enabled(if: outputDirectory != nil))

@@ -1703,3 +1703,31 @@ final class AppState {
     /// The app's own record of recent syncs, newest first (at most 10).
     var syncHistory: SyncHistoryStore { SyncHistoryStore(defaults: quotaDefaults) }
 }
+
+// MARK: - Settings appearance thumbnail sample
+
+extension AppState {
+    /// Seed the native panel directly. No account, startup, discovery or fetch is
+    /// needed to draw it. Both palettes use the same readings at the same instant.
+    convenience init(thumbnail sample: AppearancePanelSample, style: InterfaceStyle, defaults: UserDefaults) {
+        self.init(loadConfig: { nil },
+                  usageFetcher: { _, _, _ in throw CancellationError() },
+                  activityFetcher: { _, _, _, _, _ in throw CancellationError() },
+                  quotaDefaults: defaults, quotaProductDiscoverer: { [] },
+                  cursorLogin: CursorLogin(), interfaceStyle: InterfaceStylePreference(previewing: style),
+                  notificationCenter: NotificationCenter())
+
+        rateLimits = sample.quotas
+        selectedQuotaProviders = sample.quotas.map(\.provider)
+        quotaProductOrder = selectedQuotaProviders
+        selectedQuotaTab = .claudeCode
+        buckets = sample.buckets
+        activity = sample.activity
+        usageNow = { sample.now }
+        loadedUsageRange = currentQueryRange
+        attemptedUsageRange = loadedUsageRange
+        hasAnyData = true
+        hasLoadedUsageData = true
+        isConfigured = true
+    }
+}
