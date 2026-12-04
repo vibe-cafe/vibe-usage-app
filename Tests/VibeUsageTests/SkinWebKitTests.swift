@@ -65,17 +65,42 @@ final class SkinWebKitTests: XCTestCase {
         try await Self.settle(settings.contentView)
         try XCTSkipUnless(panel.isKeyWindow && !settings.isKeyWindow, "Needs a key panel in a GUI login")
         let content = try XCTUnwrap(settings.contentView)
-        // Modern header (44), card top inset (6), default row (37), then the first skin.
-        let point = CGPoint(x: 110, y: content.bounds.height - 111)
-        let hit = try XCTUnwrap(content.hitTest(content.superview?.convert(point, from: nil) ?? point))
-        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
-                                                     timestamp: ProcessInfo.processInfo.systemUptime,
-                                                     windowNumber: settings.windowNumber, context: nil,
-                                                     eventNumber: 0, clickCount: 1, pressure: 1))
-        print("[skin-click] hit acceptsFirstMouse=\(hit.acceptsFirstMouse(for: event)), panel key=\(panel.isKeyWindow)")
-        sendMouseClick(at: point, in: settings)
-        try await Self.settle(settings.contentView)
-        XCTAssertEqual(f.state.selectedSkinID, first)
+        // Modern header (44) and card inset (6), then rows 37 and 49 pt high.
+        let defaultTop: CGFloat = 50
+        let skinTop: CGFloat = 87
+        let menuX = content.bounds.width - 12 - 16 - 11
+        let besideMenuX = menuX - 13
+        func click(x: CGFloat, down: CGFloat) async throws {
+            sendMouseClick(at: CGPoint(x: x, y: content.bounds.height - down), in: settings)
+            try await Self.settle(content)
+        }
+
+        // The first event still starts with the panel key, at the row's top edge.
+        for (x, y) in [(110, skinTop + 2), (110, skinTop + 47), (besideMenuX, skinTop + 25)] {
+            f.panel.select(nil)
+            try await click(x: x, down: y)
+            XCTAssertEqual(f.state.selectedSkinID, first, "Skin row at (\(x), \(y))")
+        }
+        for (x, y) in [(110, defaultTop + 2), (110, defaultTop + 35),
+                       (besideMenuX, defaultTop + 19), (menuX, defaultTop + 19)] {
+            f.panel.select(first)
+            try await click(x: x, down: y)
+            XCTAssertNil(f.state.selectedSkinID, "Default row at (\(x), \(y))")
+        }
+
+        f.panel.select(nil)
+        let menuOpened = expectation(description: "The skin's native menu opened")
+        let tracking = NotificationCenter.default.addObserver(
+            forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main
+        ) { notification in
+            guard let menu = notification.object as? NSMenu else { return }
+            menuOpened.fulfill()
+            menu.cancelTrackingWithoutAnimation()
+        }
+        defer { NotificationCenter.default.removeObserver(tracking) }
+        try await click(x: menuX, down: skinTop + 25)
+        await fulfillment(of: [menuOpened], timeout: 1)
+        XCTAssertNil(f.state.selectedSkinID, "Opening the menu must keep the default panel selected")
     }
 
     /// #238. Time the visible panel with the shipping skins. The selection can already
