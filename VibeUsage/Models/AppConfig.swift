@@ -3,8 +3,9 @@ import Foundation
 enum AppConfig {
     static let version = "0.9.4"
     static let interfaceStyleReleased = true
-    /// #244a records the preference. Enable with the appearance picker (#245).
-    static let appliesAppearancePreference = false
+    /// The appearance preference (浅色 / 深色 / 跟随系统) drives the new panel, Settings and skins.
+    /// Open since the 外观 page shipped (#245); closing it restores the all-dark behavior.
+    static let appliesAppearancePreference = true
     /// Web skins for every channel, or only for users who opt into preview.
     static let skinsReleased = false
     static let skinsPreview = true
