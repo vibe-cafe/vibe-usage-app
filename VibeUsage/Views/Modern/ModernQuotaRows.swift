@@ -88,11 +88,10 @@ struct ModernQuotaRows: View {
         }
     }
 
+    /// The space between rows. No line: next to the tick gauges a divider read as clutter
+    /// (maintainer, 2026-12-04, after a product manager's review). Same height as the old rule.
     private var rule: some View {
-        Rectangle()
-            .fill(ModernQuotaWindows.hairline)
-            .frame(height: 1)
-            .padding(.vertical, (gap - 1) / 2)
+        Color.clear.frame(height: gap)
     }
 }
 struct ModernQuotaBadgeAnchorKey: PreferenceKey {
