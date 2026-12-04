@@ -189,13 +189,11 @@ final class SkinPanelFixture {
         var rows: ((UsageQueryRange) -> [UsageBucket])?
     }
 
-    /// What the panel reads that a test moves: the instant, the system
-    /// appearance and Sparkle's offer.
+    /// The config, instant and Sparkle offer supplied by the fixture.
     final class Inputs {
         var savedConfig: VibeUsageConfig?
         /// Whole seconds, so instants and pace come out exact.
         var now = Date(timeIntervalSinceReferenceDate: Date.timeIntervalSinceReferenceDate.rounded(.down))
-        var appearance = SkinData.Appearance.dark
         var update: String?
     }
 
@@ -229,8 +227,9 @@ final class SkinPanelFixture {
 
     init(style: InterfaceStyle = .modern, savedSkin: String? = nil, loadTimeout: Duration = .seconds(3),
          heartbeat: Duration = .seconds(1), providers: [ProviderRateLimit.Provider] = [], linked: Bool = true,
-         storage: SkinStorage? = nil) {
-        let preference = InterfaceStylePreference(domain: domain, rollout: .externalTest)
+         storage: SkinStorage? = nil, appliesAppearancePreference: Bool = false) {
+        let preference = InterfaceStylePreference(domain: domain, rollout: .externalTest,
+                                                  appliesAppearancePreference: appliesAppearancePreference)
         preference.select(style)
         let defaults = UserDefaults(suiteName: domain)!
         if let savedSkin { defaults.set(savedSkin, forKey: AppState.selectedSkinKey) }
@@ -270,7 +269,7 @@ final class SkinPanelFixture {
         panel = SkinPanel(
             appState: state,
             library: SkinLibrary(root: root, builtIns: BuiltInSkins.folders(includingFixtures: true), interface: .current),
-            host: host, updateVersion: { inputs.update }, appearance: { inputs.appearance },
+            host: host, updateVersion: { inputs.update },
             loadTimeout: loadTimeout, heartbeat: heartbeat, pushClock: clock, notificationCenter: notifications,
             inputSource: user, openURL: { [world] in world.opened.append($0) },
             openSettings: { [world] in world.settings.append($0) }, checkForUpdates: { [world] in world.updateChecks += 1 },
@@ -1692,15 +1691,32 @@ struct SkinPanelTests {
     @Test func theSystemAppearancePushesMetaAndKeepsTheUsage() async throws {
         let f = SkinPanelFixture()
         defer { f.clean() }
+        f.state.appearance.select(.light) // Stored but not applied before #245: meta keeps the system appearance.
         let surface = try await f.showReady(SkinPanelFixture.narrow)
         let first = try surface.lastData()
         #expect(try Self.block(first, "meta")["appearance"] as? String == "dark")
         f.later(60)
-        f.inputs.appearance = .light
-        f.panel.dataDidChange([.meta])
+        f.state.appearance.updateSystem(try #require(NSAppearance(named: .aqua)))
         let second = try await f.push(2, on: surface)
         #expect(try Self.block(second, "meta")["appearance"] as? String == "light")
         try Self.expectKept("usage", from: first, in: second)
+    }
+
+    @Test func enabledAppearancePushesClassicSkinsThePreferenceThenFollowsSystemChanges() async throws {
+        let f = SkinPanelFixture(style: .classic, appliesAppearancePreference: true)
+        defer { f.clean() }
+        f.state.appearance.select(.light)
+        let surface = try await f.showReady(SkinPanelFixture.narrow)
+        #expect(surface.view.appearance?.name == .aqua)
+        #expect(try Self.block(surface.lastData(), "meta")["appearance"] as? String == "light")
+        f.state.appearance.select(.system)
+        let dark = try await f.push(2, on: surface)
+        #expect(surface.view.appearance?.name == .darkAqua)
+        #expect(try Self.block(dark, "meta")["appearance"] as? String == "dark")
+        f.state.appearance.updateSystem(try #require(NSAppearance(named: .aqua)))
+        let light = try await f.push(3, on: surface)
+        #expect(surface.view.appearance?.name == .aqua)
+        #expect(try Self.block(light, "meta")["appearance"] as? String == "light")
     }
 
     @Test func aSyncStateChangePushesTheSyncAndKeepsTheUsage() async throws {
@@ -1829,8 +1845,7 @@ struct SkinPanelTests {
         f.state.rateLimits = [Self.claude(now: f.inputs.now)]
         f.state.isClaudeRateLimitRefreshing = true
         f.state.syncStatus = .error("x")
-        f.inputs.appearance = .light
-        f.panel.dataDidChange([.meta])
+        f.state.appearance.updateSystem(try #require(NSAppearance(named: .aqua)))
         f.inputs.update = "0.10.0"
         f.panel.dataDidChange([.app])
         f.later(24 * 3_600)

@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var launchedAsLoginItem = false
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        appState.appearance.followSystem(NSApplication.shared)
         // The open-application event is current only while launching.
         launchedAsLoginItem = LoginLaunch.isLoginItemLaunch()
         // Before any view: the new panel's typefaces.

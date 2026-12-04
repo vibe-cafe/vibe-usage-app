@@ -76,6 +76,7 @@ struct FilterState: Equatable {
 final class AppState {
     // Resolve before initialize() writes menu-bar and quota preferences.
     let interfaceStyle: InterfaceStylePreference
+    var appearance: AppearancePreference { interfaceStyle.appearance }
     private(set) var selectedSkinID: String?
 
     var usesModernUsageRules: Bool {

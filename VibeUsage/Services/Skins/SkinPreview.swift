@@ -28,7 +28,11 @@ final class SkinPreview {
     }
 
     func showWindow() {
-        if window == nil { window = SkinPreviewWindow(preview: self) }
+        if window == nil {
+            let preview = SkinPreviewWindow(preview: self)
+            panel.appState.appearance.followSkinAppearance(on: preview.window)
+            window = preview
+        }
         window?.present()
     }
 
@@ -72,6 +76,7 @@ final class SkinPreview {
                 manifest = package.manifest
                 height = CGFloat(manifest.height)
                 surface = page
+                state.appearance.followSkinAppearance(on: page.view)
                 page.onPageEvent = { [weak self] event in
                     guard let self, self.generation == token else { return }
                     self.receive(event)

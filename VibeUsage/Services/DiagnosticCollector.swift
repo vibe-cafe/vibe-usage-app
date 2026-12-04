@@ -197,6 +197,8 @@ extension AppState {
             buildNumber: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "未知",
             buildKind: DiagnosticCollector.buildKind,
             interfaceStyle: interfaceStyle.canSelect ? interfaceStyle.current : nil,
+            appearance: appearance.appliesToWindows ? appearance.mode : nil,
+            systemAppearance: appearance.system,
             currentSkin: currentSkin,
             osVersion: DiagnosticCollector.osVersion(),
             architecture: DiagnosticCollector.architecture,
