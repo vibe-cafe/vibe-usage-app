@@ -76,7 +76,7 @@ struct InterfaceStyleTests {
             #expect(preference.windowOverride(for: .classicPanel) == (enabled ? .dark : nil))
             #expect(preference.windowOverride(for: .modernPanel) == (enabled ? .light : nil))
             #expect(preference.windowOverride(for: .skin) == (enabled ? .light : nil))
-            #expect(preference.windowOverride(for: .settings) == .dark)
+            #expect(preference.windowOverride(for: .settings) == (enabled ? .light : .dark))
         }
     }
 

@@ -1,28 +1,24 @@
 import SwiftUI
 import AppKit
 
-/// Colors, type and metrics of the Settings window, one set per interface
-/// style (`appState.interfaceStyle.current`). The window and every page are
-/// the same in both; only these values and a few structural switches differ
-/// (expanded content boxed or not, the 「未开启」 band or line, sidebar
-/// width). Read it from the environment (`\.settingsTheme`), which
-/// `SettingsWindowContent` sets, so switching the style redraws the open
-/// window in place: same window, same per-window state.
-///
-/// Dark only in both: the window pins `darkAqua` (maintainer decision
-/// 2026-11-20, 「只做深色」), so these are fixed values rather than semantic
-/// system colors.
-///
-/// - Classic: the finalized 2026-11-20 design (`交接笔记/设置页设计-Fable/`),
-///   unchanged.
-/// - Modern: the panel's look (`VibeUsage界面改版/设计交接-回总控.md` §4 and
-///   §10, drawings 138–143, values from `源文件/设置页.dc.html`).
+extension InterfaceStylePreference {
+    var settingsTheme: SettingsTheme {
+        SettingsTheme.of(current, appearance: appearance.windowOverride(for: .settings) ?? .dark)
+    }
+}
+
+/// Per-window colors, type and layout. Light Settings always uses the modern layout.
 struct SettingsTheme: Sendable {
     let style: InterfaceStyle
+    let appearance: ResolvedAppearance
     var isModern: Bool { style == .modern }
+    var isLight: Bool { appearance == .light }
+    var colorScheme: ColorScheme { isLight ? .light : .dark }
+    var hoverInk: Color { isLight ? text : .white }
 
-    static func of(_ style: InterfaceStyle) -> SettingsTheme {
-        style == .modern ? .modern : .classic
+    static func of(_ style: InterfaceStyle, appearance: ResolvedAppearance = .dark) -> SettingsTheme {
+        if appearance == .light { return .modernLight }
+        return style == .modern ? .modern : .classic
     }
 
     // MARK: Window
@@ -110,6 +106,7 @@ struct SettingsTheme: Sendable {
 
     static let classic = SettingsTheme(
         style: .classic,
+        appearance: .dark,
         sidebarWidth: 168,
         windowButtonCenter: CGPoint(x: 22, y: 24),
         pageTopInset: 20,
@@ -155,54 +152,60 @@ struct SettingsTheme: Sendable {
         numberFont: nil
     )
 
-    private static let ink = Color(settingsHex: 0xE7EBEE)
+    static let modern = modernPalette(.dark)
+    static let modernLight = modernPalette(.light)
 
-    static let modern = SettingsTheme(
-        style: .modern,
-        sidebarWidth: 180,
-        windowButtonCenter: CGPoint(x: 26, y: 22),
-        pageTopInset: 0,
-        pageHorizontalInset: 12,
-        pageBottomInset: 14,
-        cardGap: 8,
-        background: Color(settingsHex: 0x131619),
-        sidebarBackground: Color(settingsHex: 0x131619),
-        cardTop: Color(settingsHex: 0x1E2227),
-        cardBottom: Color(settingsHex: 0x181B1F),
-        cardPadding: EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16),
-        rowLeading: 0,
-        rowTrailing: 0,
-        rowHeight: 36,
-        tallRowHeight: 48,
-        raised: Color(settingsHex: 0x2A2E34),
-        configBlock: .clear,
-        inset: ink.opacity(0.08),
-        band: .clear,
-        line: ink.opacity(0.08),
-        strongLine: ink.opacity(0.45),
-        selection: ink.opacity(0.10),
-        text: ink,
-        secondaryText: ink.opacity(0.62),
-        tertiaryText: ink.opacity(0.50),
-        ok: ink.opacity(0.86),
-        success: ink.opacity(0.62),
-        amber: Color(settingsHex: 0xE7B369),
-        red: Color(settingsHex: 0xE8796C),
-        dropLine: Color(settingsHex: 0xEEF0F2),
-        tint: ink,
-        pageTitle: SettingsFont.text(13, .semibold),
-        pageTitleTracking: -0.13,
-        label: SettingsFont.text(13, .medium),
-        body: SettingsFont.text(13),
-        mono: SettingsFont.number(11),
-        caption: SettingsFont.text(11),
-        tag: SettingsFont.text(11, .medium),
-        sectionTitle: SettingsFont.text(13, .semibold),
-        status: SettingsFont.text(11),
-        fieldText: SettingsFont.number(11),
-        fieldPrompt: SettingsFont.text(11),
-        numberFont: { SettingsFont.number(11, $0) }
-    )
+    private static func modernPalette(_ panel: ModernTheme) -> SettingsTheme {
+        let light = panel == .light
+        let ink = panel.text
+        return SettingsTheme(
+            style: .modern,
+            appearance: light ? .light : .dark,
+            sidebarWidth: 180,
+            windowButtonCenter: CGPoint(x: 26, y: 22),
+            pageTopInset: 0,
+            pageHorizontalInset: 12,
+            pageBottomInset: 14,
+            cardGap: 8,
+            background: panel.panel,
+            sidebarBackground: panel.panel,
+            cardTop: panel.cardTop,
+            cardBottom: panel.cardBottom,
+            cardPadding: EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16),
+            rowLeading: 0,
+            rowTrailing: 0,
+            rowHeight: 36,
+            tallRowHeight: 48,
+            raised: light ? .white : Color(settingsHex: 0x2A2E34),
+            configBlock: .clear,
+            inset: ink.opacity(light ? 0.06 : 0.08),
+            band: .clear,
+            line: ink.opacity(light ? 0.09 : 0.08),
+            strongLine: ink.opacity(0.45),
+            selection: ink.opacity(light ? 0.09 : 0.10),
+            text: ink,
+            secondaryText: panel.secondaryText,
+            tertiaryText: panel.tertiaryText,
+            ok: panel.strongText,
+            success: panel.secondaryText,
+            amber: light ? panel.attention : Color(settingsHex: 0xE7B369),
+            red: panel.red,
+            dropLine: panel.lampOn,
+            tint: ink,
+            pageTitle: SettingsFont.text(13, .semibold),
+            pageTitleTracking: -0.13,
+            label: SettingsFont.text(13, .medium),
+            body: SettingsFont.text(13),
+            mono: SettingsFont.number(11),
+            caption: SettingsFont.text(11),
+            tag: SettingsFont.text(11, .medium),
+            sectionTitle: SettingsFont.text(13, .semibold),
+            status: SettingsFont.text(11),
+            fieldText: SettingsFont.number(11),
+            fieldPrompt: SettingsFont.text(11),
+            numberFont: { SettingsFont.number(11, $0) }
+        )
+    }
 }
 
 /// The modern style's two typefaces, the new panel's own (`ModernTheme`,
@@ -306,12 +309,13 @@ struct SettingsCard<Content: View>: View {
 }
 
 struct SettingsCardBackground: View {
-    var cornerRadius: CGFloat = 10
     @Environment(\.settingsTheme) private var theme
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        if theme.isModern {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        if theme.isLight {
+            ModernCardBackground().environment(\.modernTheme, .light)
+        } else if theme.isModern {
             shape
                 .fill(LinearGradient(colors: [theme.cardTop, theme.cardBottom], startPoint: .top, endPoint: .bottom))
                 .overlay {
@@ -326,6 +330,34 @@ struct SettingsCardBackground: View {
                 .shadow(color: .black.opacity(0.45), radius: 1, y: 1)
         } else {
             shape.fill(theme.cardTop)
+        }
+    }
+}
+
+/// The modern menu and the lifted quota row sit one level above the cards.
+struct SettingsRaisedBackground: View {
+    let cornerRadius: CGFloat
+    let highlightEnd: CGFloat
+    @Environment(\.settingsTheme) private var theme
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        if theme.isLight {
+            shape.fill(theme.raised)
+                .shadow(color: .black.opacity(0.18), radius: 11, y: 8)
+                .overlay { shape.inset(by: -1).strokeBorder(Color.black.opacity(0.10), lineWidth: 1) }
+        } else {
+            shape.fill(LinearGradient(colors: [theme.raised, Color(settingsHex: 0x22262B)],
+                                      startPoint: .top, endPoint: .bottom))
+                .overlay {
+                    shape.strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+                        .mask(LinearGradient(
+                            stops: [.init(color: .white, location: 0), .init(color: .clear, location: highlightEnd)],
+                            startPoint: .top, endPoint: .bottom
+                        ))
+                }
+                .shadow(color: .black.opacity(0.5), radius: 11, y: 8)
+                .overlay { shape.inset(by: -1).strokeBorder(Color.black.opacity(0.45), lineWidth: 1) }
         }
     }
 }
@@ -607,7 +639,26 @@ struct SettingsSwitchTrack: View {
 
     var body: some View {
         ZStack(alignment: isOn ? .trailing : .leading) {
-            if theme.isModern {
+            if theme.isLight {
+                Capsule()
+                    .fill(isOn
+                        ? AnyShapeStyle(LinearGradient(
+                            colors: [Color(settingsHex: 0x23282C), Color(settingsHex: 0x343A40)],
+                            startPoint: .top, endPoint: .bottom))
+                        : AnyShapeStyle(Color(settingsHex: 0xD6DADF)))
+                    .overlay {
+                        Capsule()
+                            .strokeBorder(Color.black.opacity(isOn ? 0.35 : 0.12), lineWidth: 1)
+                            .blur(radius: 1)
+                            .offset(y: 1)
+                            .clipShape(Capsule())
+                    }
+                Circle()
+                    .fill(Color.white)
+                    .shadow(color: .black.opacity(0.28), radius: 1, y: 1)
+                    .frame(width: 14, height: 14)
+                    .padding(2)
+            } else if theme.isModern {
                 Capsule()
                     .fill(isOn
                         ? AnyShapeStyle(LinearGradient(
@@ -710,7 +761,7 @@ private struct SettingsButtonBody: View {
         switch kind {
         case .normal: theme.text
         case .danger: theme.isModern ? theme.text : theme.red
-        case .primary: theme.isModern ? Color(settingsHex: 0x16191C) : theme.background
+        case .primary: theme.isLight ? .white : theme.isModern ? Color(settingsHex: 0x16191C) : theme.background
         }
     }
 

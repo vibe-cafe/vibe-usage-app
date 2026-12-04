@@ -74,6 +74,12 @@ final class SkinWebKitTests: XCTestCase {
     }
 
     func testFirstClickSelectsSkinWhilePanelIsKey() async throws {
+        for theme in [SettingsTheme.modern, SettingsTheme.modernLight] {
+            try await clickSkinRowAndMenu(theme: theme)
+        }
+    }
+
+    private func clickSkinRowAndMenu(theme: SettingsTheme) async throws {
         _ = NSApplication.shared
         let f = SkinPanelFixture(linked: false)
         defer { f.clean() }
@@ -83,10 +89,11 @@ final class SkinWebKitTests: XCTestCase {
         let other = try XCTUnwrap(f.panel.skins.first { $0.id != first }?.id)
         f.panel.select(other)
         let page = SettingsAppearancePage().environment(f.state).environment(\.skinPanel, f.panel)
-            .environment(\.settingsTheme, .modern)
+            .environment(\.settingsTheme, theme)
         let settings = NSWindow(contentRect: CGRect(x: 40, y: 160, width: 520, height: 460),
                                 styleMask: [.titled], backing: .buffered, defer: false)
         let controller = NSHostingController(rootView: page)
+        settings.appearance = theme.appearance.appKit
         controller.sizingOptions = []
         settings.contentViewController = controller
         settings.setContentSize(CGSize(width: 520, height: 460))
@@ -128,6 +135,7 @@ final class SkinWebKitTests: XCTestCase {
             forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main
         ) { notification in
             guard let menu = notification.object as? NSMenu else { return }
+            XCTAssertEqual(menu.appearance?.name, theme.appearance.appKit?.name)
             menuOpened.fulfill()
             menu.cancelTrackingWithoutAnimation()
         }

@@ -344,8 +344,8 @@ struct SettingsPanelTabs: View {
                             .background {
                                 if isOn {
                                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(theme.text.opacity(0.16))
-                                        .shadow(color: .black.opacity(0.3), radius: 1, y: 0.5)
+                                        .fill(theme.isLight ? Color.white : theme.text.opacity(0.16))
+                                        .shadow(color: .black.opacity(theme.isLight ? 0.16 : 0.3), radius: 1, y: 0.5)
                                 }
                             }
                             .contentShape(Rectangle())
@@ -358,7 +358,7 @@ struct SettingsPanelTabs: View {
             .padding(2)
             .background {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.black.opacity(0.28))
+                    .fill(theme.isLight ? theme.text.opacity(0.07) : Color.black.opacity(0.28))
             }
             .fixedSize()
         }

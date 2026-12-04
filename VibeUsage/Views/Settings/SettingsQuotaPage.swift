@@ -514,29 +514,13 @@ struct QuotaDragPreview: View {
         .frame(width: theme.isModern ? 420 : 440, height: theme.isModern ? 36 : 40)
         .background {
             if theme.isModern {
-                shape.fill(LinearGradient(
-                    colors: [theme.raised, Color(settingsHex: 0x22262B)], startPoint: .top, endPoint: .bottom
-                ))
-                .overlay {
-                    shape.strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
-                        .mask(LinearGradient(
-                            stops: [.init(color: .white, location: 0), .init(color: .clear, location: 0.1)],
-                            startPoint: .top, endPoint: .bottom
-                        ))
-                }
-                .shadow(color: .black.opacity(0.5), radius: 11, y: 8)
+                SettingsRaisedBackground(cornerRadius: 9, highlightEnd: 0.1)
             } else {
                 shape.fill(theme.raised)
+                    .overlay { shape.strokeBorder(theme.strongLine, lineWidth: 1) }
             }
         }
-        .overlay {
-            if theme.isModern {
-                shape.inset(by: -1).strokeBorder(Color.black.opacity(0.45), lineWidth: 1)
-            } else {
-                shape.strokeBorder(theme.strongLine, lineWidth: 1)
-            }
-        }
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, theme.colorScheme)
         .environment(\.settingsTheme, theme)
     }
 }

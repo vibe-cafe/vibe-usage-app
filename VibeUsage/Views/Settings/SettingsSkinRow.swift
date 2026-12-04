@@ -52,7 +52,7 @@ private struct SkinRowButtonStyle: ButtonStyle {
         configuration.label
             .background {
                 RoundedRectangle(cornerRadius: theme.isModern ? 6 : 0, style: .continuous)
-                    .fill(Color.white.opacity(backgroundOpacity(isPressed: configuration.isPressed)))
+                    .fill(theme.hoverInk.opacity(backgroundOpacity(isPressed: configuration.isPressed)))
                     .padding(.horizontal, theme.isModern ? -8 : 0)
                     .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
             }
@@ -101,6 +101,7 @@ private struct SkinMenuAnchor: NSViewRepresentable {
             self.items = items
             self.choose = choose
             let menu = NSMenu()
+            menu.appearance = view.effectiveAppearance
             menu.autoenablesItems = false
             for (index, item) in items.enumerated() {
                 if item == .delete, index > 0 { menu.addItem(.separator()) }

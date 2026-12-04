@@ -3,14 +3,51 @@ import SwiftUI
 import Testing
 @testable import VibeUsage
 
-/// The Settings window's two themes (#108): classic keeps the 2026-11-20
+/// The Settings window's themes: classic keeps the 2026-11-20
 /// metrics, modern lines up with the panel, and the rules the modern look
 /// adds (number runs, menu placement) hold without rendering.
 struct SettingsThemeTests {
     @Test
-    func eachStyleGetsItsOwnTheme() {
-        #expect(SettingsTheme.of(.classic).style == .classic)
-        #expect(SettingsTheme.of(.modern).style == .modern)
+    func settingsUsesClassicOnlyForDarkClassicPanels() {
+        for style in [InterfaceStyle.classic, .modern] {
+            for appearance in [ResolvedAppearance.dark, .light] {
+                let theme = SettingsTheme.of(style, appearance: appearance)
+                #expect(theme.appearance == appearance)
+                #expect(theme.isModern == (appearance == .light || style == .modern))
+            }
+        }
+    }
+
+    @Test(arguments: [false, true]) @MainActor
+    func openWindowTracksSystemAndExplicitChoices(gate: Bool) async throws {
+        let domain = TestPreferences.makeDomain("SettingsAppearance")
+        defer { TestPreferences.remove(domain) }
+        let style = InterfaceStylePreference(domain: domain, rollout: .externalTest, appliesAppearancePreference: gate)
+        style.select(.classic)
+        let source = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+        source.appearance = NSAppearance(named: .darkAqua)
+        style.appearance.followSystem(source)
+        let controller = SettingsWindowController()
+        controller.followTheme(style, in: window)
+        func check(_ expected: SettingsTheme) async throws {
+            try await waitForDashboard {
+                window.appearance?.name == expected.appearance.appKit?.name &&
+                window.backgroundColor == expected.contentNSColor
+            }
+        }
+        try await check(.classic)
+        source.appearance = NSAppearance(named: .aqua)
+        try await waitForDashboard { style.appearance.system == .light }
+        try await check(gate ? .modernLight : .classic)
+        style.appearance.select(.dark)
+        try await check(.classic)
+        style.select(.modern)
+        try await check(.modern)
+        style.appearance.select(.light)
+        // Synchronous too: with the switch off a stored light choice must not reach the theme.
+        #expect(style.settingsTheme.appearance == (gate ? .light : .dark))
+        try await check(gate ? .modernLight : .modern)
     }
 
     @Test
