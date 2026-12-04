@@ -77,7 +77,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window.title = "\(AppConfig.displayName) Settings"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        window.appearance = NSAppearance(named: .darkAqua)
+        window.appearance = appState.appearance.windowOverride(for: .settings)?.appKit
         window.backgroundColor = theme.contentNSColor
         // With a full-size content view the frame is the window's real size
         // (the title bar is drawn over the content), so size by frame.
@@ -106,6 +106,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         followsInterfaceStyle = true
         withObservationTracking {
             _ = appState.interfaceStyle.current
+            window?.appearance = appState.appearance.windowOverride(for: .settings)?.appKit
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }

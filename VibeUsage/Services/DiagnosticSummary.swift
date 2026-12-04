@@ -28,6 +28,8 @@ enum DiagnosticSummary {
         /// Only builds where the style can be chosen report it, so a release
         /// build keeps today's report until the new look is opened to everyone.
         var interfaceStyle: InterfaceStyle?
+        var appearance: AppearanceMode
+        var systemAppearance: ResolvedAppearance
         /// Only with web skins switched on, so a release keeps today's report until then.
         var currentSkin: SkinKind?
         var osVersion: String
@@ -121,6 +123,8 @@ enum DiagnosticSummary {
         if let style = input.interfaceStyle {
             lines.append("界面样式：\(style.displayName)")
         }
+        let resolved = input.appearance.resolved(system: input.systemAppearance).displayName
+        lines.append(input.appearance == .system ? "外观：跟随系统（当前\(resolved)）" : "外观：\(resolved)")
         if let skin = input.currentSkin {
             lines.append("当前皮肤：\(skin.rawValue)")
         }

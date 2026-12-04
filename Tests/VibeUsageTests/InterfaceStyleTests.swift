@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Observation
 import Testing
 @testable import VibeUsage
@@ -11,6 +11,61 @@ struct InterfaceStyleTests {
         let defaults = UserDefaults(suiteName: domain)!
         defer { TestPreferences.remove(domain) }
         run(domain, defaults)
+    }
+
+    @Test func freshAppearanceIsChosenBeforeStyleAndOtherStartupWrites() {
+        withPreferences { domain, defaults in
+            let first = InterfaceStylePreference(domain: domain, rollout: .released)
+            #expect(first.appearance.mode == .system)
+            #expect(defaults.string(forKey: "interfaceStyle") == "modern")
+            #expect(defaults.string(forKey: AppearancePreference.key) == "system")
+            defaults.set(true, forKey: "quotaSelectionInitialized")
+            #expect(InterfaceStylePreference(domain: domain, rollout: .released).appearance.mode == .system)
+        }
+    }
+
+    @Test(arguments: [nil, "classic", "modern"] as [String?])
+    func anUnlinkedUpgradeOrSaved09StyleDefaultsToDark(style: String?) {
+        withPreferences { domain, defaults in
+            if let style {
+                defaults.set(style, forKey: "interfaceStyle")
+            } else {
+                defaults.set([String](), forKey: "selectedQuotaProductIds")
+            }
+            let first = InterfaceStylePreference(domain: domain, rollout: .released)
+            #expect(first.appearance.mode == .dark)
+            #expect(defaults.string(forKey: AppearancePreference.key) == "dark")
+            for choice in AppearanceMode.allCases {
+                first.appearance.select(choice)
+                let next = InterfaceStylePreference(domain: domain, rollout: .released)
+                #expect(next.appearance.mode == choice)
+            }
+        }
+    }
+
+    @Test func windowsPreserveTheirExistingAppearanceUntilTheReleaseGateOpens() {
+        for enabled in [false, true] {
+            let preference = AppearancePreference(appliesToWindows: enabled)
+            preference.select(.light)
+            #expect(preference.windowOverride(for: .classicPanel) == (enabled ? .dark : nil))
+            #expect(preference.windowOverride(for: .modernPanel) == (enabled ? .dark : nil))
+            #expect(preference.windowOverride(for: .skin) == (enabled ? .light : nil))
+            #expect(preference.windowOverride(for: .settings) == .dark)
+        }
+    }
+
+    @Test func systemAppearanceObservationTracksChangesWhileAFixedChoiceStaysFixed() async throws {
+        let window = NSWindow(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: .aqua)
+        let preference = AppearancePreference()
+        preference.followSystem(window)
+        #expect(preference.resolved == .light)
+        window.appearance = NSAppearance(named: .darkAqua)
+        try await waitForDashboard { preference.resolved == .dark }
+        preference.select(.dark)
+        window.appearance = NSAppearance(named: .aqua)
+        try await waitForDashboard { preference.system == .light }
+        #expect(preference.resolved == .dark)
     }
 
     @Test
@@ -89,6 +144,9 @@ struct InterfaceStyleTests {
         withPreferences { domain, defaults in
             defaults.set(true, forKey: "showInDock")
             let preference = InterfaceStylePreference(domain: domain, rollout: .externalTest)
+            #expect(preference.appearance.mode == .system)
+            preference.appearance.select(.dark)
+            #expect(InterfaceStylePreference(domain: domain, rollout: .externalTest).appearance.mode == .dark)
             #expect(preference.current == .modern)
             #expect(preference.canSelect)
             #expect(preference.quotaDisplayMode == .used)
@@ -111,6 +169,7 @@ struct InterfaceStyleTests {
                     interfaceStyle: InterfaceStylePreference(domain: domain, rollout: .released)
                 )
                 #expect(state.interfaceStyle.current == .modern)
+                #expect(state.appearance.mode == .system)
                 withObservationTracking {
                     _ = state.interfaceStyle.current
                 } onChange: {
@@ -164,6 +223,13 @@ struct InterfaceStyleTests {
         // not depend on what earlier runs left in the runner's preferences.
         #expect(InterfaceStylePreference.Rollout.isTestProcess)
         #expect(InterfaceStylePreference.Rollout.current == .unreleased)
+        withPreferences { domain, defaults in
+            defaults.set("dark", forKey: AppearancePreference.key)
+            let test = InterfaceStylePreference(domain: domain)
+            #expect(test.appearance.mode == .system)
+            test.appearance.select(.light)
+            #expect(defaults.string(forKey: AppearancePreference.key) == "dark")
+        }
     }
     #else
     @Test
