@@ -33,12 +33,14 @@ struct SettingsAppearancePage: View {
     }
 
     private var appearanceChoices: some View {
-        SettingsCard {
-            AppearanceChoices(preference: appState.appearance)
+        let panelStyle: InterfaceStyle = appState.selectedSkinID == nil ? appState.interfaceStyle.current : .modern
+        return SettingsCard {
+            AppearanceChoices(preference: appState.appearance, panelStyle: panelStyle)
+                .id(panelStyle)
                 .padding(.top, theme.isModern ? 8 : 14)
                 .padding(.bottom, theme.isModern ? 6 : 12)
                 .padding(.horizontal, theme.isModern ? 0 : 14)
-            if appState.interfaceStyle.current == .classic && appState.selectedSkinID == nil {
+            if panelStyle == .classic {
                 Text("经典面板只有深色")
                     .font(theme.caption)
                     .foregroundStyle(theme.secondaryText)
@@ -246,10 +248,11 @@ struct SettingsAppearancePage: View {
     }
 }
 
-/// Equal-sized placeholders until #245c supplies the live panel previews.
 struct AppearanceChoices: View {
     let preference: AppearancePreference
+    let panelStyle: InterfaceStyle
     @Environment(\.settingsTheme) private var theme
+    @State private var thumbnails: AppearancePanelThumbnails?
 
     static let gap: CGFloat = 12
     static let height: CGFloat = 78
@@ -264,7 +267,9 @@ struct AppearanceChoices: View {
                     preference.select(option)
                 } label: {
                     VStack(spacing: 5) {
-                        field(option)
+                        picture(option)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
                             .frame(height: Self.height)
                             .frame(maxWidth: .infinity)
                             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -289,6 +294,49 @@ struct AppearanceChoices: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(option.title)
                 .accessibilityAddTraits(isOn ? .isSelected : [])
+            }
+        }
+        .task {
+            let result = await AppearancePanelThumbnails.render(style: panelStyle)
+            if !Task.isCancelled { thumbnails = result }
+        }
+    }
+
+    @ViewBuilder private func picture(_ option: AppearanceMode) -> some View {
+        if panelStyle == .classic {
+            ZStack(alignment: .top) {
+                field(option)
+                panel(thumbnails?.dark)
+                    .clipShape(UnevenRoundedRectangle(topLeadingRadius: 5, topTrailingRadius: 5))
+                    .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+                    .padding(.horizontal, 22)
+                    .padding(.top, 10)
+            }
+        } else {
+            GeometryReader { proxy in
+                ZStack {
+                    field(option)
+                    if option != .light { panel(thumbnails?.dark) }
+                    if option != .dark {
+                        panel(thumbnails?.light)
+                            .mask(alignment: .leading) {
+                                Rectangle().frame(width: option == .system ? proxy.size.width / 2 : proxy.size.width)
+                            }
+                    }
+                }
+            }
+        }
+    }
+
+    private func panel(_ bitmap: CGImage?) -> some View {
+        GeometryReader { proxy in
+            if let bitmap {
+                Image(decorative: bitmap, scale: 1)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
+                    .clipped()
             }
         }
     }

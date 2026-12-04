@@ -102,6 +102,14 @@ final class InterfaceStylePreference {
     /// The new panel's banner on how to switch back, after 「切换新版」.
     var showsSwitchBackReminder: Bool { current == .modern && switchBackReminderPending }
 
+    /// A fixed style for a panel illustration with no saved preferences.
+    init(previewing style: InterfaceStyle) {
+        defaults = nil
+        current = style
+        quotaDisplayMode = .used
+        appearance = AppearancePreference()
+    }
+
     init(domain: String? = nil, rollout: Rollout = .current,
          appliesAppearancePreference: Bool = AppConfig.appliesAppearancePreference) {
         switch rollout {
