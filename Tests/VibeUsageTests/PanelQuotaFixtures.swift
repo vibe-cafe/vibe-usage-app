@@ -27,12 +27,15 @@ enum PanelQuotas: Sendable {
     case cursorLoading
     /// 132n: Cursor's read timed out.
     case cursorReadFailed
+    case cursorBreakdown
     /// 132o: Claude's sign-in was rejected.
     case claudeLoginExpired
     /// 132p: not subscribed to Cursor.
     case cursorNotEntitled
     /// 132q: Claude's live read timed out; the cache is shown.
     case claudeStale
+    case kimiIncompatible
+    case savedReading(ProviderRateLimit.Provider, ProviderRateLimit.Source, timedOut: Bool)
     /// 133d: Claude needs a sign-in, Cursor's read failed.
     case dots
     /// Cursor needs the separate sign-in, or Cursor ended it.
@@ -93,6 +96,16 @@ enum PanelQuotas: Sendable {
             var cursor = b.empty(.cursor, status: .retryableError, failure: .endpointTimedOut)
             cursor.planLabel = "Pro"
             set(cursor)
+        case .cursorBreakdown:
+            var cursor = ProviderRateLimit(provider: .cursor, meters: [
+                .init(id: "plan", label: "Month", window: b.window(40, 720, due: 42), breakdown: [
+                    .init(label: "自家模型", utilization: 40),
+                    .init(label: "第三方模型", utilization: 20),
+                ]),
+                .init(id: "on-demand", label: "On-demand", window: .init(utilization: 12)),
+            ], planLabel: "Pro", status: .ok, fetchedAt: now)
+            cursor.source = .live
+            set(cursor)
         case .claudeLoginExpired:
             var claude = b.empty(.claudeCode, status: .unauthorized, failure: .credentialsRejected)
             claude.planLabel = "Max"
@@ -105,6 +118,11 @@ enum PanelQuotas: Sendable {
             claude.source = .cache
             claude.liveFailure = .claudeTimedOut
             set(claude)
+        case .kimiIncompatible:
+            set(b.empty(.kimiCode, status: .error("fixture"), failure: .cliSchemaMismatch))
+        case let .savedReading(provider, source, timedOut):
+            byProvider[provider]?.source = source
+            byProvider[provider]?.liveFailure = timedOut ? .endpointTimedOut : nil
         case .dots:
             set(b.empty(.claudeCode, status: .unauthorized, failure: .credentialsNotFound))
             set(b.empty(.cursor, status: .retryableError, failure: .endpointTimedOut))

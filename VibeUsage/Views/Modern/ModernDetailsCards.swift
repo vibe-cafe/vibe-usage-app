@@ -1,16 +1,10 @@
 import AppKit
 import SwiftUI
 
-// MARK: - Section (135)
-
-/// The four cards 展开详情 adds under the two cards above, whose look never
-/// changes (135a): 模型分布 and Token 构成, then 终端分布 and 工具分布,
-/// 244 × 252 each. They count what 近期消耗 counts — its period, the filters
-/// and the selected subscription (135b) — and each distribution card has its
-/// own Token / 费用 switch (135c). Rankings, shares, rank colors and the Token
-/// composition come from `UsageDisplaySnapshot`; the cards only draw them.
+/// Rankings and token composition inside the recent usage disclosure.
 struct ModernDetailsSection: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.recentUsagePreview) private var preview
     /// Off-screen renders only: the card whose 「其余 N 个」 list starts open.
     var openRemainder: UsageRanking.Dimension?
     @State private var keeper = UsageFiguresKeeper()
@@ -19,7 +13,8 @@ struct ModernDetailsSection: View {
         // Reads only what the figures depend on: switching a card's metric or
         // opening a list redraws the grid without rebuilding the snapshot.
         let filters = appState.modernPanel.usageFilters(appState.filters, enabled: appState.quotaCardProviders)
-        return ModernDetailsGrid(figures: keeper.figures(appState, filters: filters), openRemainder: openRemainder)
+        return ModernDetailsGrid(figures: keeper.figures(appState, filters: filters, now: preview.now ?? appState.usageNow()),
+                                 openRemainder: openRemainder)
     }
 }
 
@@ -66,24 +61,39 @@ private struct ModernDetailsGrid: View {
         }
     }
 
-    var body: some View {
-        VStack(spacing: ModernTheme.cardSpacing) {
-            HStack(spacing: ModernTheme.cardSpacing) {
+    private var tokenCard: some View {
+        ModernDetailCard(
+            title: "Token 构成", metric: .tokens, ranking: snapshot?.tokenComposition,
+            phase: phase, isStale: isStale, namesAreDynamic: false
+        )
+    }
+
+    private var vrule: some View {
+        Rectangle().fill(ModernQuotaWindows.hairline).frame(width: 1)
+    }
+
+    @ViewBuilder private var cards: some View {
+        VStack(spacing: 14) {
+            HStack(alignment: .top, spacing: 16) {
                 distribution(.model, title: "模型分布")
-                ModernDetailCard(
-                    title: "Token 构成", metric: .tokens, ranking: snapshot?.tokenComposition,
-                    phase: phase, isStale: isStale, namesAreDynamic: false
-                )
+                vrule
+                tokenCard
             }
-            HStack(spacing: ModernTheme.cardSpacing) {
+            Rectangle().fill(ModernQuotaWindows.hairline).frame(height: 1)
+            HStack(alignment: .top, spacing: 16) {
                 distribution(.terminal, title: "终端分布")
+                vrule
                 distribution(.tool, title: "工具分布")
             }
         }
+    }
+
+    var body: some View {
+        cards
         .overlayPreferenceValue(RemainderAnchorKey.self) { anchors in
             GeometryReader { proxy in
                 if let open = openRemainder, let anchor = anchors[open], let snapshot {
-                    let metric = appState.modernPanel[metricFor: open]
+                    let metric = appState.modernPanel.distributionMetric
                     let ranking = snapshot.ranking(open, by: metric)
                     if !ranking.collapsed.isEmpty {
                         remainderList(Array(ranking.collapsed), metric: metric, cardTotal: ranking.total,
@@ -109,14 +119,13 @@ private struct ModernDetailsGrid: View {
     }
 
     private func distribution(_ dimension: UsageRanking.Dimension, title: String) -> some View {
-        let metric = appState.modernPanel[metricFor: dimension]
+        let metric = appState.modernPanel.distributionMetric
         return ModernDetailCard(
             title: title, metric: metric, ranking: snapshot?.ranking(dimension, by: metric),
             phase: phase, isStale: isStale, namesAreDynamic: true,
             remainder: (dimension, {
                 openRemainder = openRemainder == dimension ? nil : dimension
-            }),
-            selectMetric: { appState.modernPanel[metricFor: dimension] = $0 }
+            })
         )
     }
 
@@ -233,8 +242,6 @@ private final class RemainderDismissal {
 
 // MARK: - Card
 
-/// One card: title (with the Token / 费用 switch on the three distributions),
-/// the ring 12 pt below it, then the rows.
 private struct ModernDetailCard: View {
     let title: String
     let metric: MetricMode
@@ -246,23 +253,32 @@ private struct ModernDetailCard: View {
     let namesAreDynamic: Bool
     /// 「其余 N 个」: the dimension and what opens or closes its list.
     var remainder: (dimension: UsageRanking.Dimension, toggle: () -> Void)?
-    var selectMetric: ((MetricMode) -> Void)?
 
     var body: some View {
-        ModernCard(title: title) {
-            if let selectMetric {
-                ModernMetricSwitch(metric: metric, select: selectMetric)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(ModernTheme.text(12, .medium))
+                    .foregroundStyle(ModernTheme.secondaryText)
+                Spacer(minLength: 0)
             }
-        } content: {
-            VStack(spacing: 12) {
-                ring
-                rows
-            }
-            .padding(.top, 4)
-            .frame(height: 252 - 2 * ModernTheme.cardPadding - 20 - 8, alignment: .top)
-            .opacity(isStale ? 0.38 : 1)
+            .frame(height: 20)
+            figuresBody
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
+
+    private var figuresBody: some View {
+        VStack(spacing: 12) {
+            ring
+            rows
+        }
+        .padding(.top, 4)
+        .frame(minHeight: Self.figuresHeight, alignment: .top)
+        .opacity(isStale ? 0.38 : 1)
+    }
+
+    private static let figuresHeight: CGFloat = 252 - 2 * ModernTheme.cardPadding - 20 - 8
 
     private var figures: UsageRanking? { phase == .figures ? ranking : nil }
 
@@ -348,7 +364,7 @@ private struct ModernDetailCard: View {
 /// The Token / 费用 pair at the right of a distribution card's title: the
 /// period chips' look, the selected one lit. Its text edge stays on the
 /// card's 28 pt line (the chip padding hangs past it).
-private struct ModernMetricSwitch: View {
+struct ModernMetricSwitch: View {
     let metric: MetricMode
     let select: (MetricMode) -> Void
 
@@ -418,7 +434,7 @@ private struct ModernDetailRowLayout: View {
             RoundedRectangle(cornerRadius: 2, style: .continuous)
                 .fill(swatch)
                 .frame(width: 7, height: 7)
-                .padding(.trailing, 7)
+            .padding(.trailing, 7)
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 name
                     .font(ModernTheme.text(13, .medium))
@@ -469,22 +485,7 @@ private struct ModernRemainderList: View {
             }
         }
         .padding(.horizontal, RemainderListPlacement.horizontalPadding)
-        .background {
-            let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
-            shape
-                .fill(LinearGradient(colors: [Color(settingsHex: 0x2A2E34), Color(settingsHex: 0x22262B)],
-                                     startPoint: .top, endPoint: .bottom))
-                .overlay {
-                    // `inset 0 1px 0 rgba(255,255,255,.08)`
-                    shape.strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
-                        .mask(alignment: .top) {
-                            LinearGradient(colors: [.white, .clear], startPoint: .top, endPoint: .bottom)
-                                .frame(height: 9)
-                        }
-                }
-                .shadow(color: .black.opacity(0.5), radius: 11, y: 8)
-                .overlay { shape.inset(by: -1).strokeBorder(Color.black.opacity(0.45), lineWidth: 1) }
-        }
+        .background(RecentUsageBlockBackground(cornerRadius: 9))
     }
 
     private var list: some View {

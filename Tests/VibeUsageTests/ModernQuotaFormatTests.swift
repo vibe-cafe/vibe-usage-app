@@ -5,6 +5,7 @@ import Testing
 /// How the new 订阅配额 card writes numbers and times. The values come from
 /// `QuotaPanelDisplay` (tested in `QuotaPanelDisplayTests`); this is only
 /// their wording.
+@MainActor
 struct ModernQuotaFormatTests {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
     private let hours: TimeInterval = 3_600
@@ -25,30 +26,22 @@ struct ModernQuotaFormatTests {
         #expect(ModernQuotaFormat.percent(100, mode: .used) == "100")
     }
 
-    @Test func onlyTheOverviewRowShortensAntigravity() {
-        #expect(ProviderRateLimit.Provider.antigravity.overviewName == "Antigravity")
+    @Test func shortNamesFitTheRowAndLeaveFullNamesAvailable() {
+        #expect(ProviderRateLimit.Provider.antigravity.rowName == "Antigravity")
         #expect(ProviderRateLimit.Provider.antigravity.displayName == "Antigravity / AGY")
-        for provider in ProviderRateLimit.Provider.allCases where provider != .antigravity {
-            #expect(provider.overviewName == provider.displayName)
+        #expect(ProviderRateLimit.Provider.opencodeGo.rowName == "OpenCode")
+        #expect(ProviderRateLimit.Provider.opencodeGo.displayName == "OpenCode Go")
+        for provider in ProviderRateLimit.Provider.allCases where provider != .antigravity && provider != .opencodeGo {
+            #expect(provider.rowName == provider.displayName)
         }
     }
 
-    @Test func forecastsReadAsTheDesignWritesThem() {
-        #expect(ModernQuotaFormat.prediction(.untilReset) == "够用到重置")
-        #expect(ModernQuotaFormat.prediction(.runsOutIn(30 * 60)) == "约 30 分钟后用完")
-        #expect(ModernQuotaFormat.prediction(.runsOutIn(20)) == "约 1 分钟后用完")
-        #expect(ModernQuotaFormat.prediction(.runsOutIn(3 * hours)) == "约 3 小时后用完")
-        #expect(ModernQuotaFormat.prediction(.runsOutIn(23.7 * hours)) == "约 1 天后用完")
-        #expect(ModernQuotaFormat.prediction(.runsOutIn(46 * hours)) == "约 2 天后用完")
-    }
-
-    @Test func durationsRoundToTheirLastUnit() {
-        #expect(ModernQuotaFormat.duration(89 * hours - 60) == "3 天 17 小时")
-        #expect(ModernQuotaFormat.duration(3 * 24 * hours) == "3 天")
-        #expect(ModernQuotaFormat.duration(2 * hours + 5 * 60 + 20) == "2 小时 5 分钟")
-        #expect(ModernQuotaFormat.duration(hours) == "1 小时")
-        #expect(ModernQuotaFormat.duration(12 * 60) == "12 分钟")
-        #expect(ModernQuotaFormat.duration(5) == "1 分钟")
+    @Test func forecastsRoundToMinutesHoursOrDays() {
+        #expect(ModernQuotaFormat.roughly(20) == "1 分钟")
+        #expect(ModernQuotaFormat.roughly(30 * 60) == "30 分钟")
+        #expect(ModernQuotaFormat.roughly(3 * hours) == "3 小时")
+        #expect(ModernQuotaFormat.roughly(23.7 * hours) == "1 天")
+        #expect(ModernQuotaFormat.roughly(46 * hours) == "2 天")
     }
 
     private func meter(_ window: RateLimitWindow, label: String = "7d") -> QuotaPanelMeter {
@@ -62,27 +55,11 @@ struct ModernQuotaFormatTests {
         let soon = meter(.init(utilization: 50, resetsAt: now.addingTimeInterval(2 * hours), windowDuration: 5 * hours))
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm"
-        #expect(ModernQuotaFormat.reset(soon) == formatter.string(from: now.addingTimeInterval(2 * hours)))
+        #expect(ModernQuotaRow.resetText(soon, usedUp: false) == formatter.string(from: now.addingTimeInterval(2 * hours)) + " 重置")
         let later = meter(.init(utilization: 50, resetsAt: now.addingTimeInterval(89 * hours), windowDuration: 168 * hours))
-        #expect(ModernQuotaFormat.reset(later) == "4天后")
+        #expect(ModernQuotaRow.resetText(later, usedUp: true) == "4 天后恢复")
         let unknown = meter(.init(utilization: 50))
-        #expect(ModernQuotaFormat.reset(unknown) == nil)
-    }
-
-    @Test func tooltipNamesTheWindowAndOnlyWhatIsKnown() throws {
-        let weekly = meter(.init(utilization: 21, resetsAt: now.addingTimeInterval(89 * hours), windowDuration: 168 * hours))
-        let tooltip = try #require(ModernQuotaFormat.tooltip(for: weekly, provider: .codex))
-        #expect(tooltip.title == "7 天窗口")
-        #expect(tooltip.lines == [
-            .init(label: "已使用", value: "21%"),
-            .init(label: "已过去", value: "3 天 7 小时"),
-            .init(label: "离重置", value: "3 天 17 小时"),
-        ])
-        let monthly = meter(.init(utilization: 78), label: "Monthly")
-        let plain = try #require(ModernQuotaFormat.tooltip(for: monthly, provider: .opencodeGo))
-        #expect(plain.title == "mo" && plain.lines == [.init(label: "已使用", value: "78%")])
-        let expired = meter(.init(utilization: 40, resetsAt: now.addingTimeInterval(-60), windowDuration: 168 * hours))
-        #expect(ModernQuotaFormat.tooltip(for: expired, provider: .codex) == nil)
+        #expect(ModernQuotaRow.resetText(unknown, usedUp: false) == nil)
     }
 
     /// The Cursor sample `QuotaCLIBridgeTests` decodes: Month 48% with its
@@ -98,7 +75,7 @@ struct ModernQuotaFormatTests {
         return try #require(QuotaCLIBridge.snapshots(from: envelope).first)
     }
 
-    @Test func aReadingPastItsResetShowsNoTooltipNotEvenItsSplit() throws {
+    @Test func expiredMetersHaveNoCurrentPercentage() throws {
         let cursor = try cursorWithSplit()
         func month(at instant: String) throws -> QuotaPanelMeter {
             let now = try #require(Formatters.dateFromISO8601(instant))
@@ -106,12 +83,11 @@ struct ModernQuotaFormatTests {
             return try #require(display.detail?.rows.first { $0.id == "plan" })
         }
         let current = try month(at: "2026-10-23T00:00:00Z")
-        let lines = try #require(ModernQuotaFormat.tooltip(for: current, provider: .cursor)).lines
-        #expect(lines.contains(.init(label: "Cursor 模型", value: "4%")))
-        #expect(lines.contains(.init(label: "第三方模型", value: "88%")))
+        #expect(current.breakdown.map(\.utilization) == [4, 88])
         let expired = try month(at: "2026-11-02T00:00:00Z")
         #expect(expired.message == "已重置，等下次读取")
-        #expect(ModernQuotaFormat.tooltip(for: expired, provider: .cursor) == nil)
+        #expect(expired.percent(in: .used) == nil)
+        #expect(ModernQuotaRowPopoverContent.breakdownLines(for: expired).isEmpty)
     }
 
     @Test(arguments: QuotaDisplayMode.allCases)
@@ -125,15 +101,37 @@ struct ModernQuotaFormatTests {
         ], status: .ok)
         let display = QuotaPanelDisplay(snapshots: [cursor], enabled: [.cursor], selected: nil, now: now, mode: mode)
         let meter = try #require(display.detail?.rows.first)
-        let tooltip = try #require(ModernQuotaFormat.tooltip(for: meter, provider: .cursor))
+        #expect(meter.breakdown.map(\.utilization) == [40, 20])
         #expect(mode.classicPercentText(used: 60) == (mode == .used ? "60%" : "40%"))
-        #expect(tooltip.lines.map(\.value) == ["60%", "40%", "20%"])
         #expect(parts.map { mode.classicBreakdownPercentText(used: $0.utilization) }
                 == (mode == .used ? ["40%", "20%"] : ["已使用 40%", "已使用 20%"]))
     }
 
+    @Test(arguments: QuotaDisplayMode.allCases)
+    func popoverBreakdownsAlwaysShowUsedPercent(mode: QuotaDisplayMode) throws {
+        let snapshot = ProviderRateLimit(provider: .codex, meters: [
+            .init(id: "weekly", label: "7d", window: .init(utilization: 60), breakdown: [
+                .init(label: "自家模型", utilization: 40),
+                .init(label: "第三方模型", utilization: 20),
+            ]),
+            .init(id: "on-demand", label: "On-demand", window: .init(utilization: 55), breakdown: [
+                .init(label: "其他用量", utilization: 0.4),
+            ]),
+        ], status: .ok)
+        let display = QuotaPanelDisplay(snapshots: [snapshot], enabled: [.codex], selected: nil, now: now, mode: mode)
+        let row = try #require(display.detail)
+        let weekly = try #require(row.rows.first { $0.id == "weekly" })
+        let extra = try #require(row.rows.first { $0.id == "on-demand" })
+        #expect(weekly.percent(in: row.mode) == (mode == .used ? 60 : 40))
+        #expect(ModernQuotaRowPopoverContent.breakdownLines(for: weekly) == ["自家模型 已用 40%", "第三方模型 已用 20%"])
+        #expect(ModernQuotaRowPopoverContent.breakdownLines(for: extra) == ["其他用量 已用 0.4%"])
+        let label = ModernQuotaRow.accessibilityLabel(for: row)
+        #expect(label.contains("其中 自家模型 已用 40%，其中 第三方模型 已用 20%"))
+        #expect(label.contains("额外，其中 其他用量 已用 0.4%"))
+    }
+
     private func overviewRow(_ snapshot: ProviderRateLimit, models: [RateLimitMeter] = []) throws -> QuotaSubscriptionDisplay {
-        let display = QuotaPanelDisplay(snapshots: [snapshot], enabled: [snapshot.provider, .grok], selected: nil, now: now,
+        let display = QuotaPanelDisplay(snapshots: [snapshot], enabled: [snapshot.provider], selected: nil, now: now,
                                        modelMeters: [snapshot.provider: models])
         return try #require(display.overview.rows.first { $0.provider == snapshot.provider })
     }
@@ -149,29 +147,114 @@ struct ModernQuotaFormatTests {
                 .init(id: "team", label: "Team", window: window(remaining, 720 * hours, due: 33)),
             ], status: .ok, fetchedAt: now)
         }
-        let alerting = try overviewRow(team(5))
-        #expect(alerting.additionalAlert?.id == "team" && alerting.tightest?.id == "team")
-        #expect(ModernQuotaFormat.overviewChips(alerting) == [
-            .init(id: "team", label: "Team", percent: 5, tone: .red, isColumn: false),
-        ])
-        let calm = try overviewRow(team(70))
-        #expect(calm.additionalAlert == nil)
-        #expect(ModernQuotaFormat.overviewChips(calm) == [
-            .init(id: "team", label: "Team", percent: 70, tone: .neutral, isColumn: false),
-        ])
+        for remaining in [5.0, 70.0] {
+            let row = try overviewRow(team(remaining))
+            let windows = ModernQuotaWindows.split(row)
+            #expect(windows.short == nil && windows.long?.id == "team")
+            #expect(windows.long?.percent(in: .remaining) == remaining)
+        }
     }
 
-    @Test func overviewChipsPutTheAlertBeforeTheRingWindows() throws {
+    @Test func modelAlertsStayInThePopoverAlongsideTheTwoTimeWindows() throws {
         let claude = ProviderRateLimit(provider: .claudeCode, fiveHour: window(36, 5 * hours, due: 16),
                                        sevenDay: window(53, 168 * hours, due: 39), status: .ok, fetchedAt: now)
         let fable = RateLimitMeter(id: "fable", label: "Fable", window: window(9, 168 * hours, due: 61))
-        let chips = ModernQuotaFormat.overviewChips(try overviewRow(claude, models: [fable]))
-        #expect(chips.map(\.label) == ["Fable", "5h", "7d"])
-        #expect(chips.map(\.isColumn) == [false, true, true])
-        #expect(chips.map(\.tone) == [.red, .neutral, .neutral])
+        let row = try overviewRow(claude, models: [fable])
+        let windows = ModernQuotaWindows.split(row)
+        #expect(windows.short?.label == "5h" && windows.long?.label == "7d")
+        #expect(row.additionalAlert?.label == "Fable")
+        #expect(ModernQuotaRow.popoverItems(row).alerts.contains { $0.title.contains("Fable") })
         let weeklyOnly = ProviderRateLimit(provider: .claudeCode, sevenDay: window(62, 168 * hours, due: 55),
                                            status: .ok, fetchedAt: now)
-        #expect(ModernQuotaFormat.overviewChips(try overviewRow(weeklyOnly)).map(\.label) == ["7d"])
+        let single = ModernQuotaWindows.split(try overviewRow(weeklyOnly))
+        #expect(single.short == nil && single.long?.label == "7d")
+    }
+
+    @Test func recoveryButtonsMatchTheReadOutcome() throws {
+        let examples: [(PanelQuotas, ProviderRateLimit.Provider, QuotaSubscriptionDisplay.Recovery?)] = [
+            (.cursorSignIn, .cursor, .login), (.cursorSignInExpired, .cursor, .login),
+            (.cursorReadFailed, .cursor, .retry), (.kimiIncompatible, .kimiCode, .retry),
+            (.claudeNonSubscription, .claudeCode, .settings), (.claudePolicy, .claudeCode, nil),
+            (.codexPausedEmpty, .codex, nil), (.normal, .codex, nil),
+        ]
+        for (fixture, provider, expected) in examples {
+            let snapshot = try #require(fixture.snapshots(now: now).first { $0.provider == provider })
+            #expect(try overviewRow(snapshot).recovery == expected)
+        }
+    }
+
+    @Test func badgesDistinguishUrgencyFromPausedAndOlderReadings() throws {
+        let examples: [(PanelQuotas, ProviderRateLimit.Provider, ModernQuotaRow.Attention?)] = [
+            (.design, .codex, .alert), (.design, .claudeCode, .alert), (.normal, .codex, nil),
+            (.codexPausedKept, .codex, .paused), (.codexPausedEmpty, .codex, .paused),
+            (.claudePolicyKept, .claudeCode, .stale), (.claudePolicy, .claudeCode, nil),
+            (.cursorReadFailed, .cursor, nil),
+        ]
+        for (fixture, provider, expected) in examples {
+            let snapshot = try #require(fixture.snapshots(now: now).first { $0.provider == provider })
+            #expect(try ModernQuotaRow.attention(for: overviewRow(snapshot)) == expected)
+        }
+        let cold = QuotaPanelDisplay(snapshots: [], enabled: [.cursor], selected: nil, now: now, refreshing: [.cursor])
+        let row = try #require(cold.detail)
+        #expect(row.showsSkeleton && ModernQuotaRow.attention(for: row) == nil)
+        // The row icon drops the badge when the row has no figures: the full reason sits where the gauges go.
+        let tiles: [(PanelQuotas, ProviderRateLimit.Provider, ModernQuotaRow.Attention?)] = [
+            (.codexPausedEmpty, .codex, nil), (.codexPausedKept, .codex, .paused), (.design, .codex, .alert),
+        ]
+        for (fixture, provider, expected) in tiles {
+            let snapshot = try #require(fixture.snapshots(now: now).first { $0.provider == provider })
+            #expect(try ModernQuotaRow.tileAttention(for: overviewRow(snapshot)) == expected)
+        }
+        // VoiceOver: a paused row that kept figures reads its reason once, then the source.
+        let kept = try #require(PanelQuotas.codexPausedKept.snapshots(now: now).first { $0.provider == .codex })
+        let label = try ModernQuotaRow.accessibilityLabel(for: overviewRow(kept))
+        #expect(label.components(separatedBy: "网络出口在中国大陆，已暂停读取").count == 2)
+        #expect(label.hasSuffix("来源：缓存"))
+    }
+
+    @Test func popoversSeparateFailureDetailsAndSources() throws {
+        let examples: [(PanelQuotas, ProviderRateLimit.Provider, String, String?, String?)] = [
+            (.codexPausedKept, .codex, "网络出口在中国大陆，已暂停读取", nil, "来源：缓存"),
+            (.claudePolicyKept, .claudeCode, "组织策略关闭了 Claude Code 非必要流量", nil, "来源：Claude 桌面端记录"),
+            (.codexPausedEmpty, .codex, "网络出口在中国大陆，已暂停读取", nil, nil),
+            (.claudePolicy, .claudeCode, QuotaStatusText.policyBlocksReading, nil, nil),
+            (.cursorReadFailed, .cursor, "暂时读不到额度", "读取超时", nil),
+            (.kimiIncompatible, .kimiCode, "暂时读不到额度", "配额 CLI 版本不兼容", nil),
+        ]
+        for (fixture, provider, title, detail, source) in examples {
+            let snapshot = try #require(fixture.snapshots(now: now).first { $0.provider == provider })
+            let row = try overviewRow(snapshot)
+            let items = ModernQuotaRow.popoverItems(row)
+            #expect(items.alerts.map(\.title) == [title])
+            #expect(items.alerts.first?.detail == detail)
+            #expect(items.sourceNote == source)
+            if row.rows.isEmpty && row.recovery == nil { #expect(row.emptyRowMessage == title) }
+        }
+    }
+
+    @Test func rowAccessibilitySpeaksTheDisplayedWindowsStatusAndFullReasons() throws {
+        var quota = ProviderRateLimit(provider: .opencodeGo,
+                                     fiveHour: .init(utilization: 98, resetsAt: now.addingTimeInterval(hours)),
+                                     sevenDay: .init(utilization: 41, resetsAt: now.addingTimeInterval(4 * 24 * hours)),
+                                     planLabel: "Pro", status: .ok)
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        let reset = formatter.string(from: now.addingTimeInterval(hours))
+        for mode in QuotaDisplayMode.allCases {
+            let panel = QuotaPanelDisplay(snapshots: [quota], enabled: [.opencodeGo], selected: nil, now: now, mode: mode)
+            let row = try #require(panel.detail)
+            let used = mode == .used
+            let expected = "OpenCode Go，Pro，5h \(used ? "已用 98" : "剩余 2")%，\(reset) 重置，7d \(used ? "已用 41" : "剩余 59")%，4 天后重置，需要留意"
+            #expect(ModernQuotaRow.accessibilityLabel(for: row) == expected)
+        }
+        quota.liveFailure = .egressRegionUnsupported("CN")
+        let pausedLabel = try ModernQuotaRow.accessibilityLabel(for: overviewRow(quota))
+        #expect(pausedLabel.components(separatedBy: "网络出口在中国大陆，已暂停读取").count == 2)
+        quota.status = .noData
+        #expect(try ModernQuotaRow.accessibilityLabel(for: overviewRow(quota)) == "OpenCode Go，Pro，网络出口在中国大陆，已暂停读取")
+        quota.status = .retryableError
+        quota.liveFailure = .endpointTimedOut
+        #expect(try ModernQuotaRow.accessibilityLabel(for: overviewRow(quota)) == "OpenCode Go，Pro，暂时读不到额度，读取超时")
     }
 
     @Test(arguments: QuotaDisplayMode.allCases)
@@ -187,11 +270,12 @@ struct ModernQuotaFormatTests {
         #expect(center.label == "5h")
         #expect(center.percent(in: mode) == percent)
         #expect(detail.buttonPercent == percent)
-        #expect(ModernQuotaFormat.overviewChips(detail).map(\.percent) == [percent, mode == .used ? 8 : 92])
+        let windows = ModernQuotaWindows.split(detail)
+        #expect(windows.short?.percent(in: mode) == percent)
+        #expect(windows.long?.percent(in: mode) == (mode == .used ? 8 : 92))
         let gauge = try #require(ModernGaugeValue(detail.inner, mode: mode))
         #expect(gauge.fraction == percent / 100)
         #expect(gauge.expected == (mode == .used ? 0.4 : 0.6))
-        #expect(ModernQuotaFormat.tooltip(for: center, provider: .codex)?.lines.first == .init(label: "已使用", value: "23%"))
         let first = try #require(panel.overview.rows.first)
         #expect(first.provider == .claudeCode && first.tone == .red)
         #expect(first.buttonStatus == "已用完" && first.comment == "已用完")
@@ -202,11 +286,5 @@ struct ModernQuotaFormatTests {
         #expect(mode.classicPercentText(used: 99.7) == (mode == .used ? ">99%" : "0.3%"))
         #expect(mode.classicPercentText(used: 99.97) == (mode == .used ? ">99%" : "<0.1%"))
         #expect(mode.classicBreakdownPercentText(used: 0.36) == (mode == .used ? "0.4%" : "已使用 0.4%"))
-    }
-
-    @Test func labelColumnWidensOnlyForNamedAllowances() {
-        #expect(ModernQuotaFormat.labelColumnWidth(["5h", "7d"]) == 28)
-        #expect(ModernQuotaFormat.labelColumnWidth(["5h", "7d", "Fable"]) == 40)
-        #expect(ModernQuotaFormat.labelColumnWidth(["5h", "额外"]) == 29)
     }
 }

@@ -27,7 +27,7 @@ struct QuotaPanelDisplay {
         buttons = subscriptions.count > 1 ? subscriptions : []
         overview = QuotaOverviewDisplay(subscriptions)
         detail = subscriptions.count == 1 ? subscriptions.first : subscriptions.first { $0.provider == selected }
-        refreshTargets = detail.map { [$0.provider] } ?? enabled
+        refreshTargets = enabled
         isRefreshing = !refreshing.isDisjoint(with: refreshTargets)
     }
 }
@@ -38,7 +38,8 @@ enum QuotaPaceTone: Int {
 
 struct QuotaOverviewDisplay {
     struct Remainder {
-        let providers: [ProviderRateLimit.Provider]
+        let hiddenRows: [QuotaSubscriptionDisplay]
+        var providers: [ProviderRateLimit.Provider] { hiddenRows.map(\.provider) }
         let summary: String?
         let tone: QuotaPaceTone
     }
@@ -72,7 +73,7 @@ struct QuotaOverviewDisplay {
         if labels.isEmpty, hidden.allSatisfy({ !$0.showsWhiteDot && $0.buttonRemaining != nil }) {
             labels.append("都正常")
         }
-        remainder = Remainder(providers: hidden.map(\.provider),
+        remainder = Remainder(hiddenRows: Array(hidden),
                               summary: labels.isEmpty ? nil : labels.joined(separator: " · "),
                               tone: hidden.first?.tone ?? .neutral)
     }
@@ -118,6 +119,7 @@ struct QuotaSubscriptionDisplay {
     var readState: ReadState { reading.state }
     var commentTone: QuotaPaceTone { readState == .normal && comment != nil ? tone : .neutral }
     var showsSkeleton: Bool { readState == .loading }
+    var stateTitle: String? { reading.title }
     var detailTitle: String? { rows.isEmpty ? reading.title : nil }
     var detailReason: String? { reading.reason }
     var showsWhiteDot: Bool {
@@ -160,7 +162,7 @@ struct QuotaSubscriptionDisplay {
         } else {
             rows = []
         }
-        sourceNote = rows.isEmpty ? nil : QuotaStatusText.sourceNote(for: snapshot)
+        sourceNote = rows.isEmpty ? nil : QuotaStatusText.sourceNote(for: snapshot, inPopover: true)
         let plan = rows.filter { !$0.isExtra }
         let current = plan.filter { $0.remaining != nil }
         tightest = current.min { ($0.remaining ?? 100) < ($1.remaining ?? 100) }

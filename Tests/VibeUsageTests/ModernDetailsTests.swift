@@ -328,13 +328,12 @@ struct ModernDetailsTests {
     // MARK: State
 
     @Test @MainActor
-    func cardMetricsAreSeparateAndOutliveAnOpen() {
+    func sharedDistributionMetricOutlivesAnOpen() {
         let state = ModernPanelState()
-        #expect(state[metricFor: .model] == .tokens)
-        state[metricFor: .model] = .cost
-        #expect(state[metricFor: .terminal] == .tokens && state[metricFor: .tool] == .tokens)
+        #expect(state.distributionMetric == .tokens)
+        state.distributionMetric = .cost
         state.panelDidOpen()
-        #expect(state[metricFor: .model] == .cost)
+        #expect(state.distributionMetric == .cost)
     }
 
     @Test @MainActor
@@ -361,7 +360,7 @@ struct ModernDetailsTests {
 
     // MARK: Height
 
-    /// The four cards are 252 pt whatever they hold, and an open list hangs
+    /// The four distribution cells keep their height, and an open list hangs
     /// over them without moving anything: the panel's height is the shell's.
     @Test @MainActor
     func detailsKeepTheirHeightWithFiguresAndAnOpenList() async throws {
@@ -375,7 +374,7 @@ struct ModernDetailsTests {
                 .environment(fixture.state))
             host.sizingOptions = [.intrinsicContentSize]
             host.layoutSubtreeIfNeeded()
-            let twoCardRows: CGFloat = 2 * 252 + ModernTheme.cardSpacing
+            let twoCardRows: CGFloat = 469
             #expect(host.fittingSize.height == twoCardRows)
         }
     }

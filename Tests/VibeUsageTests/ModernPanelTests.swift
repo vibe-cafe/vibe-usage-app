@@ -48,18 +48,64 @@ struct ModernPanelTests {
     }
 
     @Test @MainActor
-    func refreshScopeFollowsWhatIsOnScreen() {
+    func refreshAlwaysReadsAllEnabledSubscriptions() {
         let state = ModernPanelState()
         #expect(state.quotaRefreshScope(enabled: []) == nil)
-        // A single subscription has no 概览: its detail is the view.
-        #expect(state.quotaRefreshScope(enabled: [.cursor]) == .one(.cursor))
+        // Refresh also covers the single, non-filtering row.
+        #expect(state.quotaRefreshScope(enabled: [.cursor]) == .all)
         #expect(state.quotaRefreshScope(enabled: [.codex, .claudeCode]) == .all)
 
         state.selectedSubscription = .claudeCode
-        #expect(state.quotaRefreshScope(enabled: [.codex, .claudeCode]) == .one(.claudeCode))
+        #expect(state.quotaRefreshScope(enabled: [.codex, .claudeCode]) == .all)
         // A selection whose product was turned off falls back to 概览.
         #expect(state.quotaRefreshScope(enabled: [.codex, .grok]) == .all)
         #expect(state.focusedSubscription(enabled: [.codex, .grok]) == nil)
+    }
+
+    @Test @MainActor
+    func selectingARowFiltersUntilSelectedAgainAndALoneRowDoesNothing() {
+        let state = ModernPanelState()
+        let enabled: [ProviderRateLimit.Provider] = [.codex, .grok]
+        var changes = 0
+        state.onSubscriptionSelection = { changes += 1 }
+        state.toggleSubscription(.codex, enabled: enabled)
+        #expect(state.focusedSubscription(enabled: enabled) == .codex)
+        state.toggleSubscription(.grok, enabled: enabled)
+        #expect(state.focusedSubscription(enabled: enabled) == .grok)
+        state.toggleSubscription(.grok, enabled: enabled)
+        #expect(state.selectedSubscription == nil)
+        state.toggleSubscription(.codex, enabled: [.codex])
+        #expect(state.selectedSubscription == nil && changes == 3)
+    }
+
+    @Test @MainActor
+    func recoveryIsAnIndependentAccessibilityButton() async throws {
+        _ = NSApplication.shared
+        let snapshot = ProviderRateLimit(provider: .cursor, status: .noData, liveFailure: .signInExpired)
+        let panel = QuotaPanelDisplay(snapshots: [snapshot], enabled: [.cursor], selected: nil, now: Date())
+        let row = panel.overview.rows[0]
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 464, height: 40),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        // SwiftUI nodes implement the AppKit selectors without declaring NSAccessibilityProtocol.
+        func buttonLabels(_ element: AnyObject) -> [String] {
+            if element.accessibilityRole?() == .button {
+                return [element.accessibilityLabel?(), element.accessibilityTitle?()].compactMap { $0 }
+            }
+            return (element.accessibilityChildren?() ?? []).flatMap { buttonLabels($0 as AnyObject) }
+        }
+        for selectable in [false, true] {
+            let content = ModernQuotaRow(row: row, gap: 7, selectable: selectable, fix: {}) {}
+                .environment(\.accessibilityEnabled, true)
+            let host = NSHostingView(rootView: content)
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            _ = host.accessibilityChildren()
+            try await Task.sleep(for: .milliseconds(50))
+            host.displayIfNeeded()
+            let labels = buttonLabels(host)
+            #expect(labels.contains("Cursor，去登录"))
+            #expect(labels.contains(ModernQuotaRow.accessibilityLabel(for: row)) == selectable)
+        }
     }
 
     @Test @MainActor
@@ -556,13 +602,11 @@ struct ModernPanelHeightReportTests {
         window.contentView = host
 
         host.layoutSubtreeIfNeeded()
-        // Header 40 + 概览 row 46 + cards 208 + 8 + 208 + footer 38 (131a):
-        // the two cards stand the same height.
-        #expect(reports.last == 548)
+        #expect(reports.last == 605)
 
         fixture.state.modernPanel.detailsExpanded = true
         host.layoutSubtreeIfNeeded()
-        #expect(reports.last == 1_068)
+        #expect(reports.last == 1_141)
 
         layout.maxHeight = 700  // a short screen: the middle scrolls
         host.layoutSubtreeIfNeeded()
@@ -570,22 +614,21 @@ struct ModernPanelHeightReportTests {
 
         fixture.state.modernPanel.panelDidOpen()
         host.layoutSubtreeIfNeeded()
-        #expect(reports.last == 548)
+        #expect(reports.last == 605)
     }
 
-    /// The collapsed cards stand the same height whatever 订阅配额 shows:
-    /// two, three or four subscriptions, one of them opened, or none (no
-    /// 概览 row then: 4 pt instead of 46).
+    /// Height follows the number of visible quota rows, including the empty state.
     @Test @MainActor
-    func theQuotaCardKeepsTheSharedHeightInEveryCollapsedState() throws {
+    func quotaRowsDetermineTheCollapsedPanelHeight() throws {
         _ = NSApplication.shared
+        AppFonts.register(from: try #require(PanelTestResources.bundle))
         let cases: [(PanelScene, CGFloat)] = [
-            (PanelScene(id: "four", title: "4"), 548),
-            (PanelScene(id: "two", title: "2", subscriptions: [.codex, .claudeCode]), 548),
-            (PanelScene(id: "three", title: "3", subscriptions: [.claudeCode, .codex, .cursor]), 548),
-            (PanelScene(id: "opened", title: "Codex", selected: .codex), 548),
-            (PanelScene(id: "one", title: "1", subscriptions: [.claudeCode]), 506),
-            (PanelScene(id: "none", title: "0", subscriptions: []), 506),
+            (PanelScene(id: "four", title: "4"), 605),
+            (PanelScene(id: "two", title: "2", subscriptions: [.codex, .claudeCode]), 540),
+            (PanelScene(id: "three", title: "3", subscriptions: [.claudeCode, .codex, .cursor]), 580),
+            (PanelScene(id: "opened", title: "Codex", selected: .codex), 605),
+            (PanelScene(id: "one", title: "1", subscriptions: [.claudeCode]), 500),
+            (PanelScene(id: "none", title: "0", subscriptions: []), 514),
         ]
         for (scene, expected) in cases {
             let fixture = PanelFixture(scene)

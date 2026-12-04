@@ -227,17 +227,13 @@ struct UsageDisplayRulesTests {
         ]
         let snapshot = UsageDisplaySnapshot(buckets: buckets.reversed(), dataRange: .days(7),
                                             now: date(stamp), calendar: calendar)
-        var state = UsagePanelState()
-        #expect(state[metricFor: .model] == .tokens)
-        let tokens = snapshot.ranking(.model, by: state[metricFor: .model])
+        let tokens = snapshot.ranking(.model, by: .tokens)
         #expect(tokens.top.map(\.name) == ["A", "B", "C"])
         #expect(tokens.remainder.map(\.name) == ["D", "E"])
         #expect(tokens.remainderValue == 35 && tokens.total == 155)
         #expect(tokens.top.first?.share == 50.0 / 155)
         #expect(tokens.remainder.last?.share == 15.0 / 155)
-        state[metricFor: .model] = .cost
-        #expect(state[metricFor: .tool] == .tokens && state[metricFor: .terminal] == .tokens)
-        let cost = snapshot.ranking(.model, by: state[metricFor: .model])
+        let cost = snapshot.ranking(.model, by: .cost)
         #expect(cost.top.map(\.name) == ["E", "D", "C"])
         #expect(cost.top.map(\.color) == [.blue, .teal, .magenta])
         #expect(cost.remainder.map(\.name) == ["A", "B"])
@@ -246,7 +242,7 @@ struct UsageDisplayRulesTests {
         #expect(cost.top.first?.share == 5.0 / 12)
         let noCost = UsageRanking(values: ["A": 0, "B": 0, "C": 0, "D": 0])
         #expect((noCost.top + noCost.remainder).allSatisfy { $0.share == 0 })
-        let tools = snapshot.ranking(.tool, by: state[metricFor: .tool])
+        let tools = snapshot.ranking(.tool, by: .tokens)
         #expect(tools.top.map(\.value) == [155])
         #expect(tools.remainder.isEmpty)
     }
@@ -287,17 +283,14 @@ struct UsageDisplayRulesTests {
         state.toggleHeroUnit()
         state.hero = .token
         state.toggleHeroUnit()
-        state[metricFor: .terminal] = .cost
         #expect(state.effectiveFilters(manual, enabledSubscriptions: enabled) == original)
         state.selectedSubscription = .opencodeGo
         #expect(state.effectiveFilters(manual, enabledSubscriptions: enabled) != original)
         state.panelDidOpen()
         #expect(state.effectiveFilters(manual, enabledSubscriptions: enabled) == original)
         #expect(state.formatCost(1) == "￥7.00" && state.formatTokens(15_100_000) == "1510万")
-        #expect(state[metricFor: .terminal] == .cost)
         let relaunched = UsagePanelState()
         #expect(relaunched.formatCost(1) == "$1.00" && relaunched.formatTokens(15_100_000) == "15.1M")
-        #expect(relaunched[metricFor: .terminal] == .tokens)
     }
 
     @Test @MainActor
@@ -330,8 +323,9 @@ struct UsageDisplayRulesTests {
         #expect(state.currentQueryRange == .days(1))
         await state.fetchUsageData()
         #expect(snapshot()?.total.totalTokens == 1)
-        state.applyDefaultTimeRange(forModernInterface: true)
-        #expect(state.timeRange == .today)
+        state.applyDefaultTimeRange()
+        #expect(state.timeRange == .oneDay && snapshot()?.total.totalTokens == 1)
+        state.timeRange = .today
         #expect(state.currentQueryRange == .from(Calendar.current.startOfDay(for: Date())))
         #expect(snapshot() == nil)
         state.timeRange = .sevenDays
@@ -350,7 +344,7 @@ struct UsageDisplayRulesTests {
         #expect(snapshot() == nil)
         await state.fetchUsageData()
         #expect(snapshot()?.total.totalTokens == 4)
-        state.applyDefaultTimeRange(forModernInterface: false)
+        state.applyDefaultTimeRange()
         #expect(state.currentQueryRange == .days(1) && snapshot() == nil)
         state.applyConfig(nil)
         state.timeRange = .custom

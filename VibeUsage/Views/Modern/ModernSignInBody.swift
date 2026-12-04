@@ -61,7 +61,8 @@ struct ModernSignInBody: View {
                 }
             }
         }
-        .padding(.top, 3)
+        // 卡片标题下统一 16 pt；这一行字的字形在行框里偏下，往上提，和别的卡片看起来一样远。
+        .padding(.top, -4)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .frame(height: ModernTheme.cardBodyHeight, alignment: .top)
     }

@@ -40,7 +40,7 @@ struct RangePrefetchTests {
                 notificationCenter: notifications
             )
             state.usageNow = { self.now }
-            state.applyDefaultTimeRangeForInterfaceStyle()
+            state.applyDefaultTimeRange()
             return state
         }
 
@@ -229,6 +229,7 @@ struct RangePrefetchTests {
         let f = Fixture()
         defer { f.clean() }
         let state = f.state()
+        state.timeRange = .today
         let today = state.currentQueryRange
         var finishActivity: CheckedContinuation<Void, Never>?
         f.beforeActivity = { range in
@@ -279,6 +280,7 @@ struct RangePrefetchTests {
         let state = f.state()
         var release: CheckedContinuation<Void, Never>?
         f.beforeUsage = { _ in await withCheckedContinuation { release = $0 } }
+        state.timeRange = .today
         state.selectUsagePeriod(.oneDay)
         try await waitForDashboard { release != nil && state.activity != nil }
         state.selectInterfaceStyle(.classic)
@@ -450,7 +452,7 @@ struct RangePrefetchTests {
         try await waitForDashboard {
             state.buckets.first?.estimatedCost == 2 && state.activity?.summary?.activeSeconds == 2
         }
-        state.selectUsagePeriod(.today)
+        state.selectUsagePeriod(.oneDay)
         state.selectUsagePeriod(.sevenDays)
         await state.panelWillOpen().value
         #expect(f.usage.count == 7 && f.activity.count == 7)
@@ -475,6 +477,7 @@ struct RangePrefetchTests {
         let f = Fixture()
         defer { f.clean() }
         let state = f.state()
+        state.timeRange = .today
         let today = state.currentQueryRange
         var finishToday: CheckedContinuation<Void, Never>?
         var finishWeek: CheckedContinuation<Void, Never>?

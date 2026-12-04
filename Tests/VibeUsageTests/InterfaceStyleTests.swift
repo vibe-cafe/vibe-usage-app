@@ -420,13 +420,13 @@ struct InterfaceStyleTests {
                 quotaDefaults: defaults,
                 interfaceStyle: InterfaceStylePreference(domain: domain, rollout: .released)
             )
-            state.applyDefaultTimeRangeForInterfaceStyle()
+            state.applyDefaultTimeRange()
             #expect(state.timeRange == .oneDay)
             #expect(state.interfaceStyle.showsClassicReminder)
 
             state.acceptClassicStyleReminder()
             #expect(state.interfaceStyle.current == .modern)
-            #expect(state.timeRange == .today)
+            #expect(state.timeRange == .oneDay)  // 12-04 起新版也默认 24H
             #expect(state.interfaceStyle.showsSwitchBackReminder)
 
             state.selectInterfaceStyle(.classic)

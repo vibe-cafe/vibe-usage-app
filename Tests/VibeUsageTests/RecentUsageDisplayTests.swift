@@ -68,12 +68,10 @@ struct RecentUsageDisplayTests {
         #expect(figures.text(.cost) == "¥288.43")
         #expect(figures.exactText(.cost) == "¥288.4259")
         #expect(figures.unitHint(.cost) == "点一下换成美元")
-        #expect(figures.text(.activeTime) == "3h 12m")
-        #expect(figures.text(.workTime) == "4h 28m")
-        #expect(RecentUsageFigures.rows(besides: .cost) == [.metric(.token), .metric(.activeTime), .workTime])
-        #expect(RecentUsageFigures.rows(besides: .token) == [.metric(.cost), .metric(.activeTime), .workTime])
-        #expect(RecentUsageFigures.rows(besides: .activeTime) == [.metric(.cost), .metric(.token), .workTime])
-        #expect(RecentUsageFigures.rowLabel(.workTime) == "AI 工时")
+        #expect(figures.text(.activeTime) == "3.2h")
+        #expect(figures.text(.workTime) == "4.5h")
+        #expect(RecentUsageStripMetric.four.map(\.shortName) == ["费用", "Token", "缓存", "活跃"])
+        #expect(RecentUsageStripMetric.four.map(\.chartMode) == [.cost, .token, nil, .activeTime])
 
         // A recorded period without any: 「0m」, like active time.
         let idle = RecentUsageFigures(total: total, activity: ActivityTime(activeSeconds: 0, workSeconds: 0, parallel: nil),
@@ -82,7 +80,7 @@ struct RecentUsageDisplayTests {
         #expect(idle.text(.workTime) == "0m")
     }
 
-    @Test func tokensUseThreeSignificantDigitsAndDurationsPadMinutes() {
+    @Test func tokensUseThreeSignificantDigitsAndDurationHoverPreservesMinutes() {
         // The design's figures (134a–134l); the classic formatter is untouched.
         let expected: [(Int, String)] = [
             (1_040_000_000, "1.04B"), (421_000_000, "421M"), (93_100_000, "93.1M"), (210_000, "210K"),
@@ -102,8 +100,9 @@ struct RecentUsageDisplayTests {
         let durations: [(Int, String)] = [(0, "0m"), (30, "30s"), (2_880, "48m"), (11_520, "3h 12m"),
                                           (68_700, "19h 05m"), (169_200, "47h")]
         for (seconds, text) in durations {
-            #expect(RecentUsageNumber.duration(seconds) == text, "\(seconds)")
+            #expect(RecentUsageNumber.exactDuration(seconds) == text, "\(seconds)")
         }
+        #expect(RecentUsageNumber.duration(68_700) == "19.1h")
         #expect(ActivityTime.duration(68_700) == "19h 5m")
         let report = ActivityReport(UsageActivity(activeSeconds: 11_520, workSeconds: 16_080, parallel: 1.4,
                                                   series: [], firstBucketStart: "2026-01-01T00:00:00Z"),
@@ -371,17 +370,18 @@ struct RecentUsageDisplayTests {
         let state = modernState(suite, activity: { _, _, _ in throw URLError(.notConnectedToInternet) },
                                 usageReads: { reads += 1 })
         #expect(state.timeRange == .oneDay)
-        state.applyDefaultTimeRangeForInterfaceStyle()  // what initialize() does before the launch fetch
-        #expect(state.timeRange == .today)
-
+        state.applyDefaultTimeRange()  // what initialize() does before the launch fetch
+        #expect(state.timeRange == .oneDay)
+        state.timeRange = .today
         state.selectInterfaceStyle(.classic)
         #expect(state.timeRange == .oneDay)
         try await waitForDashboard { reads == 1 }
-        state.selectInterfaceStyle(.classic)  // no change, nothing read
-        state.timeRange = .today
-        state.selectInterfaceStyle(.modern)   // already on 今天: nothing read
-        #expect(state.timeRange == .today)
+        state.selectInterfaceStyle(.modern)
+        await Task.yield()
+        #expect(reads == 1)
+        state.timeRange = .sevenDays
         state.selectInterfaceStyle(.classic)
+        #expect(state.timeRange == .oneDay)
         try await waitForDashboard { reads == 2 }
         await Task.yield()
         #expect(reads == 2)
@@ -398,18 +398,18 @@ struct RecentUsageDisplayTests {
             return UsageActivity(activeSeconds: 60, workSeconds: 60, parallel: 1, series: [],
                                  firstBucketStart: "2026-01-01T00:00:00Z")
         }, usageReads: { usageReads += 1 })
-        // Classic, 今天 and project A, read.
+        // Classic, 24H and project A, read.
         state.interfaceStyle.select(.classic)
-        state.timeRange = .today
+        state.timeRange = .oneDay
         state.filters = FilterState(projects: ["A"])
         await state.fetchUsageData()
         try await waitForDashboard { state.activity != nil }
         #expect(usageReads == 1 && asked == [FilterState(projects: ["A"])])
 
-        // The new panel also opens on 今天 but counts every project: the old
+        // The new panel also opens on 24H but counts every project: the old
         // active time goes, and only it is read again. Nobody calls fetchUsageData().
         state.selectInterfaceStyle(.modern)
-        #expect(state.timeRange == .today)
+        #expect(state.timeRange == .oneDay)
         #expect(state.activity == nil)
         try await waitForDashboard { asked.count == 2 && state.activity != nil }
         #expect(asked.last == FilterState())
@@ -418,7 +418,7 @@ struct RecentUsageDisplayTests {
         // Same period and the same conditions both ways: nothing is read.
         state.filters = FilterState()
         state.interfaceStyle.select(.classic)
-        state.timeRange = .today
+        state.timeRange = .oneDay
         state.selectInterfaceStyle(.modern)
         await Task.yield()
         #expect(asked.count == 2 && usageReads == 1)

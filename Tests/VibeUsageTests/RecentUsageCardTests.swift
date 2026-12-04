@@ -46,14 +46,14 @@ struct RecentUsageCardTests {
                 ModernRecentUsageBody()
                     .environment(state)
                     .environment(\.recentUsagePreview, preview)
-                    .frame(width: 464, height: ModernTheme.cardBodyHeight)
+                    .frame(width: 464, height: RecentUsageStripLayout.bodyHeight)
             ))
             host.sizingOptions = []
-            window = NSWindow(contentRect: NSRect(x: -20_000, y: -20_000, width: 464, height: ModernTheme.cardBodyHeight),
+            window = NSWindow(contentRect: NSRect(x: -20_000, y: -20_000, width: 464, height: RecentUsageStripLayout.bodyHeight),
                               styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             window.contentView = host
-            host.frame = NSRect(x: 0, y: 0, width: 464, height: ModernTheme.cardBodyHeight)
+            host.frame = NSRect(x: 0, y: 0, width: 464, height: RecentUsageStripLayout.bodyHeight)
         }
 
         private final class Box { var value: RecentUsageShown? }
@@ -210,7 +210,7 @@ struct RecentUsageCardTests {
         }
         _ = try await card.update()
         #expect(animated.isEmpty)
-        #expect(times == RecentUsageActivityShown(active: "19h 05m", work: "38h 10m"))
+        #expect(times == RecentUsageActivityShown(active: "19.1h", work: "38.2h"))
 
         // The cost stays the same. Usage answers before activity; the two
         // time rows pass through loading blocks before their new numbers arrive.
@@ -228,7 +228,7 @@ struct RecentUsageCardTests {
         reads.activityRead?.resume()
         try await waitForDashboard { state.activity != nil }
         _ = try await card.update()
-        #expect(times == RecentUsageActivityShown(active: "1h 02m", work: "2h 05m"))
+        #expect(times == RecentUsageActivityShown(active: "1h", work: "2.1h"))
         #expect(animated == expected)
 
         animated.removeAll()
@@ -271,7 +271,7 @@ struct RecentUsageCardTests {
         state.modernPanel.selectedSubscription = .claudeCode
         #expect(state.activity?.summary?.activeSeconds == 1_200)
         _ = try await card.update()
-        #expect(animated == [.metric(.token), .metric(.activeTime), .workTime])
+        #expect(animated == [.metric(.token), .metric(.activeTime)])
 
         animated.removeAll()
         reads.activeSeconds = 600
@@ -352,7 +352,7 @@ struct RecentUsageCardTests {
             interfaceStyle: InterfaceStylePreference(domain: suite, rollout: .externalTest)
         )
         state.usageNow = { now }
-        state.applyDefaultTimeRangeForInterfaceStyle()
+        state.applyDefaultTimeRange()
         await state.panelWillOpen().value
         var shown: [RecentUsageShown] = []
         var activity: [RecentUsageActivityShown] = []
