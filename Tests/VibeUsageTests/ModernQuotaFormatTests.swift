@@ -87,6 +87,7 @@ struct ModernQuotaFormatTests {
         let expired = try month(at: "2026-11-02T00:00:00Z")
         #expect(expired.message == "已重置，等下次读取")
         #expect(expired.percent(in: .used) == nil)
+        #expect(ModernQuotaRowPopoverContent.breakdownLines(for: expired).isEmpty)
     }
 
     @Test(arguments: QuotaDisplayMode.allCases)
@@ -104,6 +105,29 @@ struct ModernQuotaFormatTests {
         #expect(mode.classicPercentText(used: 60) == (mode == .used ? "60%" : "40%"))
         #expect(parts.map { mode.classicBreakdownPercentText(used: $0.utilization) }
                 == (mode == .used ? ["40%", "20%"] : ["已使用 40%", "已使用 20%"]))
+    }
+
+    @Test(arguments: QuotaDisplayMode.allCases)
+    func popoverBreakdownsAlwaysShowUsedPercent(mode: QuotaDisplayMode) throws {
+        let snapshot = ProviderRateLimit(provider: .codex, meters: [
+            .init(id: "weekly", label: "7d", window: .init(utilization: 60), breakdown: [
+                .init(label: "自家模型", utilization: 40),
+                .init(label: "第三方模型", utilization: 20),
+            ]),
+            .init(id: "on-demand", label: "On-demand", window: .init(utilization: 55), breakdown: [
+                .init(label: "其他用量", utilization: 0.4),
+            ]),
+        ], status: .ok)
+        let display = QuotaPanelDisplay(snapshots: [snapshot], enabled: [.codex], selected: nil, now: now, mode: mode)
+        let row = try #require(display.detail)
+        let weekly = try #require(row.rows.first { $0.id == "weekly" })
+        let extra = try #require(row.rows.first { $0.id == "on-demand" })
+        #expect(weekly.percent(in: row.mode) == (mode == .used ? 60 : 40))
+        #expect(ModernQuotaRowPopoverContent.breakdownLines(for: weekly) == ["自家模型 已用 40%", "第三方模型 已用 20%"])
+        #expect(ModernQuotaRowPopoverContent.breakdownLines(for: extra) == ["其他用量 已用 0.4%"])
+        let label = ModernQuotaRow.accessibilityLabel(for: row)
+        #expect(label.contains("其中 自家模型 已用 40%，其中 第三方模型 已用 20%"))
+        #expect(label.contains("额外，其中 其他用量 已用 0.4%"))
     }
 
     private func overviewRow(_ snapshot: ProviderRateLimit, models: [RateLimitMeter] = []) throws -> QuotaSubscriptionDisplay {

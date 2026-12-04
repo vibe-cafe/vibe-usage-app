@@ -27,6 +27,7 @@ enum PanelQuotas: Sendable {
     case cursorLoading
     /// 132n: Cursor's read timed out.
     case cursorReadFailed
+    case cursorBreakdown
     /// 132o: Claude's sign-in was rejected.
     case claudeLoginExpired
     /// 132p: not subscribed to Cursor.
@@ -94,6 +95,16 @@ enum PanelQuotas: Sendable {
         case .cursorReadFailed:
             var cursor = b.empty(.cursor, status: .retryableError, failure: .endpointTimedOut)
             cursor.planLabel = "Pro"
+            set(cursor)
+        case .cursorBreakdown:
+            var cursor = ProviderRateLimit(provider: .cursor, meters: [
+                .init(id: "plan", label: "Month", window: b.window(40, 720, due: 42), breakdown: [
+                    .init(label: "自家模型", utilization: 40),
+                    .init(label: "第三方模型", utilization: 20),
+                ]),
+                .init(id: "on-demand", label: "On-demand", window: .init(utilization: 12)),
+            ], planLabel: "Pro", status: .ok, fetchedAt: now)
+            cursor.source = .live
             set(cursor)
         case .claudeLoginExpired:
             var claude = b.empty(.claudeCode, status: .unauthorized, failure: .credentialsRejected)

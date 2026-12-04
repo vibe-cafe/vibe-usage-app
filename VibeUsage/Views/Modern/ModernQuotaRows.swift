@@ -240,6 +240,14 @@ struct ModernQuotaRow: View {
                 parts.append("\(meter.label) \(direction) \(ModernQuotaFormat.percent(percent, mode: row.mode))%")
             }
             if let reset = resetText(meter, usedUp: meter.remaining == 0) { parts.append(reset) }
+            parts += ModernQuotaRowPopoverContent.breakdownLines(for: meter).map { "其中 \($0)" }
+        }
+        for meter in row.rows where !windows.contains(meter) {
+            let breakdown = ModernQuotaRowPopoverContent.breakdownLines(for: meter)
+            if !breakdown.isEmpty {
+                parts.append(meter.label)
+                parts += breakdown.map { "其中 \($0)" }
+            }
         }
         switch attention(for: row) {
         case .alert: parts.append("需要留意")
@@ -504,6 +512,14 @@ struct ModernQuotaRemainder: View {
 struct ModernQuotaRowPopoverContent: View {
     let row: QuotaSubscriptionDisplay
 
+    static func breakdownLines(for meter: QuotaPanelMeter) -> [String] {
+        guard meter.usedPercent != nil else { return [] }
+        return meter.breakdown.map { part in
+            let percent = QuotaDisplayMode.used.classicBreakdownPercentText(used: part.utilization)
+            return "\(part.label) 已用 \(percent)"
+        }
+    }
+
     var body: some View {
         let items = ModernQuotaRow.popoverItems(row)
         VStack(alignment: .leading, spacing: 0) {
@@ -539,6 +555,17 @@ struct ModernQuotaRowPopoverContent: View {
                             Text(ModernQuotaRow.resetText(meter, usedUp: meter.remaining == 0) ?? "")
                                 .font(ModernTheme.text(11))
                                 .foregroundStyle(ModernTheme.secondaryText)
+                        }
+                        let breakdown = Self.breakdownLines(for: meter)
+                        if !breakdown.isEmpty {
+                            VStack(alignment: .leading, spacing: 3) {
+                                ForEach(Array(breakdown.enumerated()), id: \.offset) { _, line in
+                                    Text(line).accessibilityLabel("其中 \(line)")
+                                }
+                            }
+                            .font(ModernTheme.text(11))
+                            .foregroundStyle(ModernTheme.secondaryText)
+                            .padding(.leading, 10)
                         }
                     }
                 }

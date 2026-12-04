@@ -464,6 +464,8 @@ struct PanelScene {
         PanelScene(id: "46-首次读取额度中", refreshing: [.cursor], recent: .init(), quotas: .cursorLoading),
         PanelScene(id: "47-单订阅行内短名和浮层全名", subscriptions: [.opencodeGo], recent: .init(),
                    quotaPreview: .init(hoveredOverviewRow: .opencodeGo, hoveredOverviewBadge: .opencodeGo)),
+        PanelScene(id: "48-指着 Cursor-额度拆分", recent: .init(), quotas: .cursorBreakdown,
+                   quotaPreview: .init(hoveredOverviewRow: .cursor, hoveredOverviewBadge: .cursor)),
     ]
 }
 
