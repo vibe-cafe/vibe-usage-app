@@ -472,6 +472,7 @@ struct ModernQuotaRemainder: View {
         var parts = ["其余 \(remainder.providers.count) 个订阅"]
         if attentions.contains(.alert) { parts.append("其中有需要留意的") }
         if attentions.contains(.paused) { parts.append("其中有读取已暂停的") }
+        if attentions.contains(.stale) { parts.append("其中有显示上次读取额度的") }
         return parts.joined(separator: "，")
     }
     var expanded = false

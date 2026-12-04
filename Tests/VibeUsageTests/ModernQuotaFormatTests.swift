@@ -205,6 +205,11 @@ struct ModernQuotaFormatTests {
             let snapshot = try #require(fixture.snapshots(now: now).first { $0.provider == provider })
             #expect(try ModernQuotaRow.tileAttention(for: overviewRow(snapshot)) == expected)
         }
+        // VoiceOver: a paused row that kept figures reads its reason once, then the source.
+        let kept = try #require(PanelQuotas.codexPausedKept.snapshots(now: now).first { $0.provider == .codex })
+        let label = try ModernQuotaRow.accessibilityLabel(for: overviewRow(kept))
+        #expect(label.components(separatedBy: "网络出口在中国大陆，已暂停读取").count == 2)
+        #expect(label.hasSuffix("来源：缓存"))
     }
 
     @Test func popoversSeparateFailureDetailsAndSources() throws {
@@ -243,7 +248,8 @@ struct ModernQuotaFormatTests {
             #expect(ModernQuotaRow.accessibilityLabel(for: row) == expected)
         }
         quota.liveFailure = .egressRegionUnsupported("CN")
-        #expect(try ModernQuotaRow.accessibilityLabel(for: overviewRow(quota)).contains("网络出口在中国大陆，已暂停读取"))
+        let pausedLabel = try ModernQuotaRow.accessibilityLabel(for: overviewRow(quota))
+        #expect(pausedLabel.components(separatedBy: "网络出口在中国大陆，已暂停读取").count == 2)
         quota.status = .noData
         #expect(try ModernQuotaRow.accessibilityLabel(for: overviewRow(quota)) == "OpenCode Go，Pro，网络出口在中国大陆，已暂停读取")
         quota.status = .retryableError
