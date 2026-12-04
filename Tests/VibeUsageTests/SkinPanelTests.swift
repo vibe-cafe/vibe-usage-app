@@ -1691,7 +1691,7 @@ struct SkinPanelTests {
     @Test func theSystemAppearancePushesMetaAndKeepsTheUsage() async throws {
         let f = SkinPanelFixture()
         defer { f.clean() }
-        f.state.appearance.select(.dark) // Stored but not applied before #245.
+        f.state.appearance.select(.light) // Stored but not applied before #245: meta keeps the system appearance.
         let surface = try await f.showReady(SkinPanelFixture.narrow)
         let first = try surface.lastData()
         #expect(try Self.block(first, "meta")["appearance"] as? String == "dark")
