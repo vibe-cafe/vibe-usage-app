@@ -71,7 +71,7 @@ final class AppearancePreference {
         switch surface {
         case .skin, .modernPanel: appliesToWindows ? resolved : nil
         case .classicPanel: appliesToWindows ? .dark : nil
-        case .settings: .dark // Light palette in #245.
+        case .settings: appliesToWindows ? resolved : .dark
         }
     }
 

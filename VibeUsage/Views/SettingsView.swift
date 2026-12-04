@@ -1,10 +1,9 @@
 import SwiftUI
 
 /// The Settings window: a sidebar of six pages, the chosen page on the
-/// right. 700 × 460 and dark only (finalized design, 2026-11-20). Each page
+/// right. The window starts at 700 × 460. Each page
 /// scrolls on its own when it is taller than the window; the sidebar never
-/// moves. One set of pages in two looks (`SettingsTheme`), following the
-/// interface style: classic (168 pt sidebar, the 2026-11-20 design) or modern
+/// moves. The Settings theme selects classic (168 pt sidebar) or modern
 /// (180 pt sidebar and a 520 pt page column, the width of the panel).
 ///
 /// Every control the former single-page form had is still here — see
@@ -21,9 +20,8 @@ struct SettingsView: View {
 /// The window's content without the on-appear load (which reads the shared
 /// config and asks the CLI), so off-screen renders can draw it from fixtures.
 ///
-/// It picks the theme from the current interface style. Switching the style
-/// only changes the environment value: the window, `SettingsModel` (drafts,
-/// re-link, save results) and `SettingsNavigation` stay as they are.
+/// A change in panel style or appearance updates the environment value in place,
+/// preserving navigation, drafts and outstanding operations.
 struct SettingsWindowContent: View {
     @Environment(AppState.self) private var appState
     @Environment(SettingsModel.self) private var model
@@ -36,7 +34,7 @@ struct SettingsWindowContent: View {
     }
 
     var body: some View {
-        let theme = SettingsTheme.of(appState.interfaceStyle.current)
+        let theme = appState.interfaceStyle.settingsTheme
         HStack(spacing: 0) {
             SettingsSidebar()
                 .frame(width: theme.sidebarWidth - 1)
@@ -54,7 +52,7 @@ struct SettingsWindowContent: View {
         .coordinateSpace(.named(SettingsMenuState.space))
         // The sidebar and the page run under the transparent title bar.
         .ignoresSafeArea()
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, theme.colorScheme)
         .environment(\.settingsTheme, theme)
         .environment(menu)
         .tint(theme.tint)
@@ -141,7 +139,7 @@ struct SettingsSidebar: View {
             }
             // Modern: the unselected pages step back, like the panel's
             // secondary text.
-            .foregroundStyle(theme.isModern && !isSelected ? theme.secondaryText : theme.text)
+            .foregroundStyle(theme.isModern && !theme.isLight && !isSelected ? theme.secondaryText : theme.text)
             .padding(.horizontal, theme.isModern ? 8 : 9)
             .frame(height: theme.isModern ? 28 : 30)
             .background(isSelected ? theme.selection : .clear, in: shape)

@@ -163,20 +163,7 @@ private struct SettingsMenuList: View {
         }
         .padding(SettingsMenuPlacement.padding)
         .background {
-            let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-            shape
-                .fill(LinearGradient(
-                    colors: [theme.raised, Color(settingsHex: 0x22262B)], startPoint: .top, endPoint: .bottom
-                ))
-                .overlay {
-                    shape.strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
-                        .mask(LinearGradient(
-                            stops: [.init(color: .white, location: 0), .init(color: .clear, location: 0.08)],
-                            startPoint: .top, endPoint: .bottom
-                        ))
-                }
-                .shadow(color: .black.opacity(0.5), radius: 11, y: 8)
-                .overlay { shape.inset(by: -1).strokeBorder(Color.black.opacity(0.45), lineWidth: 1) }
+            SettingsRaisedBackground(cornerRadius: 10, highlightEnd: 0.08)
         }
         .focusable()
         .focusEffectDisabled()
@@ -234,25 +221,28 @@ private struct SettingsMenuList: View {
     /// The panel's small lamp: a dark well, lit when chosen.
     private struct Lamp: View {
         let isOn: Bool
+        @Environment(\.settingsTheme) private var theme
 
         var body: some View {
             Circle()
-                .fill(Color(settingsHex: 0x0D1013))
+                .fill(palette.well)
                 .overlay {
                     Circle()
-                        .strokeBorder(Color.black.opacity(0.8), lineWidth: 1)
+                        .strokeBorder(Color.black.opacity(theme.isLight ? 0.18 : 0.8), lineWidth: 1)
                         .blur(radius: 1)
                         .offset(y: 1)
                         .clipShape(Circle())
                 }
                 .overlay {
                     Circle()
-                        .fill(isOn ? Color(settingsHex: 0xEEF0F2) : Color(settingsHex: 0x2B3036))
-                        .shadow(color: isOn ? Color(settingsHex: 0xE7EBEE).opacity(0.75) : .clear, radius: 2.5)
-                        .shadow(color: isOn ? .white.opacity(0.9) : .clear, radius: 0.5)
+                        .fill(isOn ? palette.lampOn : palette.lampOff)
+                        .shadow(color: isOn && !theme.isLight ? theme.text.opacity(0.75) : .clear, radius: 2.5)
+                        .shadow(color: isOn && !theme.isLight ? .white.opacity(0.9) : .clear, radius: 0.5)
                         .frame(width: 6, height: 6)
                 }
                 .frame(width: 12, height: 12)
         }
+
+        private var palette: ModernTheme { theme.isLight ? .light : .dark }
     }
 }

@@ -4,26 +4,22 @@ import SwiftUI
 /// Settings is kept as an explicit NSWindow so it can coexist cleanly with the
 /// custom menu-bar panel and Sparkle's normal AppKit dialogs.
 ///
-/// The window is 700 × 460 (it may be dragged taller, never wider), always
-/// dark, with the content running under a transparent title bar so the
+/// The window is 700 × 460 (it may be dragged taller, never wider),
+/// with the content running under a transparent title bar so the
 /// sidebar reaches the top edge. Only the close button is live, as Apple
 /// recommends for settings windows.
 ///
 /// Switching the interface style keeps this window and its state: the
 /// SwiftUI content redraws with the other theme, and the window's own
-/// background and button position follow (`followInterfaceStyle`).
+/// background, appearance and button position follow the same theme.
 @MainActor
 final class SettingsWindowController: NSObject, NSWindowDelegate {
     static let shared = SettingsWindowController()
 
     private var window: NSWindow?
-    private weak var appState: AppState?
+    private weak var observedPreference: InterfaceStylePreference?
     var skins = SkinFeature()
     private var navigation = SettingsNavigation()
-
-    private var theme: SettingsTheme {
-        SettingsTheme.of(appState?.interfaceStyle.current ?? .classic)
-    }
 
     /// Standard Settings opens on 通用 and brings an existing window forward
     /// on its current page. An explicit destination also selects its page.
@@ -47,7 +43,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             return
         }
 
-        self.appState = appState
         navigation = SettingsNavigation()
         navigation.open(
             destination, zCodeKeyConfigured: appState.zCodeAPIKeyConfigured,
@@ -77,8 +72,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window.title = "\(AppConfig.displayName) Settings"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        window.appearance = appState.appearance.windowOverride(for: .settings)?.appKit
-        window.backgroundColor = theme.contentNSColor
         // With a full-size content view the frame is the window's real size
         // (the title bar is drawn over the content), so size by frame.
         window.minSize = size
@@ -89,32 +82,28 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window.center()
         window.isReleasedWhenClosed = false
         window.delegate = self
+        followTheme(appState.interfaceStyle, in: window)
         window.makeKeyAndOrderFront(nil)
         placeWindowButtons(in: window)
-
-        self.window = window
-        followInterfaceStyle()
     }
 
-    /// Re-applies the window's own background and button position whenever
-    /// the interface style changes while the window exists. One observation
-    /// at a time, however often the window is reopened.
-    private var followsInterfaceStyle = false
+    /// Reopened windows reuse the outstanding observation on the app's preference.
+    func followTheme(_ preference: InterfaceStylePreference, in window: NSWindow) {
+        self.window = window
+        let theme = preference.settingsTheme
+        window.appearance = theme.appearance.appKit
+        window.backgroundColor = theme.contentNSColor
+        placeWindowButtons(in: window, center: theme.windowButtonCenter)
 
-    private func followInterfaceStyle() {
-        guard let appState, !followsInterfaceStyle else { return }
-        followsInterfaceStyle = true
+        guard observedPreference !== preference else { return }
+        observedPreference = preference
         withObservationTracking {
-            _ = appState.interfaceStyle.current
-            window?.appearance = appState.appearance.windowOverride(for: .settings)?.appKit
-        } onChange: { [weak self] in
+            _ = preference.settingsTheme
+        } onChange: { [weak self, weak preference] in
             Task { @MainActor in
-                guard let self else { return }
-                self.followsInterfaceStyle = false
-                guard let window = self.window else { return }
-                window.backgroundColor = self.theme.contentNSColor
-                self.placeWindowButtons(in: window)
-                self.followInterfaceStyle()
+                guard let self, let preference, self.observedPreference === preference else { return }
+                self.observedPreference = nil
+                if let window = self.window { self.followTheme(preference, in: window) }
             }
         }
     }
@@ -141,14 +130,14 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     /// the buttons stay the system's own. AppKit lays them out again on
     /// resize and key changes, so those re-apply it.
 
-    private func placeWindowButtons(in window: NSWindow) {
+    private func placeWindowButtons(in window: NSWindow, center: CGPoint? = nil) {
         let buttons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton]
             .compactMap { window.standardWindowButton($0) }
         guard let first = buttons.first, let container = first.superview, buttons.count == 3 else { return }
         let spacing = buttons[1].frame.minX - buttons[0].frame.minX
         guard spacing > 0 else { return }
         let size = first.frame.size
-        let center = theme.windowButtonCenter
+        guard let center = center ?? observedPreference?.settingsTheme.windowButtonCenter else { return }
         let fromTop = center.y - size.height / 2
         // Stay inside the title bar view: never move a button out of it.
         let y = container.isFlipped ? fromTop : container.bounds.height - fromTop - size.height

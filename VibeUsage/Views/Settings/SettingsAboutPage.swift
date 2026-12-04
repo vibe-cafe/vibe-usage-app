@@ -212,7 +212,7 @@ struct SettingsLinkRow<Mark: View>: View {
                 // Classic: the whole row lightens. Modern: a rounded wash
                 // reaching 8 pt into the card's padding, like the panel's rows.
                 RoundedRectangle(cornerRadius: theme.isModern ? 6 : 0, style: .continuous)
-                    .fill(Color.white.opacity(isHovered ? (theme.isModern ? 0.05 : 0.04) : 0))
+                    .fill(theme.hoverInk.opacity(isHovered ? (theme.isModern ? 0.05 : 0.04) : 0))
                     .padding(.horizontal, theme.isModern ? -8 : 0)
             }
             .padding(.top, theme.isModern ? 1 : 0)
