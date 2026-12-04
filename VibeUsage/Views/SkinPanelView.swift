@@ -90,6 +90,7 @@ struct SkinPauseLine: View {
 /// the classic panel keeps its 620 pt and the rest moves down; the new panel
 /// grows by the line and the card spacing. 外观 → 自定义皮肤 shows the reason.
 struct SkinFailureNotice: View {
+    @Environment(\.modernTheme) private var theme
     static let message = "皮肤出错，已切回原生面板"
     static let retryTitle = "重试"
     /// The new panel's line (its switch-back banner's height).
@@ -97,36 +98,28 @@ struct SkinFailureNotice: View {
 
     let style: InterfaceStyle
     let retry: () -> Void
-    @Environment(AppState.self) private var appState
-
-    func usesLightPalette(_ appearance: AppearancePreference) -> Bool {
-        let surface: AppearancePreference.Surface = style == .classic ? .classicPanel : .modernPanel
-        return appearance.windowOverride(for: surface) == .light
-    }
-
     var body: some View {
-        let light = usesLightPalette(appState.appearance)
         switch style {
-        case .classic: classic(light: light)
-        case .modern: modern(light: light)
+        case .classic: classic
+        case .modern: modern
         }
     }
 
     /// The classic custom-date bar's container (`ClassicStyleReminderBanner`).
-    private func classic(light: Bool) -> some View {
+    private var classic: some View {
         HStack(spacing: 4) {
             Text(Self.message)
                 .font(.system(size: 12))
-                .foregroundStyle(Color(white: light ? 0.18 : 0.82))
+                .foregroundStyle(Color(white: 0.82))
                 .lineLimit(1)
             Spacer(minLength: 8)
             Button(action: retry) {
                 Text(Self.retryTitle)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(light ? Color.white : .black)
+                    .foregroundStyle(.black)
                     .padding(.horizontal, 10)
                     .frame(height: 24)
-                    .background(light ? Color.black : .white)
+                    .background(Color.white)
                     .clipShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -134,26 +127,26 @@ struct SkinFailureNotice: View {
         .padding(.leading, 11)
         .padding(.trailing, 7)
         .padding(.vertical, 7)
-        .background(Color(white: light ? 0.92 : 0.08))
+        .background(Color(white: 0.08))
         .clipShape(RoundedRectangle(cornerRadius: 4))
-        .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(white: light ? 0.86 : 0.14), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(white: 0.14), lineWidth: 1))
     }
 
     /// The switch-back banner's container, with the quota card's 「重试」 chip.
-    private func modern(light: Bool) -> some View {
+    private var modern: some View {
         HStack(spacing: 8) {
             Text(Self.message)
                 .font(ModernTheme.text(13))
-                .foregroundStyle(light ? Color.black.opacity(0.72) : ModernTheme.secondaryText)
+                .foregroundStyle(theme.secondaryText)
                 .lineLimit(1)
             Spacer(minLength: 0)
             Button(action: retry) {
                 Text(Self.retryTitle)
                     .font(ModernTheme.text(11, .medium))
-                    .foregroundStyle(light ? Color.black : ModernTheme.text)
+                    .foregroundStyle(theme.text)
                     .padding(.horizontal, 11)
                     .frame(height: 22)
-                    .background(Capsule().fill(light ? Color.black.opacity(0.08) : ModernTheme.chip))
+                    .background(Capsule().fill(theme.chip))
                     .contentShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -163,7 +156,7 @@ struct SkinFailureNotice: View {
         .frame(height: Self.modernHeight)
         .background(
             RoundedRectangle(cornerRadius: ModernTheme.cardCornerRadius, style: .continuous)
-                .fill(light ? Color(white: 0.94) : ModernTheme.text.opacity(0.06))
+                .fill(theme.text.opacity(0.06))
         )
     }
 }

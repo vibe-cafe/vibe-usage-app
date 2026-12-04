@@ -39,7 +39,7 @@ vibe-usage-app/                    # SwiftUI macOS menu bar app (SPM, Swift 6, m
 │   │   ├── SkinPanelView.swift    # The panel while a skin owns it: native background, the skin's web view hidden until ready, the native pause line; the base panels' notice after a skin failed
 │   │   ├── SkinPreviewWindow.swift # The preview window: the skin's view on top, the error area under it (#198)
 │   │   ├── InterfaceStyleReminders.swift # The rollout's two one-time banners: classic 「先不用」 / 「切换新版」, the new panel's switch-back line (#113)
-│   │   ├── Modern/                # Dark panel shell, quota rows and hover details, recent usage strip and curve, embedded distributions, footer and filter menu
+│   │   ├── Modern/                # Light and dark native panel, quota rows and hover details, recent usage strip and curve, embedded distributions, footer and filter menu
 │   │   ├── SummaryCardsView.swift # 4 stat cards (cost, total tokens, cached tokens, active time)
 │   │   ├── BarChartView.swift     # Custom-drawn bar chart (hourly/daily trend)
 │   │   ├── DistributionChartsView.swift  # 4 donut pie charts (terminal, tool, model, project)
@@ -148,6 +148,7 @@ VIBE_USAGE_SKINS=1 swift run             # Debug build with web skins switched o
 VIBE_USAGE_TEST_SKIN_LINK_PREVIEW_BY_HAND=1 swift test -c release --filter SkinLockdownRegressionTests/testLinkPreviewByHand   # Force click both links within 60 s: the control first, then click the right window's title bar and force click its link
 VIBE_USAGE_TEST_SKIN_MEMORY=3600 swift test --disable-sandbox --filter SkinMemoryMeasurementTests   # GUI login, one line every 10 min while hidden (1 for a one-second smoke test)
 VIBE_USAGE_RENDER_PANEL=1 swift test --filter PanelSnapshotTests   # Off-screen PNGs of the new panel, one per design id, in .build/screenshots/panel/
+VIBE_USAGE_RENDER_PANEL=1 VIBE_USAGE_RENDER_PANEL_LIGHT=1 swift test --filter PanelSnapshotTests/renderScenes   # Same scenes in dark and in 浅色/
 VIBE_USAGE_RENDER_SKIN_FALLBACK=<dir> swift test --filter SkinFallbackRenderTests   # The base panels' notice after a skin failed, a skin panel with and without the pause line
 VIBE_USAGE_RENDER_SKIN_PREVIEW=<dir> swift test --disable-sandbox --filter SkinPreviewRenderTests   # Preview window with and without diagnostics
 VIBE_USAGE_RENDER_SETTINGS=<dir> swift test --filter SettingsRenderTests   # Off-screen PNGs of every Settings page and state, both styles (fixtures only)
@@ -344,7 +345,7 @@ The skin feature switch stays off until this regression passes on the release ca
 
 **Appearance (#244a).** `appState.appearance` owns the Mac app preference `appearancePreference` (`system`, `light`, `dark`). `InterfaceStylePreference.init` reads the persistent app domain once, before either migration writes. A valid saved appearance wins. Otherwise a saved `interfaceStyle` (classic or modern) or a known legacy Mac key identifies an upgrade and defaults to dark. Fresh and CLI-only installs default to system. External-test builds default to system in their own domain. Persist the computed default on the first launch with the gate open, using that launch's snapshot. While the gate is closed, the default stays in memory. Explicit choices persist either way. Tests use temporary domains or an in-memory appearance for the shared test runner.
 
-`AppearancePreference.followSystem` reads and observes `NSApplication.effectiveAppearance`, including automatic light/dark changes. The launch gate `AppConfig.appliesAppearancePreference` is false until the appearance picker ships. During this interval skins follow the system, the dashboard window inherits its original appearance and Settings stays dark. With the gate open, a skin and its previews use the resolved preference for `meta.appearance`, their native background, the pause line and WebKit media queries. This includes a skin selected on a classic base. The failure notice follows the native panel that displays it, dark on classic and, pending #244b, on modern. Settings takes dark pending #245. Appearance overrides belong to individual views and windows. The menu bar and Sparkle keep their own appearances. Update the `meta.appearance` description in `docs/SKIN_DATA_INTERFACE.zh-CN.md` when #245 opens the gate. The app bundles this text verbatim in 「复制给 AI 的说明」.
+`AppearancePreference.followSystem` reads and observes `NSApplication.effectiveAppearance`, including automatic light/dark changes. The launch gate `AppConfig.appliesAppearancePreference` is false until the appearance picker ships. During this interval skins follow the system, the dashboard window inherits its original appearance and both native panels and Settings draw dark. With the gate open, the modern panel and its window follow the resolved preference. The classic panel uses a dark window. A skin and its previews use the resolved preference for `meta.appearance`, their native background, the pause line and WebKit media queries, including a skin selected on a classic base. The failure notice uses the palette of the native panel that displays it. Settings takes dark pending #245. Appearance overrides belong to individual views and windows. The menu bar and Sparkle keep their own appearances. Update the `meta.appearance` description in `docs/SKIN_DATA_INTERFACE.zh-CN.md` when #245 opens the gate. The app bundles this text verbatim in 「复制给 AI 的说明」.
 
 With the gate open, the copied diagnostic report includes the selected mode and its resolved appearance, for example 「外观：深色」 or 「外观：跟随系统（当前浅色）」. The field is local to the app and the copied report. In a debugger with an isolated preference domain, read `appState.appearance.mode` or call `appState.appearance.select(.light)`. Tests can open the gate on their fixture alone.
 
@@ -380,7 +381,9 @@ VibeUsageApp → AppDelegate → MenuBarController (NSStatusItem + PopoverPanel)
             └── footerBar             # Sync status, refresh, quit
 ```
 
-### New panel (dark design, 2026-12-04, #243)
+### New panel (2026-12-04, #243, #244b)
+
+`PanelRootView` injects `\.modernTheme` into the modern branch using the dashboard's modern window override, with dark as the fallback. `ModernPanelView` applies the matching SwiftUI color scheme to its controls and overlays. A preview can inject either palette directly into a `ModernPanelView`, including two appearances in one window. Layout metrics and type sizes are shared. The light palette uses a cool gray panel (`#ECEEF0`), white cards grading to `#F8F9FA` over the first 260 pt, a tight shadow, graphite gauges and curve, and regular JetBrains Mono for the four large figures. Both palettes keep 10 pt card corners and the same subscription row spacing without divider lines.
 
 The native panel is 520 pt wide. Four subscriptions and a linked account normally occupy 605 pt. The header holds Vibe Usage, the available update, web dashboard, leaderboard and Settings. The header and footer stay visible when the cards exceed the screen height. Cards share text edges at 28 pt from the panel sides and visual spacing of 18.5 pt above and below the title and 17.5 pt below the last row.
 
@@ -391,7 +394,7 @@ The native panel is 520 pt wide. Four subscriptions and a linked account normall
 - **Footer.** Clicking the sync status calls `triggerSync()`. It shows the last successful sync, in-progress and retry states. Quit is at the right edge. The classic footer retains its combined usage and quota refresh. Use `appState.panelSpinnerSchedule` for animations that pause on close.
 - **Last successful sync** (`AppState.lastSuccessfulSyncAt`) is kept in the app's preferences (`lastSuccessfulSyncAt`; on first run after the upgrade it is taken from the newest successful `SyncHistoryStore` record and saved at once, before later failures can push that record out), so the footer still says 「N 分钟前同步」 after a restart; 「重置配置」 removes it. The classic footer keeps the in-memory `lastSyncTime` (「就绪」 after launch).
 
-Render the 33 approved dark states and the read-state scenes 34–48 through `PanelSnapshotTests/renderScenes` with `VIBE_USAGE_RENDER_PANEL=1`. Each filename is the design scene name. `VIBE_USAGE_SNAPSHOT_DIR` sets the directory and `VIBE_USAGE_RENDER_SCENES` selects a subset. The renderer hosts the real panel, registers its fonts and supplies fixture data and pointer states.
+Render design scenes 01–33 and read states 34–48 through `PanelSnapshotTests/renderScenes` with `VIBE_USAGE_RENDER_PANEL=1`. Dark PNGs keep their scene names at the output root. Add `VIBE_USAGE_RENDER_PANEL_LIGHT=1` for the same names under `浅色/`. `VIBE_USAGE_SNAPSHOT_DIR` sets the directory and `VIBE_USAGE_RENDER_SCENES` selects a subset. The renderer hosts the real panel, registers its fonts and supplies fixture data and pointer states.
 
 ### Web Skin Library (#190)
 

@@ -50,6 +50,7 @@ struct PanelRootView: View {
                     PopoverView()
                 case .modern:
                     ModernPanelView(maxHeight: layout.maxHeight, onPreferredHeightChange: onModernHeightChange)
+                        .environment(\.modernTheme, appState.appearance.windowOverride(for: .modernPanel) == .light ? .light : .dark)
                 }
             }
         }
@@ -58,6 +59,7 @@ struct PanelRootView: View {
 }
 
 struct ModernPanelView: View {
+    @Environment(\.modernTheme) private var theme
     @Environment(AppState.self) private var appState
     @EnvironmentObject private var updaterViewModel: UpdaterViewModel
     @Environment(\.skinPanel) private var skinPanel
@@ -106,8 +108,8 @@ struct ModernPanelView: View {
         // decides the height; the content stays pinned to the top and never
         // imposes a minimum the window would have to satisfy.
         .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
-        .background(ModernTheme.panel)
-        .environment(\.colorScheme, .dark)
+        .background(theme.panel)
+        .environment(\.colorScheme, theme.colorScheme)
         .onChange(of: preferredHeight, initial: true) { _, height in
             if let height { onPreferredHeightChange(height) }
         }
@@ -177,7 +179,7 @@ struct ModernPanelView: View {
                         ModernDisclosureBox(vertical: 10) {
                             VStack(spacing: 10) {
                                 ModernDetailsWorkTimeRow()
-                                Rectangle().fill(ModernQuotaWindows.hairline).frame(height: 1)
+                                Rectangle().fill(theme.hairline).frame(height: 1)
                                 ModernDetailsSection(openRemainder: quotaPreview.detailsOpenRemainder)
                             }
                         }
@@ -192,6 +194,7 @@ struct ModernPanelView: View {
 }
 
 struct ModernCard<Accessory: View, Content: View>: View {
+    @Environment(\.modernTheme) private var theme
     let title: String
     /// 标题后面紧跟的一小块（近期消耗只算某一家时的「Codex ×」）。
     var titleAccessory: AnyView? = nil
@@ -203,7 +206,7 @@ struct ModernCard<Accessory: View, Content: View>: View {
             HStack(spacing: 8) {
                 Text(title)
                     .font(ModernTheme.text(13, .semibold))
-                    .foregroundStyle(ModernTheme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
                 if let titleAccessory { titleAccessory }
                 Spacer(minLength: 0)
                 accessory
@@ -218,6 +221,7 @@ struct ModernCard<Accessory: View, Content: View>: View {
 }
 
 struct ModernRefreshQuotasButton: View {
+    @Environment(\.modernTheme) private var theme
     @Environment(AppState.self) private var appState
     let scope: QuotaRefreshScope
 
@@ -237,7 +241,7 @@ struct ModernRefreshQuotasButton: View {
             .frame(width: 14, height: 14)
             .modernHitArea()
         }
-        .buttonStyle(ModernIconButtonStyle(color: ModernTheme.secondaryText))
+        .buttonStyle(ModernIconButtonStyle(color: theme.secondaryText))
         .disabled(isRefreshing)
         .help("刷新额度")
         .accessibilityLabel("刷新额度")
@@ -246,6 +250,7 @@ struct ModernRefreshQuotasButton: View {
 
 /// 近期消耗只算某一家时，标题旁边的小标签。
 struct ModernFilterChip: View {
+    @Environment(\.modernTheme) private var theme
     let provider: ProviderRateLimit.Provider
     let clear: () -> Void
 
@@ -254,12 +259,12 @@ struct ModernFilterChip: View {
             ProviderGlyph(provider: provider, size: 11)
             Text(provider.displayName)
                 .font(ModernTheme.text(12, .medium))
-                .foregroundStyle(ModernTheme.strongText)
+                .foregroundStyle(theme.strongText)
                 .fixedSize()
             Button(action: clear) {
                 Image(systemName: "xmark")
                     .font(.system(size: 7.5, weight: .bold))
-                    .foregroundStyle(ModernTheme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
                     .frame(width: 12, height: 12)
                     .contentShape(Rectangle())
             }
@@ -270,6 +275,6 @@ struct ModernFilterChip: View {
         .padding(.leading, 7)
         .padding(.trailing, 4)
         .frame(height: 20)
-        .background(Capsule().fill(ModernTheme.text.opacity(0.1)))
+        .background(Capsule().fill(theme.text.opacity(0.1)))
     }
 }

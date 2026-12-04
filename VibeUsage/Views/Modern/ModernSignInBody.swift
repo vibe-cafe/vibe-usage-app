@@ -5,6 +5,7 @@ import SwiftUI
 /// is the panel's shared one (`AppState.deviceLink`, also behind the classic
 /// panel's button), so closing the panel or switching the style keeps it.
 struct ModernSignInBody: View {
+    @Environment(\.modernTheme) private var theme
     @Environment(AppState.self) private var appState
 
     var body: some View {
@@ -28,12 +29,12 @@ struct ModernSignInBody: View {
                     Text(link.userCode ?? "XXXX-XXXX")
                         .font(ModernTheme.mono(22, .medium))
                         .tracking(0.44)
-                        .foregroundStyle(ModernTheme.text)
+                        .foregroundStyle(theme.text)
                         .opacity(link.userCode == nil ? 0 : 1)
                         .background {
                             if link.userCode == nil {
                                 RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .fill(ModernTheme.placeholder)
+                                    .fill(theme.placeholder)
                                     .frame(height: 20)
                             }
                         }
@@ -43,7 +44,7 @@ struct ModernSignInBody: View {
                     } label: {
                         Text("取消，重新开始").modernHitArea()
                     }
-                    .buttonStyle(ModernTextButtonStyle(color: ModernTheme.text))
+                    .buttonStyle(ModernTextButtonStyle(color: theme.text))
                     .font(ModernTheme.text(13))
                 }
             case .failed(let reason):
@@ -52,7 +53,7 @@ struct ModernSignInBody: View {
                     // The design's 8.5 pt ring with a 1.1 pt stroke.
                     Image(systemName: "exclamationmark.circle")
                         .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(ModernTheme.red)
+                        .foregroundStyle(theme.red)
                 }
                 caption(reason)
                 actions {
@@ -71,7 +72,7 @@ struct ModernSignInBody: View {
     private func title(_ text: String) -> some View {
         Text(text)
             .font(ModernTheme.text(13, .medium))
-            .foregroundStyle(ModernTheme.text)
+            .foregroundStyle(theme.text)
             .frame(height: 18)
     }
 
@@ -87,7 +88,7 @@ struct ModernSignInBody: View {
     private func caption(_ text: String) -> some View {
         Text(text)
             .font(ModernTheme.text(11))
-            .foregroundStyle(ModernTheme.secondaryText)
+            .foregroundStyle(theme.secondaryText)
             .lineLimit(2)
             .frame(minHeight: 16)
             .padding(.top, 2)

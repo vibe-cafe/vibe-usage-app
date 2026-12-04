@@ -36,17 +36,10 @@ extension EnvironmentValues {
     @Entry var recentUsagePreview = RecentUsagePreview()
 }
 
-/// Colors of the curve and the dark hover blocks (design §4, 134b, 134l).
-enum RecentUsageStyle {
-    /// The warm white of rings, ticks and curves: `rgb(237,233,225)`.
-    static let ink = Color(red: 237 / 255, green: 233 / 255, blue: 225 / 255)
-    static let blockTop = Color(settingsHex: 0x2A2E34)
-    static let blockBottom = Color(settingsHex: 0x22262B)
-    /// 曲线下面的填充，上端和下端。
-    static let fillTop = ink.opacity(0.28)
-    static let fillBottom = ink.opacity(0.02)
-    /// The hover ring's fill.
-    static let markerFill = Color(settingsHex: 0x1B1E23)
+private extension ModernTheme {
+    var fillTop: Color { ink.opacity(self == .light ? 0.16 : 0.28) }
+    var fillBottom: Color { ink.opacity(self == .light ? 0 : 0.02) }
+    var markerFill: Color { self == .light ? .white : Color(settingsHex: 0x1B1E23) }
 }
 
 /// Four equally spaced figures and the full-width curve share a filtered snapshot.
@@ -61,6 +54,7 @@ enum RecentUsageStyle {
 /// the period, the effective filters, the read state or the account change,
 /// or the panel opens again: hero, unit and hover changes reuse them.
 struct ModernRecentUsageBody: View {
+    @Environment(\.modernTheme) private var theme
     @Environment(AppState.self) private var appState
     @Environment(\.recentUsagePreview) private var preview
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -296,7 +290,7 @@ struct ModernRecentUsageBody: View {
         VStack(spacing: RecentUsagePlotLayout.spacing) {
             Text("暂无数据")
                 .font(ModernTheme.text(13))
-                .foregroundStyle(ModernTheme.secondaryText)
+                .foregroundStyle(theme.secondaryText)
                 .frame(maxWidth: .infinity)
                 .frame(height: RecentUsagePlotLayout.curveHeight)
             Color.clear.frame(height: RecentUsagePlotLayout.axisHeight)
@@ -350,6 +344,7 @@ struct RecentUsageWords: View {
 /// The dark block a hover shows over a number (134p): the exact figure,
 /// then a note in the secondary color.
 struct RecentUsageHoverBlock: View {
+    @Environment(\.modernTheme) private var theme
     let primary: String?
     let secondary: String?
 
@@ -358,12 +353,12 @@ struct RecentUsageHoverBlock: View {
             if let primary {
                 Text(primary)
                     .font(ModernTheme.mono(11, .medium))
-                    .foregroundStyle(ModernTheme.text)
+                    .foregroundStyle(theme.text)
             }
             if let secondary {
                 Text(secondary)
                     .font(ModernTheme.text(11))
-                    .foregroundStyle(ModernTheme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
             }
         }
         .frame(height: 16)
@@ -377,12 +372,24 @@ struct RecentUsageHoverBlock: View {
 /// `linear-gradient(#2A2E34, #22262B)`, an 8 % top highlight, a soft drop
 /// shadow and a 1 pt dark rim: the menus' and hover blocks' surface.
 struct RecentUsageBlockBackground: View {
+    @Environment(\.modernTheme) private var theme
     var cornerRadius: CGFloat
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        return shape
-            .fill(LinearGradient(colors: [RecentUsageStyle.blockTop, RecentUsageStyle.blockBottom],
+        if theme == .light {
+            shape.fill(Color.white)
+                .shadow(color: theme.text.opacity(0.08), radius: 4, y: 3)
+                .shadow(color: theme.text.opacity(0.16), radius: 18, y: 14)
+                .background { shape.inset(by: -1).fill(theme.text.opacity(0.1)) }
+        } else {
+            darkBlock(shape)
+        }
+    }
+
+    private func darkBlock(_ shape: RoundedRectangle) -> some View {
+        shape
+            .fill(LinearGradient(colors: [Color(settingsHex: 0x2A2E34), Color(settingsHex: 0x22262B)],
                                  startPoint: .top, endPoint: .bottom))
             .overlay {
                 shape.strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
@@ -452,6 +459,7 @@ enum RecentUsagePlotLayout {
 /// labels below. The pointer snaps to a slot and shows its figures (134b,
 /// 134c, 134l).
 private struct RecentUsagePlot: View {
+    @Environment(\.modernTheme) private var theme
     let chart: RecentUsageChart
     var isFaded = false
     var isLoading = false
@@ -480,7 +488,7 @@ private struct RecentUsagePlot: View {
                         peakLine(width: width)
                         ForEach(Array(chart.ticks.enumerated()), id: \.offset) { _, tick in
                             Rectangle()
-                                .fill(ModernTheme.text.opacity(0.2))
+                                .fill(theme.text.opacity(0.2))
                                 .frame(width: 1, height: 4)
                                 .offset(x: (tick.x * width).rounded(), y: height - 4)
                         }
@@ -522,13 +530,13 @@ private struct RecentUsagePlot: View {
         ZStack(alignment: .topLeading) {
             Text(chart.peakLabel)
                 .font(ModernTheme.mono(11))
-                .foregroundStyle(ModernTheme.secondaryText)
+                .foregroundStyle(theme.secondaryText)
                 .frame(height: RecentUsagePlotLayout.labelHeight)
                 .fixedSize()
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { peakLabelWidth = $0 }
                 .offset(x: width - peakLabelWidth, y: RecentUsagePlotLayout.labelTop)
             Line()
-                .stroke(ModernTheme.text.opacity(0.12), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                .stroke(theme.text.opacity(0.12), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
                 .frame(width: width, height: 1)
                 .offset(y: RecentUsagePlotLayout.peakY - 0.5)
         }
@@ -549,12 +557,12 @@ private struct RecentUsagePlot: View {
             ZStack(alignment: .topLeading) {
                 RecentUsageWords(chart.startLabel, spacing: 4.4)
                     .font(ModernTheme.mono(11))
-                    .foregroundStyle(ModernTheme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 ForEach(Array((isFaded ? [] : chart.ticks).enumerated()), id: \.offset) { _, tick in
                     Text(tick.label)
                         .font(ModernTheme.mono(11))
-                        .foregroundStyle(ModernTheme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                         .fixedSize()
                         .frame(width: 80)
                         .offset(x: tick.x * proxy.size.width - 40)
@@ -563,7 +571,7 @@ private struct RecentUsagePlot: View {
                 let isPresent = chart.endLabel.first?.isNumber != true
                 Text(chart.endLabel)
                     .font(isPresent ? ModernTheme.text(11, .medium) : ModernTheme.mono(11))
-                    .foregroundStyle(isPresent ? ModernTheme.text : ModernTheme.secondaryText)
+                    .foregroundStyle(isPresent ? theme.text : theme.secondaryText)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .frame(height: RecentUsagePlotLayout.axisHeight)
@@ -580,13 +588,13 @@ private struct RecentUsagePlot: View {
         // An unknown slot has no point on the curve: only its 「—」.
         if point.isKnown {
             Rectangle()
-                .fill(ModernTheme.text.opacity(0.3))
+                .fill(theme.mutedFigure)
                 .frame(width: 1, height: max(0, height - y))
                 .offset(x: x - 0.5, y: y)
             let radius = RecentUsagePlotLayout.markerRadius
             Circle()
-                .fill(RecentUsageStyle.markerFill)
-                .overlay(Circle().strokeBorder(RecentUsageStyle.ink, lineWidth: 1.5))
+                .fill(theme.markerFill)
+                .overlay(Circle().strokeBorder(theme.ink, lineWidth: 1.5))
                 .frame(width: 2 * radius, height: 2 * radius)
                 .offset(x: x - radius, y: y - radius)
         }
@@ -601,6 +609,7 @@ private struct RecentUsagePlot: View {
 /// overshoots below zero or above the peak, so it stays under the peak
 /// line), a gradient under it, a 1.5 pt stroke, the baseline and the end dot.
 private struct RecentUsageCurve: View {
+    @Environment(\.modernTheme) private var theme
     let chart: RecentUsageChart
     let plotSize: CGSize
     var top = RecentUsagePlotLayout.peakY
@@ -615,7 +624,7 @@ private struct RecentUsageCurve: View {
             var baseline = Path()
             baseline.move(to: CGPoint(x: 0, y: size.height - 0.5))
             baseline.addLine(to: CGPoint(x: size.width, y: size.height - 0.5))
-            context.stroke(baseline, with: .color(RecentUsageStyle.ink.opacity(0.14)), lineWidth: 1)
+            context.stroke(baseline, with: .color(theme.ink.opacity(0.14)), lineWidth: 1)
             guard let first = points.first, let last = points.last else { return }
 
             let line = Self.monotonePath(points)
@@ -625,13 +634,13 @@ private struct RecentUsageCurve: View {
             fill.closeSubpath()
             let highestY = points.map(\.y).min() ?? 0
             context.fill(fill, with: .linearGradient(
-                Gradient(colors: [RecentUsageStyle.fillTop, RecentUsageStyle.fillBottom]),
+                Gradient(colors: [theme.fillTop, theme.fillBottom]),
                 startPoint: CGPoint(x: 0, y: highestY), endPoint: CGPoint(x: 0, y: size.height)
             ))
-            context.stroke(line, with: .color(RecentUsageStyle.ink.opacity(0.92)),
+            context.stroke(line, with: .color(theme.ink.opacity(0.92)),
                            style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
             let dot = RecentUsagePlotLayout.endDot(at: last)
-            context.fill(Path(ellipseIn: dot), with: .color(RecentUsageStyle.ink))
+            context.fill(Path(ellipseIn: dot), with: .color(theme.ink))
         }
         // Give the ink room outside the data bounds, even when the last slot is zero.
         .frame(width: plotSize.width + RecentUsagePlotLayout.endDotRadius,
@@ -678,6 +687,7 @@ private struct RecentUsageCurve: View {
 /// The hover content over the curve: a one-line pill centered above the
 /// point (134b, 134c), or a small table beside it (134l).
 private struct RecentUsageTooltipView: View {
+    @Environment(\.modernTheme) private var theme
     let tooltip: RecentUsageTooltip
     let pointX: CGFloat
     let pointY: CGFloat
@@ -712,10 +722,10 @@ private struct RecentUsageTooltipView: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 RecentUsageWords(period, spacing: 4.4)
                     .font(ModernTheme.mono(11))
-                    .foregroundStyle(ModernTheme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
                 Text(value)
                     .font(ModernTheme.mono(11, .medium))
-                    .foregroundStyle(ModernTheme.text)
+                    .foregroundStyle(theme.text)
             }
             .frame(height: 22)
             .padding(.horizontal, 8)
@@ -724,17 +734,17 @@ private struct RecentUsageTooltipView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(period)
                     .font(ModernTheme.mono(11, .medium))
-                    .foregroundStyle(ModernTheme.text)
+                    .foregroundStyle(theme.text)
                     .frame(height: 16)
                 Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 0) {
                     ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                         GridRow {
                             Text(row.label)
                                 .font(ModernTheme.text(11))
-                                .foregroundStyle(ModernTheme.secondaryText)
+                                .foregroundStyle(theme.secondaryText)
                             Text(row.value)
                                 .font(ModernTheme.mono(11))
-                                .foregroundStyle(ModernTheme.text)
+                                .foregroundStyle(theme.text)
                                 .gridColumnAlignment(.trailing)
                         }
                         .frame(height: 16)
@@ -753,18 +763,20 @@ private struct RecentUsageTooltipView: View {
 
 /// The spinner and 「加载中」, centered on the curve.
 private struct RecentUsageLoadingLabel: View {
+    @Environment(\.modernTheme) private var theme
     var body: some View {
         HStack(spacing: 6) {
             ModernSpinner(size: 12)
             Text("加载中")
                 .font(ModernTheme.text(11))
-                .foregroundStyle(ModernTheme.secondaryText)
+                .foregroundStyle(theme.secondaryText)
         }
     }
 }
 
 /// 134q: gray blocks where the numbers will be.
 private struct RecentUsageLoadingPlot: View {
+    @Environment(\.modernTheme) private var theme
     let showsLabel: Bool
     var height = RecentUsagePlotLayout.curveHeight
 
@@ -772,7 +784,7 @@ private struct RecentUsageLoadingPlot: View {
         VStack(spacing: RecentUsagePlotLayout.spacing) {
             ZStack(alignment: .bottom) {
                 Rectangle()
-                    .fill(ModernTheme.text.opacity(0.08))
+                    .fill(theme.text.opacity(0.08))
                     .frame(height: 1)
                 if showsLabel {
                     RecentUsageLoadingLabel()

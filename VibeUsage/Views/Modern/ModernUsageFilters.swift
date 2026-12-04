@@ -59,6 +59,7 @@ final class UsageFilterMenuState {
 /// filter (「Codex +1」) — then the filter icon. Clicking a filter chip opens
 /// the menu on its row.
 struct RecentUsageControls: View {
+    @Environment(\.modernTheme) private var theme
     @Environment(AppState.self) private var appState
     @Environment(UsageFilterMenuState.self) private var menu
     @Environment(\.recentUsagePreview) private var preview
@@ -96,7 +97,7 @@ struct RecentUsageControls: View {
             let hasConditions = appState.timeRange == .custom || !chips.filters.isEmpty
             if !periods.isEmpty, allPeriods || hasConditions {
                 Rectangle()
-                    .fill(ModernTheme.text.opacity(0.16))
+                    .fill(theme.text.opacity(0.16))
                     .frame(width: 1, height: 12)
                     .padding(.horizontal, 4)
             }
@@ -122,10 +123,10 @@ struct RecentUsageControls: View {
                 .font(.system(size: 12, weight: .regular))
                 .frame(width: 14, height: 20)
                 .padding(.horizontal, 6)
-                .background(Capsule().fill(menu.isOpen ? ModernTheme.chip : .clear))
+                .background(Capsule().fill(menu.isOpen ? theme.chip : .clear))
                 .contentShape(Capsule())
         }
-        .buttonStyle(ModernIconButtonStyle(color: menu.isOpen ? ModernTheme.text : ModernTheme.secondaryText))
+        .buttonStyle(ModernIconButtonStyle(color: menu.isOpen ? theme.text : theme.secondaryText))
         .help("筛选")
         .accessibilityLabel("筛选")
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(UsageFilterMenuState.space)) } action: { frame in
@@ -199,6 +200,7 @@ struct UsageFilterChips {
 /// A title-row chip: 20 pt, 8 pt padding; lit at 10 % with the primary
 /// color, otherwise secondary and brightening under the pointer.
 private struct RecentUsageChip: View {
+    @Environment(\.modernTheme) private var theme
     let title: String
     let isMono: Bool
     let isOn: Bool
@@ -213,10 +215,10 @@ private struct RecentUsageChip: View {
                 .truncationMode(.middle)
                 .padding(.horizontal, 8)
                 .frame(height: 20)
-                .background(Capsule().fill(isOn ? ModernTheme.chip : .clear))
+                .background(Capsule().fill(isOn ? theme.chip : .clear))
                 .contentShape(Capsule())
         }
-        .buttonStyle(ModernTextButtonStyle(color: isOn ? ModernTheme.text : ModernTheme.secondaryText))
+        .buttonStyle(ModernTextButtonStyle(color: isOn ? theme.text : theme.secondaryText))
     }
 }
 
@@ -278,6 +280,7 @@ enum UsageFilterMenuLayout {
 /// 时间 / 终端 / 工具 / 模型, a rule, 「清除筛选」. The panel's Escape
 /// monitor closes the menu even when a click opens it without taking focus.
 private struct UsageFilterMainMenu: View {
+    @Environment(\.modernTheme) private var theme
     @Environment(AppState.self) private var appState
     @Environment(UsageFilterMenuState.self) private var menu
     @FocusState private var focused: Bool
@@ -289,14 +292,14 @@ private struct UsageFilterMainMenu: View {
                 row(submenu, chips: chips)
             }
             Rectangle()
-                .fill(ModernTheme.text.opacity(0.08))
+                .fill(theme.text.opacity(0.08))
                 .frame(height: 1)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
             UsageMenuRow(height: 24, isHighlighted: false) {
                 Text("清除筛选")
                     .font(ModernTheme.text(13))
-                    .foregroundStyle(ModernTheme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
             } action: {
                 appState.filters.clearUsagePanelFilters()
                 menu.close()
@@ -320,19 +323,19 @@ private struct UsageFilterMainMenu: View {
             HStack(spacing: 8) {
                 Text(submenu.title)
                     .font(ModernTheme.text(11))
-                    .foregroundStyle(ModernTheme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
                     .fixedSize()
                 Text(value.text)
                     .font(value.isMono ? ModernTheme.mono(13, value.isSet ? .medium : .regular)
                         : ModernTheme.text(13, value.isSet ? .medium : .regular))
-                    .foregroundStyle(value.isSet ? ModernTheme.text : ModernTheme.strongText)
+                    .foregroundStyle(value.isSet ? theme.text : theme.strongText)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 0)
                 if !isLocked {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 7.5, weight: .bold))
-                        .foregroundStyle(ModernTheme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                 }
             }
         } action: {
@@ -347,6 +350,7 @@ private struct UsageFilterMainMenu: View {
 /// A menu row: 8 pt padding, 6 pt corners, 8 % under the pointer or while
 /// its submenu is open.
 private struct UsageMenuRow<Label: View>: View {
+    @Environment(\.modernTheme) private var theme
     var height: CGFloat
     var leading: CGFloat = 8
     var isHighlighted: Bool
@@ -363,7 +367,7 @@ private struct UsageMenuRow<Label: View>: View {
                 .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .leading)
                 .background {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(ModernTheme.text.opacity(isHighlighted || isHovered && isEnabled ? 0.08 : 0))
+                        .fill(theme.text.opacity(isHighlighted || isHovered && isEnabled ? 0.08 : 0))
                 }
                 .contentShape(Rectangle())
         }
@@ -377,6 +381,7 @@ private struct UsageMenuRow<Label: View>: View {
 /// 134j); models in families, a lamp that selects the whole family and a
 /// chevron that opens it (134k).
 private struct UsageFilterSubmenu: View {
+    @Environment(\.modernTheme) private var theme
     @Environment(AppState.self) private var appState
     @Environment(UsageFilterMenuState.self) private var menu
     let submenu: UsageFilterMenuState.Submenu
@@ -506,7 +511,7 @@ private struct UsageFilterSubmenu: View {
                 } label: {
                     Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                         .font(.system(size: 7.5, weight: .bold))
-                        .foregroundStyle(ModernTheme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                         .frame(width: 26, height: UsageFilterMenuLayout.rowHeight)
                         .contentShape(Rectangle())
                 }
@@ -532,7 +537,7 @@ private struct UsageFilterSubmenu: View {
                 Text(title)
                     .font(isMono ? ModernTheme.mono(13, state == .off ? .regular : .medium)
                         : ModernTheme.text(13, state == .off ? .regular : .medium))
-                    .foregroundStyle(state == .off ? ModernTheme.strongText : ModernTheme.text)
+                    .foregroundStyle(state == .off ? theme.strongText : theme.text)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 0)
@@ -546,6 +551,7 @@ private struct UsageFilterSubmenu: View {
 /// The small lamp before a menu choice: a dark well, lit when chosen, a
 /// short bar when part of a family is chosen (134k).
 struct UsageMenuLamp: View {
+    @Environment(\.modernTheme) private var theme
     enum State: Equatable { case off, on, mixed }
     let state: State
 
@@ -553,9 +559,9 @@ struct UsageMenuLamp: View {
         if state == .mixed {
             ZStack {
                 ModernLamp(isOn: false)
-                Circle().fill(ModernTheme.well).frame(width: 7, height: 7)
+                Circle().fill(theme.well).frame(width: 7, height: 7)
                 RoundedRectangle(cornerRadius: 1)
-                    .fill(Color(settingsHex: 0xC9CDD1))
+                    .fill(theme == .light ? theme.text : Color(settingsHex: 0xC9CDD1))
                     .frame(width: 6, height: 2)
             }
             .frame(width: 12, height: 12)
@@ -568,6 +574,7 @@ struct UsageMenuLamp: View {
 /// 134h: the two dates and 「应用」. The dates are drafts until 「应用」,
 /// which counts through the whole last day (#100) and fetches the range.
 private struct UsageCustomDates: View {
+    @Environment(\.modernTheme) private var theme
     @Environment(AppState.self) private var appState
     @Environment(UsageFilterMenuState.self) private var menu
 
@@ -578,7 +585,7 @@ private struct UsageCustomDates: View {
                 field(draft.from) { menu.customDraft = ($0, draft.to) }
                 Text("–")
                     .font(ModernTheme.text(11))
-                    .foregroundStyle(ModernTheme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
                     .fixedSize()
                 field(draft.to) { menu.customDraft = (draft.from, $0) }
             }
@@ -590,10 +597,10 @@ private struct UsageCustomDates: View {
             } label: {
                 Text("应用")
                     .font(ModernTheme.text(11, .semibold))
-                    .foregroundStyle(ModernTheme.prominentLabel)
+                    .foregroundStyle(theme.prominentLabel)
                     .padding(.horizontal, 12)
                     .frame(height: 22)
-                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(ModernTheme.text))
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(theme.text))
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -608,7 +615,7 @@ private struct UsageCustomDates: View {
             .frame(width: 64, height: 14)
             .padding(.horizontal, 7)
             .frame(height: 22)
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(ModernTheme.text.opacity(0.08)))
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(theme.text.opacity(0.08)))
     }
 
     private func apply(_ draft: (from: Date, to: Date)) {
@@ -623,6 +630,7 @@ private struct UsageCustomDates: View {
 /// A borderless system date field: year, month and day, typed or stepped
 /// with the arrow keys.
 private struct ModernDateField: NSViewRepresentable {
+    @Environment(\.modernTheme) private var theme
     let date: Date
     let onChange: (Date) -> Void
 
@@ -638,7 +646,6 @@ private struct ModernDateField: NSViewRepresentable {
         // the user's own short format can be 「2026年11月 3日」.
         picker.locale = Locale(identifier: "sv_SE")
         picker.font = NSFont(name: "JetBrainsMono-Regular", size: 11) ?? .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        picker.textColor = NSColor(ModernTheme.text)
         picker.maxDate = Date()
         picker.target = context.coordinator
         picker.action = #selector(Coordinator.changed(_:))
@@ -647,6 +654,7 @@ private struct ModernDateField: NSViewRepresentable {
     }
 
     func updateNSView(_ picker: NSDatePicker, context: Context) {
+        picker.textColor = NSColor(theme.text)
         context.coordinator.onChange = onChange
         if picker.dateValue != date { picker.dateValue = date }
     }
