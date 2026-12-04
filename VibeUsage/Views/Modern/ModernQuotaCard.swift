@@ -19,8 +19,8 @@ extension AppState {
     }
 }
 
-/// Hover and fold states for the off-screen renderer (`PanelSnapshotTests`),
-/// which cannot move a pointer. Never set in the app.
+/// A fixed clock for Settings thumbnails, plus simulated hover and disclosure
+/// states for off-screen panel snapshots.
 struct ModernQuotaPreview: Equatable {
     var now: Date?
     var hoveredOverviewRow: ProviderRateLimit.Provider?

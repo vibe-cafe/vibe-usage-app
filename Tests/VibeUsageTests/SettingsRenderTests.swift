@@ -126,13 +126,18 @@ struct SettingsRenderTests {
     /// The fixture alone opens the gate. At the normal 700 pt window width the
     /// first tile spans x=211…351 (classic 207…346); the shared interior below
     /// its header must contain actual panel ink before any screenshot is saved.
-    @Test(arguments: [InterfaceStyle.modern, .classic])
-    func renderAppearanceThumbnails(style: InterfaceStyle) async throws {
+    @Test
+    func renderAppearanceThumbnails() async throws {
         _ = AppFonts.register(from: .appResources)
-        let fixture = try SettingsRenderFixture(style: style, state: .init(
+        let fixture = try SettingsRenderFixture(style: .modern, state: .init(
             name: "thumbnails", page: .appearance, appearancePicker: true
         ), updatesEnabled: false)
         defer { fixture.cleanUp() }
+        // If the classic renderer takes its AppState from Settings, it draws a
+        // wide white sign-in button near the top of the unlinked panel.
+        fixture.appState.isConfigured = false
+        fixture.appState.showQuotaSection = false
+        let initialCaptures = AppearancePanelThumbnails.captureCount
         let host = OffscreenHost(fixture.window, size: SettingsTheme.windowSize)
 
         func red(_ bitmap: NSBitmapImageRep, _ x: Int, _ y: Int) throws -> CGFloat {
@@ -140,8 +145,7 @@ struct SettingsRenderTests {
             return color.redComponent
         }
 
-        for mode in [AppearanceMode.light, .dark, .system] {
-            fixture.appState.appearance.select(mode)
+        func checkTiles(style: InterfaceStyle, mode: AppearanceMode) async throws {
             var rendered: NSBitmapImageRep?
             let deadline = ContinuousClock.now + .seconds(3)
             repeat {
@@ -157,6 +161,10 @@ struct SettingsRenderTests {
             // Equal inset on both sides of each classic panel exposes the
             // three fields even below the header. The modern card fills them.
             if style == .classic {
+                let showsSignIn = try (85...124).contains { y in
+                    try (255...301).allSatisfy { x in try red(bitmap, x, y) > 0.85 }
+                }
+                #expect(!showsSignIn, "The classic thumbnail shows the Settings account's sign-in button")
                 #expect(try red(bitmap, 215, 100) > 0.85)
                 #expect(try red(bitmap, 373, 100) < 0.15)
                 #expect(try red(bitmap, 530, 100) > 0.85)
@@ -180,6 +188,17 @@ struct SettingsRenderTests {
                 let header = try #require(bitmap.cgImage?.cropping(to: crop))
                 let png = try #require(NSBitmapImageRep(cgImage: header).representation(using: .png, properties: [:]))
                 try png.write(to: directory.appendingPathComponent("\(style.rawValue)-\(mode.rawValue).png"))
+            }
+        }
+
+        for style in [InterfaceStyle.modern, .classic] {
+            fixture.appState.selectInterfaceStyle(style)
+            let expectedCaptures = style == .modern ? 2 : 3
+            for mode in [AppearanceMode.light, .dark, .system] {
+                fixture.appState.appearance.select(mode)
+                try await checkTiles(style: style, mode: mode)
+                #expect(AppearancePanelThumbnails.captureCount - initialCaptures == expectedCaptures,
+                        "Unexpected capture count for \(style.rawValue) / \(mode.rawValue)")
             }
         }
     }

@@ -8,9 +8,22 @@ struct AppearancePanelThumbnails {
     let light: CGImage?
     let dark: CGImage?
 
+    /// How many thumbnail pictures have been captured (tests only; also compiled in Release,
+    /// where the skin lockdown regression builds the test target).
+    private(set) static var captureCount = 0
+
     static func render(style: InterfaceStyle) async -> Self {
         let now = Date()
-        let defaults = UserDefaults(suiteName: "VibeUsage.AppearanceThumbnails")!
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("VibeUsage.AppearanceThumbnails-\(UUID().uuidString)", isDirectory: true)
+        // A temporary absolute suite path keeps even future writes out of ~/Library/Preferences.
+        let domain = directory.appendingPathComponent("preferences").path
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let defaults = UserDefaults(suiteName: domain)!
+        defer {
+            defaults.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: directory)
+        }
         let sample = AppState(thumbnail: AppearancePanelSample(now: now), style: style, defaults: defaults)
         let updater = UpdaterViewModel(defaults: defaults) // No Sparkle controller.
 
@@ -55,6 +68,7 @@ struct AppearancePanelThumbnails {
             ) else { return nil }
             bitmap.size = size
             host.cacheDisplay(in: host.bounds, to: bitmap)
+            Self.captureCount += 1
             return bitmap.cgImage
         }
 
