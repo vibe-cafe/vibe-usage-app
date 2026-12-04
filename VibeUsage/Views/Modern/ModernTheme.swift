@@ -1,13 +1,6 @@
 import SwiftUI
 
-/// Colors, type and metrics of the new ("modern") panel, from the finalized
-/// design (workspace `VibeUsage界面改版/设计交接-回总控.md` §4, dark values;
-/// `源文件/定稿.dc.html` for the exact numbers). Dark only for now — the
-/// light variant (design §6) is a later ticket.
-///
-/// Four type sizes only (44 / 22 / 13 / 11). Color is reserved for problems:
-/// amber for "using it fast", red for "nearly out"; everything else is the one
-/// warm-white text color at a few opacities.
+/// The native dark panel palette and typography.
 enum ModernTheme {
     // MARK: Panel
 
@@ -20,14 +13,7 @@ enum ModernTheme {
     static let textInset: CGFloat = 28
     static let cardSpacing: CGFloat = 8
     static let cardCornerRadius: CGFloat = 10
-    /// The card's left column (big number or ring).
-    static let leadingColumnWidth: CGFloat = 160
-    /// The body under the title row of the two cards of the collapsed panel,
-    /// so they stand the same height: 订阅配额 (the ring of one subscription,
-    /// the overview, the empty state) and 近期消耗, with usage (131a) or with
-    /// the sign-in in its place (136j–136l). A list of allowances the user
-    /// unfolds (「另有 N 项」), or a long list with the source note of a reading
-    /// kept from earlier, grows past it.
+    /// Height of the sign-in area and of the chart including its axis.
     static let cardBodyHeight: CGFloat = 148
 
     // MARK: Surfaces
@@ -35,7 +21,7 @@ enum ModernTheme {
     static let panel = Color(settingsHex: 0x131619)
     static let cardTop = Color(settingsHex: 0x1E2227)
     static let cardBottom = Color(settingsHex: 0x181B1F)
-    /// The 概览 lamp's well.
+    /// The filter menu's selection lamp.
     static let well = Color(settingsHex: 0x0D1013)
     static let lampOn = Color(settingsHex: 0xEEF0F2)
     static let lampOff = Color(settingsHex: 0x2B3036)
@@ -74,6 +60,10 @@ enum ModernTheme {
         default: .custom("SchibstedGrotesk-Regular", fixedSize: size)
         }
     }
+
+    static func figure(_ size: CGFloat) -> Font { mono(size, .light) }
+    static let figureTracking: CGFloat = -0.06
+    static let figureFace = "JetBrainsMono-Light"
 
     /// JetBrains Mono, for every number.
     static func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
@@ -118,7 +108,7 @@ enum ModernTheme {
 struct ModernCardBackground: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: ModernTheme.cardCornerRadius, style: .continuous)
-        shape
+        return shape
             .fill(LinearGradient(colors: [ModernTheme.cardTop, ModernTheme.cardBottom],
                                  startPoint: .top, endPoint: .bottom))
             .overlay {

@@ -3,22 +3,15 @@ import Observation
 
 /// Which quotas a 「刷新额度」 click reads again.
 enum QuotaRefreshScope: Equatable {
-    /// 概览: every enabled subscription.
+    /// Every enabled subscription.
     case all
-    /// One subscription's detail.
+    /// One provider, for retry or an explicit skin refresh.
     case one(ProviderRateLimit.Provider)
 }
 
-/// What the new panel is showing. It lives outside the view because closing
-/// the panel only hides it: the hosting view, and any `@State` in it, is
-/// reused on the next open. `MenuBarController` calls `panelDidOpen()` on every
-/// real open (not when an already visible panel is brought forward), which
-/// puts the panel back on 概览 with the details collapsed.
-///
-/// The usage controls (#105) are `usage`; the properties below read and write
-/// the same values, so there is one selected subscription, one hero and one
-/// 展开详情 for the whole panel. Units and the distribution cards' metrics
-/// (stored apart, below) survive reopening (they live for the app session).
+/// The hosting view survives closing the panel. Each real open clears its
+/// quota row selection and collapses details. Units and distribution metric
+/// last for the session. The curve metric is saved in preferences.
 @Observable
 @MainActor
 final class ModernPanelState {
@@ -46,7 +39,7 @@ final class ModernPanelState {
         }
     }
 
-    /// The subscription opened from its round button; nil is 概览.
+    /// The selected quota row filters usage. A nil selection uses the manual filters.
     var selectedSubscription: ProviderRateLimit.Provider? {
         get { usage.selectedSubscription }
         set {
@@ -56,7 +49,7 @@ final class ModernPanelState {
         }
     }
 
-    /// The most recently selected metric for the big number of 近期消耗.
+    /// The selected curve in 近期消耗.
     var hero: ChartMode {
         get { usage.hero }
         set {
@@ -72,15 +65,8 @@ final class ModernPanelState {
         set { usage.detailsExpanded = newValue }
     }
 
-    /// Token / 费用 of each 展开详情 distribution card, kept for the app
-    /// session (#105). Kept apart from `usage` so switching a card's metric
-    /// does not rebuild the details snapshot.
-    private var distributionMetrics: [UsageRanking.Dimension: MetricMode] = [:]
-
-    subscript(metricFor dimension: UsageRanking.Dimension) -> MetricMode {
-        get { distributionMetrics[dimension, default: .tokens] }
-        set { distributionMetrics[dimension] = newValue }
-    }
+    /// Shared by the three distributions; changing it reuses the snapshot.
+    var distributionMetric: MetricMode = .tokens
 
     /// What every usage number of the new panel counts (近期消耗 and the
     /// details cards): the manual terminal, tool and model filters, with the
@@ -95,21 +81,16 @@ final class ModernPanelState {
         presentation &+= 1
     }
 
-    /// The subscription whose detail is on screen: the only enabled one
-    /// (there is no 概览 for a single subscription), else the selected one
-    /// while it is still enabled.
+    /// A quota row constrains the tool filter only when a choice exists.
     func focusedSubscription(
         enabled: [ProviderRateLimit.Provider]
     ) -> ProviderRateLimit.Provider? {
-        if enabled.count == 1 { return enabled[0] }
+        guard enabled.count > 1 else { return nil }
         guard let selectedSubscription, enabled.contains(selectedSubscription) else { return nil }
         return selectedSubscription
     }
 
-    /// What 「刷新额度」 reads: this subscription in its detail, everything on
-    /// 概览, and nothing (no button) without an enabled subscription.
     func quotaRefreshScope(enabled: [ProviderRateLimit.Provider]) -> QuotaRefreshScope? {
-        guard !enabled.isEmpty else { return nil }
-        return focusedSubscription(enabled: enabled).map(QuotaRefreshScope.one) ?? .all
+        enabled.isEmpty ? nil : .all
     }
 }

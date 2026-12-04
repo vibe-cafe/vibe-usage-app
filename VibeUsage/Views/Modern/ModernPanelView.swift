@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The height of the new panel. The header (title row plus the 概览 row) and
+/// The height of the new panel. The header (title row) and
 /// the footer always show; the cards between them take their natural height
 /// and scroll once the panel would be taller than the screen allows.
 enum ModernPanelHeight {
@@ -57,15 +57,11 @@ struct PanelRootView: View {
     }
 }
 
-/// The new panel (design 131, 136): header, 概览 row, 订阅配额 and 近期消耗
-/// cards, footer. 订阅配额 is `ModernQuotaCardBody` (131–133). Without a
-/// linked account 近期消耗 holds the sign-in (136j–136l); with one, the
-/// figures, the curve and the filter menu (134). 展开详情 adds the four
-/// details cards (135).
 struct ModernPanelView: View {
     @Environment(AppState.self) private var appState
     @EnvironmentObject private var updaterViewModel: UpdaterViewModel
     @Environment(\.skinPanel) private var skinPanel
+    @Environment(\.modernQuotaPreview) private var quotaPreview
     var maxHeight: CGFloat = .infinity
     var onPreferredHeightChange: (CGFloat) -> Void = { _ in }
 
@@ -83,18 +79,7 @@ struct ModernPanelView: View {
                 } openSettings: {
                     SettingsWindowController.shared.show(appState: appState, updaterViewModel: updaterViewModel)
                 }
-                if appState.showQuotaSection && enabled.count > 1 {
-                    ModernSubscriptionRow {
-                        SettingsWindowController.shared.show(
-                            appState: appState, updaterViewModel: updaterViewModel,
-                            destination: .quotas(focus: nil)
-                        )
-                    }
-                } else {
-                    // One subscription opens straight on it and none has
-                    // nothing to choose: no 概览 row (132f, 132g).
-                    Color.clear.frame(height: 4)
-                }
+                Color.clear.frame(height: 4)
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
 
@@ -121,9 +106,6 @@ struct ModernPanelView: View {
         // decides the height; the content stays pinned to the top and never
         // imposes a minimum the window would have to satisfy.
         .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
-        // Above every card and the scroller, so a row's tooltip is never cut
-        // off by the card or the scrolling middle.
-        .overlayPreferenceValue(ModernQuotaTooltipKey.self) { ModernQuotaTooltipOverlay(value: $0) }
         .background(ModernTheme.panel)
         .environment(\.colorScheme, .dark)
         .onChange(of: preferredHeight, initial: true) { _, height in
@@ -143,16 +125,18 @@ struct ModernPanelView: View {
         return ModernPanelHeight.panel(content: contentHeight, chrome: chromeHeight, maxHeight: maxHeight).rounded(.up)
     }
 
+    private var filterChip: AnyView? {
+        guard appState.isConfigured, enabled.count > 1,
+              let provider = appState.modernPanel.selectedSubscription, enabled.contains(provider) else { return nil }
+        return AnyView(ModernFilterChip(provider: provider) { appState.modernPanel.selectedSubscription = nil })
+    }
+
     private var cards: some View {
         VStack(spacing: ModernTheme.cardSpacing) {
             // The selected skin failed (#195): first, above everything.
             if let skinPanel, skinPanel.showsFailureNotice {
                 SkinFailureNotice(style: .modern) { skinPanel.retry() }
             }
-            // After the classic banner's 「切换新版」 (#113): first in the
-            // scrolling middle, under the 概览 row (or the header with one
-            // subscription). It counts in the content height, so the panel
-            // is 44 pt taller while it shows and shrinks back once it ends.
             if appState.interfaceStyle.showsSwitchBackReminder {
                 ModernSwitchBackBanner {
                     appState.interfaceStyle.dismissSwitchBackReminder()
@@ -172,41 +156,55 @@ struct ModernPanelView: View {
                 } content: {
                     ModernQuotaCardBody()
                 }
+                .zIndex(1)
             }
-
-            ModernCard(title: "近期消耗") {
-                if appState.isConfigured { RecentUsageControls() }
-            } content: {
-                if appState.isConfigured {
-                    ModernRecentUsageBody()
-                } else {
-                    // Not linked: the same card walks through the sign-in.
-                    ModernSignInBody()
-                }
-            }
-
-            if appState.isConfigured && appState.modernPanel.detailsExpanded {
-                ModernDetailsSection()
-            }
+            usageCard
         }
         .padding(.horizontal, ModernTheme.cardInset)
         .frame(width: ModernTheme.panelWidth)
     }
+
+    private var usageCard: some View {
+        ModernCard(title: "近期消耗", titleAccessory: filterChip) {
+            if appState.isConfigured { RecentUsageControls() }
+        } content: {
+            if appState.isConfigured {
+                VStack(spacing: 0) {
+                    ModernRecentUsageBody()
+                    Color.clear.frame(height: 14.5)
+                    ModernDetailsToggleRow()
+                    if appState.modernPanel.detailsExpanded {
+                        ModernDisclosureBox(vertical: 10) {
+                            VStack(spacing: 10) {
+                                ModernDetailsWorkTimeRow()
+                                Rectangle().fill(ModernQuotaWindows.hairline).frame(height: 1)
+                                ModernDetailsSection(openRemainder: quotaPreview.detailsOpenRemainder)
+                            }
+                        }
+                        .padding(.top, 6)
+                    }
+                }
+            } else {
+                ModernSignInBody()
+            }
+        }
+    }
 }
 
-/// A card: the title row (13 pt, secondary) with an optional control at its
-/// right edge, then the body 8 pt below.
 struct ModernCard<Accessory: View, Content: View>: View {
     let title: String
+    /// 标题后面紧跟的一小块（近期消耗只算某一家时的「Codex ×」）。
+    var titleAccessory: AnyView? = nil
     @ViewBuilder var accessory: Accessory
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 8) {
                 Text(title)
                     .font(ModernTheme.text(13, .semibold))
                     .foregroundStyle(ModernTheme.secondaryText)
+                if let titleAccessory { titleAccessory }
                 Spacer(minLength: 0)
                 accessory
             }
@@ -219,10 +217,6 @@ struct ModernCard<Accessory: View, Content: View>: View {
     }
 }
 
-/// 「刷新额度」 (132s–132u): quotas only — 概览 reads every enabled
-/// subscription, a subscription's detail reads that one. It spins, and does
-/// not take clicks, while a read in its scope is in flight, including the
-/// reads an open starts on their own.
 struct ModernRefreshQuotasButton: View {
     @Environment(AppState.self) private var appState
     let scope: QuotaRefreshScope
@@ -247,5 +241,34 @@ struct ModernRefreshQuotasButton: View {
         .disabled(isRefreshing)
         .help("刷新额度")
         .accessibilityLabel("刷新额度")
+    }
+}
+
+/// 近期消耗只算某一家时，标题旁边的小标签。
+struct ModernFilterChip: View {
+    let provider: ProviderRateLimit.Provider
+    let clear: () -> Void
+
+    var body: some View {
+        HStack(spacing: 5) {
+            ProviderGlyph(provider: provider, size: 11)
+            Text(provider.displayName)
+                .font(ModernTheme.text(12, .medium))
+                .foregroundStyle(ModernTheme.strongText)
+                .fixedSize()
+            Button(action: clear) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 7.5, weight: .bold))
+                    .foregroundStyle(ModernTheme.secondaryText)
+                    .frame(width: 12, height: 12)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("看全部")
+        }
+        .padding(.leading, 7)
+        .padding(.trailing, 4)
+        .frame(height: 20)
+        .background(Capsule().fill(ModernTheme.text.opacity(0.1)))
     }
 }

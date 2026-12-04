@@ -32,12 +32,6 @@ struct UsagePanelState {
     var detailsExpanded = false
     private(set) var usesCNY = false
     private(set) var usesChineseTokens = false
-    private var distributionMetrics: [UsageRanking.Dimension: MetricMode] = [:]
-
-    subscript(metricFor dimension: UsageRanking.Dimension) -> MetricMode {
-        get { distributionMetrics[dimension, default: .tokens] }
-        set { distributionMetrics[dimension] = newValue }
-    }
 
     func effectiveFilters(_ manual: FilterState, enabledSubscriptions: [ProviderRateLimit.Provider]) -> UsagePanelFilters {
         var result = UsagePanelFilters(sources: manual.sources, models: manual.models, hostnames: manual.hostnames)

@@ -164,7 +164,7 @@ struct UsageFilterChips {
         let bounds = appState.normalizedCustomRange
         custom = UsageFilterSummary.customLabel(from: bounds.from, to: bounds.to)
         let enabled = appState.quotaCardProviders
-        let subscription = enabled.count > 1 ? appState.modernPanel.focusedSubscription(enabled: enabled) : nil
+        let subscription = appState.modernPanel.focusedSubscription(enabled: enabled)
         lockedTool = subscription.map { provider in
             let source = provider.usageSource
             let name = appState.toolName(source)

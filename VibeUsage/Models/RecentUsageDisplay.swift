@@ -58,9 +58,19 @@ enum RecentUsageNumber {
         return parts
     }
 
-    /// Durations as drawn: 「3h 12m」「19h 05m」「47h」「48m」, and 「0m」 for
-    /// none. The classic panel keeps `ActivityTime.duration`.
+    /// 1 小时以上写成小时，最多一位小数、最多三位有效数字
+    /// （4.5h、19.1h、73h、102h）；不到 1 小时仍写分钟。精确值见 `exactDuration`。
     static func duration(_ seconds: Int) -> String {
+        guard seconds >= 3_600 else { return exactDuration(seconds) }
+        let hours = Double(seconds) / 3_600
+        var text = hours >= 99.95 ? String(Int(hours.rounded())) : String(format: "%.1f", hours)
+        if text.hasSuffix(".0") { text.removeLast(2) }
+        return text + "h"
+    }
+
+    /// Exact durations (the hover): 「3h 12m」「19h 05m」「47h」「48m」, and 「0m」
+    /// for none. The classic panel keeps `ActivityTime.duration`.
+    static func exactDuration(_ seconds: Int) -> String {
         if seconds <= 0 { return "0m" }
         if seconds < 60 { return "\(seconds)s" }
         let hours = seconds / 3_600
@@ -77,9 +87,7 @@ enum RecentUsageNumber {
     }
 }
 
-/// A small row under the big number: one of the two other metrics (a click
-/// makes it the big number), then AI 工时, which is only a figure: it has
-/// no curve and never becomes the big number.
+/// Metrics shown in the strip or its work-time disclosure.
 enum RecentUsageRow: Hashable {
     case metric(ChartMode)
     case workTime
@@ -136,28 +144,7 @@ struct RecentUsageFigures {
         }
     }
 
-    static func label(_ metric: ChartMode) -> String {
-        switch metric {
-        case .cost: "预估费用"
-        case .token: "总 Token"
-        case .activeTime: "活跃时长"
-        }
-    }
 
-    static func rowLabel(_ row: RecentUsageRow) -> String {
-        switch row {
-        case .metric(.cost): "费用"
-        case .metric(.token): "Token"
-        case .metric(.activeTime): "活跃"
-        case .workTime: "AI 工时"
-        }
-    }
-
-    /// The small rows under the big number, in a fixed order: the two other
-    /// metrics, then AI 工时.
-    static func rows(besides hero: ChartMode) -> [RecentUsageRow] {
-        [ChartMode.cost, .token, .activeTime].filter { $0 != hero }.map(RecentUsageRow.metric) + [.workTime]
-    }
 }
 
 /// What the pointer shows on the curve (134b, 134c, 134l).

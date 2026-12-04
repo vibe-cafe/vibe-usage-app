@@ -463,7 +463,7 @@ final class SkinFixture {
         }
         state.initializeQuotaProducts()
         state.selectSkin("fixture")
-        state.applyDefaultTimeRangeForInterfaceStyle()
+        state.timeRange = .today
         return state
     }
 

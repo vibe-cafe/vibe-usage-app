@@ -327,15 +327,9 @@ final class AppState {
         }
     }
 
-    /// Apply at launch before the first fetch, and whenever the interface style changes.
-    func applyDefaultTimeRange(forModernInterface modern: Bool) {
-        timeRange = modern ? .today : .oneDay
-    }
-
-    /// The default period (modern usage rules: 今天, classic: 24H);
-    /// `initialize()` calls it before the launch fetch.
-    func applyDefaultTimeRangeForInterfaceStyle() {
-        applyDefaultTimeRange(forModernInterface: usesModernUsageRules)
+    /// Both native styles start on the rolling 24-hour period.
+    func applyDefaultTimeRange() {
+        timeRange = .oneDay
     }
 
     /// The saved skin choice, in the app's preferences.
@@ -398,7 +392,7 @@ final class AppState {
         change()
         guard interfaceStyle.current != previous, selectedSkinID == nil else { return }
         let range = timeRange
-        applyDefaultTimeRangeForInterfaceStyle()
+        applyDefaultTimeRange()
         if wasModern && !usesModernUsageRules { stopPrefetchForClassic() }
         if timeRange != range {
             if activityFiltersChanged { discardActivity() }
@@ -671,8 +665,8 @@ final class AppState {
     // MARK: - Lifecycle
 
     func initialize() {
-        // The new panel opens on 今天, the classic one on 24H, from the first fetch on.
-        applyDefaultTimeRangeForInterfaceStyle()
+        // Apply the same default before the first fetch in either style.
+        applyDefaultTimeRange()
         // Load menu bar prefs
         self.showCostInMenuBar = UserDefaults.standard.object(forKey: "showCostInMenuBar") as? Bool ?? true
         self.showTokensInMenuBar = UserDefaults.standard.object(forKey: "showTokensInMenuBar") as? Bool ?? false

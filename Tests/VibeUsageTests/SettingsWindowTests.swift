@@ -515,7 +515,7 @@ struct MenuBarLabelLinesTests {
             notificationCenter: NotificationCenter()
         )
         state.usageNow = { now }
-        state.applyDefaultTimeRangeForInterfaceStyle()
+        state.applyDefaultTimeRange()
         #expect(MenuBarLabel.lines(for: state).isEmpty)
 
         await state.fetchUsageData()

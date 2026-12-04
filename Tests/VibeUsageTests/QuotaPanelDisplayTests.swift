@@ -341,7 +341,7 @@ struct QuotaPanelDisplayTests {
         #expect(overview.refreshTargets == order)
         let selected = display(order, selecting: .cursor)
         #expect(selected.detail?.provider == .cursor && selected.usageProvider == .cursor)
-        #expect(selected.refreshTargets == [.cursor])
+        #expect(selected.refreshTargets == order)
     }
 
     @Test func exhaustedWithoutAWindowIsOneRedSubscriptionWithNoInventedMeter() throws {

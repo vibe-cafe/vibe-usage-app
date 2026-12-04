@@ -67,56 +67,8 @@ struct ModernHeaderBar: View {
     }
 }
 
-// MARK: - 概览 row (133)
+// MARK: - Filter menu lamp
 
-/// 「概览」 with its lamp, the round buttons (`ModernSubscriptionButtons`)
-/// and the gear that opens Settings → 订阅配额. Shown only with two or more
-/// enabled subscriptions.
-struct ModernSubscriptionRow: View {
-    @Environment(AppState.self) private var appState
-    let openQuotaSettings: () -> Void
-
-    var body: some View {
-        let isOverview = appState.modernPanel.focusedSubscription(enabled: appState.quotaCardProviders) == nil
-        HStack(spacing: 0) {
-            Button {
-                appState.modernPanel.selectedSubscription = nil
-            } label: {
-                HStack(spacing: 7) {
-                    ModernLamp(isOn: isOverview)
-                    Text("概览")
-                        .font(ModernTheme.text(13, isOverview ? .semibold : .medium))
-                        .foregroundStyle(isOverview ? ModernTheme.text : ModernTheme.secondaryText)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            Rectangle()
-                .fill(ModernTheme.separator)
-                .frame(width: 1, height: 16)
-                .padding(.horizontal, 12)
-
-            // Takes the free width, so a drop past the last button lands last.
-            ModernSubscriptionButtons()
-
-            Button(action: openQuotaSettings) {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 12.5))
-                    .frame(width: 14, height: 14)
-                    .modernHitArea()
-            }
-            .buttonStyle(ModernIconButtonStyle(color: ModernTheme.tertiaryText))
-            .help("打开订阅配额设置")
-            .accessibilityLabel("打开订阅配额设置")
-        }
-        .frame(height: 34)
-        .padding(.horizontal, ModernTheme.textInset)
-        .padding(.bottom, 12)
-    }
-}
-
-/// The 概览 lamp: a dark well with a glowing dot when 概览 is selected.
 struct ModernLamp: View {
     let isOn: Bool
 
@@ -143,32 +95,11 @@ struct ModernLamp: View {
 }
 
 // MARK: - Footer (136c–136j)
-
-/// 「展开详情 / 收起详情」 on the left; 「同步用量」 (usage only, never quotas)
-/// and the quit icon on the right. Without a linked account only the quit
-/// icon remains.
 struct ModernFooterBar: View {
     @Environment(AppState.self) private var appState
 
     var body: some View {
         HStack(spacing: 0) {
-            if appState.isConfigured {
-                Button {
-                    appState.modernPanel.detailsExpanded.toggle()
-                } label: {
-                    HStack(spacing: 8) {
-                        Text(appState.modernPanel.detailsExpanded ? "收起详情" : "展开详情")
-                            .font(ModernTheme.text(13))
-                            .fixedSize()
-                        Image(systemName: appState.modernPanel.detailsExpanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 8, weight: .semibold))
-                            .opacity(0.7)
-                    }
-                    .modernHitArea()
-                }
-                .buttonStyle(ModernTextButtonStyle(color: ModernTheme.text))
-            }
-
             Spacer(minLength: 12)
 
             if appState.isConfigured {

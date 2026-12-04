@@ -42,14 +42,14 @@ enum RecentUsageStyle {
     static let ink = Color(red: 237 / 255, green: 233 / 255, blue: 225 / 255)
     static let blockTop = Color(settingsHex: 0x2A2E34)
     static let blockBottom = Color(settingsHex: 0x22262B)
+    /// 曲线下面的填充，上端和下端。
+    static let fillTop = ink.opacity(0.28)
+    static let fillBottom = ink.opacity(0.02)
     /// The hover ring's fill.
     static let markerFill = Color(settingsHex: 0x1B1E23)
 }
 
-/// The body of 近期消耗 with a linked account (134): the big number and
-/// three small rows (the two other metrics, then AI 工时) on the left, the
-/// curve on the right, as tall as 订阅配额's body
-/// (`ModernTheme.cardBodyHeight`). Every figure comes from
+/// Four equally spaced figures and the full-width curve share a filtered snapshot.
 /// `AppState.usageDisplaySnapshot` (#105) and `AppState.activity`.
 ///
 /// What it shows follows the rule shared with the details cards
@@ -122,7 +122,7 @@ struct ModernRecentUsageBody: View {
     var body: some View {
         content
             .frame(maxWidth: .infinity, alignment: .topLeading)
-            .frame(height: ModernTheme.cardBodyHeight, alignment: .top)
+            .frame(height: RecentUsageStripLayout.bodyHeight, alignment: .top)
             .onChange(of: rebuildKey, initial: true) { previous, current in
                 if previous.filters.sources != current.filters.sources || previous.filters.hostnames != current.filters.hostnames {
                     activityRead = ActivityRead(report: nil, loading: appState.isLoadingActivity)
@@ -135,7 +135,7 @@ struct ModernRecentUsageBody: View {
     }
 
     private func rebuild(from previous: RebuildKey, to current: RebuildKey) {
-        let now = preview.now ?? Date()
+        let now = preview.now ?? appState.usageNow()
         let next = keeper.figures(appState, filters: filters, now: now)
         let periodChanged = previous.range != current.range ||
             (current.range == .custom && (previous.from != current.from || previous.to != current.to))
@@ -202,56 +202,6 @@ struct ModernRecentUsageBody: View {
         return snapshot.total.cost
     }
 
-    @ViewBuilder
-    private var content: some View {
-        let hero = appState.modernPanel.hero
-        let units = appState.modernPanel.usage
-        switch figures {
-        case .loading:
-            loading(hero)
-        case .unavailable:
-            // Nothing read for this period: 「—」, never zeros, and no curve.
-            HStack(alignment: .top, spacing: 0) {
-                RecentUsageNumbers(figures: RecentUsageFigures(total: nil, activity: activity?.summary, units: units),
-                                   hero: hero, activity: activity, isEmpty: true, loadingActivity: activityRead.loading,
-                                   rowSelection: rowSelection)
-                RecentUsageLoadingPlot(showsLabel: false)
-            }
-        case .figures(let snapshot, let faded):
-            let isEmpty = RecentUsageChart.isEmpty(hero, snapshot: snapshot, activity: activity)
-            let figures = RecentUsageFigures(total: snapshot.total, activity: activity?.summary, units: units)
-            if isEmpty && faded {
-                loading(hero)
-            } else {
-                HStack(alignment: .top, spacing: 0) {
-                    // 134r: the old figures fade while the new period loads.
-                    RecentUsageNumbers(figures: figures, hero: hero, activity: activity, isEmpty: isEmpty,
-                                       loadingActivity: activityRead.loading, isInteractive: !faded,
-                                       costRoll: costRoll, rowSelection: rowSelection)
-                        .opacity(faded ? 0.38 : 1)
-                        .zIndex(1)
-                    if isEmpty {
-                        emptyMessage
-                    } else if hero == .activeTime && activityRead.loading {
-                        RecentUsageLoadingPlot(showsLabel: true)
-                    } else {
-                        RecentUsagePlot(chart: makeChart(snapshot, hero: hero, units: units), isFaded: faded,
-                                        isLoading: faded, initialHover: preview.hoveredSlot)
-                            .id(hero)
-                    }
-                }
-            }
-        }
-    }
-
-    /// 134q: gray blocks while the first figures are on their way.
-    private func loading(_ hero: ChartMode) -> some View {
-        HStack(alignment: .top, spacing: 0) {
-            RecentUsageLoadingNumbers(hero: hero)
-            RecentUsageLoadingPlot(showsLabel: true)
-        }
-    }
-
     /// The curve of the big number's metric. Active time is drawn over the
     /// slots of the usage it is filtered like (period, terminal and tool),
     /// so a model filter neither cuts its start nor hides it.
@@ -266,11 +216,82 @@ struct ModernRecentUsageBody: View {
                                 units: units, rolling: builtRange == .oneDay, now: builtAt)
     }
 
-    /// 134s: 「暂无数据」 alone, where 「加载中」 sits (centered on the
-    /// curve's area, 134q), so a read that ends empty swaps the words in
-    /// place. No axis and no second line (maintainer 2026-11-28: 选 A，去掉
-    /// 说明句; the design put the words at the top left in 13 pt medium, with
-    /// a line for new users under them).
+    private func stripValues(_ figures: RecentUsageFigures?, hero: ChartMode, isEmpty: Bool = false,
+                              faded: Bool = false) -> RecentUsageStripValues {
+        var numbers = RecentUsageStripValues(hero: hero, isEmpty: isEmpty, faded: faded)
+        guard let figures else { return numbers }
+        numbers.selection = rowSelection
+        numbers.costRoll = costRoll
+        numbers.amounts[.cost] = figures.total?.cost
+        numbers.amounts[.token] = figures.total.map { Double($0.totalTokens) }
+        numbers.amounts[.cached] = figures.total.map { Double($0.cached) }
+        numbers.amounts[.active] = figures.activity.map { Double($0.activeSeconds) }
+        numbers.cost = figures.text(.cost)
+        numbers.token = figures.text(.token)
+        numbers.cached = figures.total.map { figures.units.formatTokens($0.cached) } ?? "—"
+        if !activityRead.loading {
+            numbers.active = figures.text(.activeTime)
+            numbers.work = figures.text(RecentUsageRow.workTime)
+            numbers.exactActive = figures.activity.map { RecentUsageNumber.exactDuration($0.activeSeconds) }
+        }
+        if let help = activity?.panelHelp, !help.isEmpty { numbers.activityHelp = help }
+        if hero != .activeTime, !isEmpty {
+            numbers.exactHero = figures.exactText(hero)
+            numbers.heroHint = figures.unitHint(hero)
+        }
+        return numbers
+    }
+
+    private var stripValues: RecentUsageStripValues {
+        let hero = appState.modernPanel.hero
+        let units = appState.modernPanel.usage
+        switch figures {
+        case .loading:
+            return stripValues(nil, hero: hero)
+        case .unavailable:
+            return stripValues(RecentUsageFigures(total: nil, activity: activity?.summary, units: units),
+                               hero: hero, isEmpty: true)
+        case .figures(let snapshot, let faded):
+            let empty = RecentUsageChart.isEmpty(hero, snapshot: snapshot, activity: activity)
+            if empty && faded { return stripValues(nil, hero: hero) }
+            return stripValues(RecentUsageFigures(total: snapshot.total, activity: activity?.summary, units: units),
+                               hero: hero, isEmpty: empty, faded: faded)
+        }
+    }
+
+    private var content: some View {
+        let numbers = stripValues
+        return VStack(alignment: .leading, spacing: RecentUsageStripLayout.stripGap) {
+            RecentUsageStrip(numbers: numbers)
+                .opacity(numbers.faded ? 0.38 : 1)
+                .zIndex(1)
+            plot(numbers)
+        }
+        .padding(.top, RecentUsageStripLayout.stripTop)
+        .onChange(of: RecentUsageActivityShown(active: numbers.active, work: numbers.work), initial: true) { _, shown in
+            if case .loading = figures { return }
+            preview.onActivityNumbers?(shown)
+        }
+    }
+
+    @ViewBuilder private func plot(_ numbers: RecentUsageStripValues) -> some View {
+        switch figures {
+        case .loading:
+            RecentUsageLoadingPlot(showsLabel: true)
+        case .unavailable:
+            RecentUsageLoadingPlot(showsLabel: false)
+        case .figures(let snapshot, let faded):
+            if numbers.cost == nil || (numbers.hero == .activeTime && activityRead.loading) {
+                RecentUsageLoadingPlot(showsLabel: true)
+            } else if numbers.isEmpty {
+                emptyMessage
+            } else {
+                RecentUsagePlot(chart: makeChart(snapshot, hero: numbers.hero, units: appState.modernPanel.usage),
+                                isFaded: faded, isLoading: faded, initialHover: preview.hoveredSlot)
+                    .id(numbers.hero)
+            }
+        }
+    }
     private var emptyMessage: some View {
         VStack(spacing: RecentUsagePlotLayout.spacing) {
             Text("暂无数据")
@@ -283,247 +304,7 @@ struct ModernRecentUsageBody: View {
         .frame(maxWidth: .infinity)
     }
 }
-
-// MARK: - Numbers (left column)
-
-/// The big number with its caption on top and the small rows at the bottom,
-/// level with the curve's axis (134a, 134l–134p): the two other metrics,
-/// then AI 工时. Clicking the big number switches its unit; clicking a
-/// metric's row makes it the big number. AI 工时 is only a figure.
-private struct RecentUsageNumbers: View {
-    @Environment(AppState.self) private var appState
-    @Environment(\.recentUsagePreview) private var preview
-    let figures: RecentUsageFigures
-    let hero: ChartMode
-    let activity: ActivityReport?
-    let isEmpty: Bool
-    let loadingActivity: Bool
-    var isInteractive = true
-    var costRoll = 0
-    var rowSelection = RecentUsageRowSelection()
-
-    @State private var heroHovered = false
-    @State private var activityHovered = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 0) {
-                heroButton.zIndex(1)
-                Text(RecentUsageFigures.label(hero))
-                    .font(ModernTheme.text(11))
-                    .foregroundStyle(ModernTheme.secondaryText)
-                    .frame(height: 18)
-            }
-            Spacer(minLength: 0)
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(RecentUsageFigures.rows(besides: hero), id: \.self) { row in
-                    self.row(row).zIndex(row == .metric(.activeTime) ? 1 : 0)
-                }
-            }
-        }
-        .frame(width: ModernTheme.leadingColumnWidth, height: ModernTheme.cardBodyHeight, alignment: .topLeading)
-        .onAppear {
-            heroHovered = preview.heroHovered
-            activityHovered = preview.activityHovered
-        }
-        .onChange(of: RecentUsageActivityShown(active: activityValue, work: workValue), initial: true) { _, shown in
-            preview.onActivityNumbers?(shown)
-        }
-    }
-
-    private var heroButton: some View {
-        let value = number(hero)
-        return Button {
-            appState.modernPanel.usage.toggleHeroUnit()
-        } label: {
-            Group {
-                if let value {
-                    RecentUsageBigNumber(
-                        parts: RecentUsageNumber.parts(value, dropsCentsFromHundred: hero == .cost),
-                        isMuted: isEmpty,
-                        cost: hero == .cost ? figures.total?.cost : nil,
-                        costRoll: costRoll
-                    )
-                } else {
-                    RecentUsageHeroPlaceholder()
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!isInteractive || hero == .activeTime && activity == nil)
-        .onHover { inside in if isInteractive { heroHovered = inside } }
-        .overlay(alignment: .topLeading) {
-            if heroHovered, let lines = heroHoverLines {
-                RecentUsageHoverBlock(primary: lines.primary, secondary: lines.secondary)
-                    .fixedSize()
-                    .offset(x: -2, y: 47)
-                    .allowsHitTesting(false)
-            }
-        }
-        .accessibilityLabel("\(RecentUsageFigures.label(hero)) \(value ?? "加载中")")
-    }
-
-    /// A missing value draws a loading block. A finished read can show 「—」.
-    private var activityValue: String? {
-        loadingActivity ? nil : figures.text(.activeTime)
-    }
-
-    /// AI 工时 comes with active time, in the same read: the same rule.
-    private var workValue: String? {
-        loadingActivity ? nil : figures.text(.workTime)
-    }
-
-    private func number(_ metric: ChartMode) -> String? {
-        metric == .activeTime ? activityValue : figures.text(metric)
-    }
-
-    /// The hover over active time: average concurrency, or why it is
-    /// missing. AI 工时 is a row of its own.
-    private var activityHelp: String? {
-        guard let help = activity?.panelHelp, !help.isEmpty else { return nil }
-        return help
-    }
-
-    /// 134p: the exact figure and what a click does; for active time, the
-    /// line above.
-    private var heroHoverLines: (primary: String?, secondary: String?)? {
-        if hero == .activeTime {
-            return activityHelp.map { (nil, $0) }
-        }
-        guard !isEmpty, let exact = figures.exactText(hero) else { return nil }
-        return (exact, figures.unitHint(hero))
-    }
-
-    @ViewBuilder
-    private func row(_ row: RecentUsageRow) -> some View {
-        switch row {
-        case .metric(let metric):
-            Button {
-                appState.modernPanel.hero = metric
-            } label: {
-                rowLabel(row, value: number(metric))
-            }
-            .buttonStyle(.plain)
-            .disabled(!isInteractive)
-            .overlay(alignment: .bottomLeading) {
-                if metric == .activeTime, activityHovered, let help = activityHelp {
-                    RecentUsageHoverBlock(primary: nil, secondary: help)
-                        .fixedSize()
-                        .offset(x: -2, y: -22)
-                        .allowsHitTesting(false)
-                }
-            }
-            .onHover { inside in
-                if metric == .activeTime, isInteractive { activityHovered = inside }
-            }
-        case .workTime:
-            // Not a metric the big number can take: nothing to click.
-            rowLabel(row, value: workValue)
-        }
-    }
-
-    private func rowLabel(_ row: RecentUsageRow, value: String?) -> some View {
-        let amount: Double? = switch row {
-        case .metric(.token): figures.total.map { Double($0.totalTokens) }
-        case .metric(.activeTime): figures.activity.map { Double($0.activeSeconds) }
-        case .workTime: figures.activity.map { Double($0.workSeconds) }
-        case .metric(.cost): nil
-        }
-        return RecentUsageRowLabel(row: row, value: value, amount: amount,
-                                   selection: isInteractive ? rowSelection : nil, isMuted: isEmpty)
-            .id(rowSelection.presentation)
-    }
-}
-
-/// 「$41.20」 as drawn: the sign at 22 pt and 50 %, the integer at 44 pt,
-/// the decimals and units at 22 pt and 62 %, JetBrains Mono Light. Muted
-/// (134s) is all at 30 %.
-private struct RecentUsageBigNumber: View {
-    let parts: [RecentUsageNumberPart]
-    var isMuted = false
-    var cost: Double?
-    var costRoll = 0
-
-    var body: some View {
-        Group {
-            if let cost {
-                RecentUsageNumberText(text: costText, row: .metric(.cost))
-                    .recentUsageRoll(amount: cost, trigger: costRoll)
-            } else {
-                HStack(alignment: .firstTextBaseline, spacing: 0) {
-                    ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
-                        piece(part, next: index + 1 < parts.count ? parts[index + 1] : nil)
-                    }
-                }
-            }
-        }
-        .foregroundStyle(isMuted ? ModernTheme.text.opacity(0.3) : ModernTheme.text)
-        .lineLimit(1)
-        .minimumScaleFactor(0.6)
-        // CSS line-height 1: a 44 pt box with the baseline where the browser
-        // puts it, not the font's taller natural line.
-        .frame(height: 58)
-        .padding(.vertical, -7)
-    }
-
-    /// One Text lays out both versions of the amount during the roll, including
-    /// the decimal point and cents that can appear when the integer shrinks.
-    private var costText: Text {
-        let small = ModernTheme.mono(22, .light)
-        let secondary = isMuted ? ModernTheme.text.opacity(0.3) : ModernTheme.secondaryText
-        return parts.reduce(Text(verbatim: "")) { amount, part in
-            let run = Text(verbatim: part.text)
-            let styled: Text
-            switch part.role {
-            case .symbol:
-                styled = run.font(small)
-                    .foregroundStyle(isMuted ? ModernTheme.text.opacity(0.3) : ModernTheme.tertiaryText)
-                    .tracking(1)
-            case .integer:
-                styled = run.font(ModernTheme.mono(44, .light)).tracking(-2.64)
-            case .fraction:
-                let dot = Text(verbatim: ".").tracking(-3)
-                let cents = run.tracking(-1.1)
-                styled = Text("\(dot)\(cents)").font(small).foregroundStyle(secondary)
-            case .unit:
-                styled = run.font(small).foregroundStyle(secondary)
-            }
-            return Text("\(amount)\(styled)")
-        }
-    }
-
-    @ViewBuilder
-    private func piece(_ part: RecentUsageNumberPart, next: RecentUsageNumberPart?) -> some View {
-        let small = ModernTheme.mono(22, .light)
-        switch part.role {
-        case .symbol:
-            Text(part.text)
-                .font(small)
-                .foregroundStyle(isMuted ? ModernTheme.text.opacity(0.3) : ModernTheme.tertiaryText)
-                .padding(.trailing, 1)
-        case .integer:
-            Text(part.text)
-                .font(ModernTheme.mono(44, .light))
-                .tracking(-2.64)
-        case .fraction:
-            HStack(alignment: .firstTextBaseline, spacing: 0) {
-                Text(".").padding(.leading, -3).padding(.trailing, -4)
-                Text(part.text).tracking(-1.1)
-            }
-            .font(small)
-            .foregroundStyle(isMuted ? ModernTheme.text.opacity(0.3) : ModernTheme.secondaryText)
-        case .unit:
-            Text(part.text)
-                .font(small)
-                .foregroundStyle(isMuted ? ModernTheme.text.opacity(0.3) : ModernTheme.secondaryText)
-                .padding(.leading, 2)
-                .padding(.trailing, next?.role == .integer ? 7 : 0)
-        }
-    }
-}
-
-private extension View {
+extension View {
     func recentUsageRoll(amount: Double?, trigger: some Equatable, animated: Bool = true) -> some View {
         contentTransition(amount.map { .numericText(value: $0) } ?? .identity)
             .animation(animated ? .easeInOut(duration: 0.28) : nil, value: trigger)
@@ -531,7 +312,7 @@ private extension View {
     }
 }
 
-private struct RecentUsageNumberText: View {
+struct RecentUsageNumberText: View {
     @Environment(\.contentTransition) private var transition
     @Environment(\.recentUsagePreview) private var preview
     let text: Text
@@ -547,101 +328,25 @@ private struct RecentUsageNumberText: View {
 }
 
 /// A period or filter selection may receive usage and activity in separate updates.
-private struct RecentUsageRowSelection: Equatable {
+struct RecentUsageRowSelection: Equatable {
     var revision = 0
     var presentation = 0  // reset the row's history on a real open or account change
     var animates = false
 }
 
-/// A small row: 11 pt label in a 36 pt column, the value at 13 pt. A row
-/// that can be clicked lights its label under the pointer.
-private struct RecentUsageRowLabel: View {
-    let row: RecentUsageRow
-    let value: String?
-    let amount: Double?
-    let selection: RecentUsageRowSelection?
-    var isMuted = false
-    private var isClickable: Bool { row != .workTime }
-
-    private struct Reading: Equatable {
-        let text: String
-        let amount: Double?
-        let selection: RecentUsageRowSelection
-    }
-    @State private var previous: Reading?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.recentUsagePreview) private var preview
-    @State private var isHovered = false
-    @Environment(\.isEnabled) private var isEnabled
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Text(RecentUsageFigures.rowLabel(row))
-                .font(ModernTheme.text(11))
-                .foregroundStyle(isHovered && isEnabled && isClickable ? ModernTheme.text : ModernTheme.secondaryText)
-                // 「AI 工时」 is half a point wider than the column: it runs
-                // into the gap rather than truncating, and every value stays
-                // on the design's column.
-                .fixedSize()
-                .frame(width: 36, alignment: .leading)
-            number
-        }
-        .frame(height: 18)
-        .contentShape(Rectangle())
-        .onHover { isHovered = $0 }
-    }
-
-    @ViewBuilder private var number: some View {
-        if let value {
-            let reading = selection.map { Reading(text: value, amount: amount, selection: $0) }
-            let rolls = selection?.animates == true && selection != previous?.selection &&
-                previous?.amount != nil && amount != nil && previous?.text != value &&
-                !(preview.reduceMotion ?? reduceMotion)
-            RecentUsageWords(value, spacing: 4.5, row: row)
-                .font(ModernTheme.mono(13, .medium))
-                .foregroundStyle(isMuted ? ModernTheme.secondaryText : ModernTheme.text)
-                .lineLimit(1)
-                .recentUsageRoll(amount: amount, trigger: value, animated: rolls)
-                .onChange(of: reading, initial: true) { _, next in
-                    if let next { previous = next }
-                }
-        } else {
-            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                .fill(ModernTheme.placeholder)
-                .frame(width: 42, height: 10)
-                .accessibilityLabel("加载中")
-                .onAppear { previous = nil }
-        }
-    }
-}
-
-/// Words set closer than the font's own space, like the design's negative
-/// `word-spacing` on 「3h 12m」 and 「昨天 21:00」.
 struct RecentUsageWords: View {
-    let words: [String]
+    let words: [Substring]
     let spacing: CGFloat
-
-    let row: RecentUsageRow?
-
-    init(_ text: String, spacing: CGFloat, row: RecentUsageRow? = nil) {
-        self.row = row
-        words = text.split(separator: " ").map(String.init)
+    init(_ text: String, spacing: CGFloat) {
+        words = text.split(separator: " ")
         self.spacing = spacing
     }
-
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: spacing) {
-            ForEach(Array(words.enumerated()), id: \.offset) { _, word in
-                if let row {
-                    RecentUsageNumberText(text: Text(word), row: row)
-                } else {
-                    Text(word)
-                }
-            }
+            ForEach(Array(words.enumerated()), id: \.offset) { _, word in Text(verbatim: String(word)) }
         }
     }
 }
-
 /// The dark block a hover shows over a number (134p): the exact figure,
 /// then a note in the secondary color.
 struct RecentUsageHoverBlock: View {
@@ -676,7 +381,7 @@ struct RecentUsageBlockBackground: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        shape
+        return shape
             .fill(LinearGradient(colors: [RecentUsageStyle.blockTop, RecentUsageStyle.blockBottom],
                                  startPoint: .top, endPoint: .bottom))
             .overlay {
@@ -691,7 +396,7 @@ struct RecentUsageBlockBackground: View {
     }
 }
 
-// MARK: - Curve (right column)
+// MARK: - Full-width curve
 
 /// The right column fills the card body: the curve, 2 pt, the axis labels,
 /// which sit level with the last small row on the left.
@@ -723,10 +428,10 @@ enum RecentUsagePlotLayout {
 
     /// A value's height in a curve area `height` tall: the peak on the dashed
     /// line, zero half the stroke over the bottom edge.
-    static func y(_ value: Double, peak: Double, height: CGFloat) -> CGFloat {
+    static func y(_ value: Double, peak: Double, height: CGFloat, top: CGFloat = peakY) -> CGFloat {
         let zero = height - 1.5
         guard peak > 0 else { return zero }
-        return zero - CGFloat(value / peak) * (zero - peakY)
+        return zero - CGFloat(value / peak) * (zero - top)
     }
 
     /// Where the one-line hover block (134b, 134c) goes: centered 10 pt above
@@ -754,12 +459,12 @@ private struct RecentUsagePlot: View {
 
     @State private var hovered: Int?
     @State private var peakLabelWidth: CGFloat = 0
-    private let height = RecentUsagePlotLayout.curveHeight
-
+    private let height = RecentUsageStripLayout.stripCurveHeight
+    private let top = RecentUsagePlotLayout.peakY
     /// The peak's label as drawn, for the hover block to keep clear of.
-    private var peakLabelFrame: CGRect {
+    private func peakLabelFrame(width: CGFloat) -> CGRect {
         guard chart.hasKnownPoints else { return .null }
-        return CGRect(x: 0, y: RecentUsagePlotLayout.labelTop,
+        return CGRect(x: width - peakLabelWidth, y: RecentUsagePlotLayout.labelTop,
                       width: peakLabelWidth, height: RecentUsagePlotLayout.labelHeight)
     }
 
@@ -769,7 +474,7 @@ private struct RecentUsagePlot: View {
                 let width = proxy.size.width
                 ZStack(alignment: .topLeading) {
                     // 134r: only the old curve stays, faded, under 「加载中」.
-                    RecentUsageCurve(chart: chart, plotSize: CGSize(width: width, height: height))
+                    RecentUsageCurve(chart: chart, plotSize: CGSize(width: width, height: height), top: top)
                         .opacity(isFaded ? 0.3 : 1)
                     if !isFaded, chart.hasKnownPoints {
                         peakLine(width: width)
@@ -821,7 +526,7 @@ private struct RecentUsagePlot: View {
                 .frame(height: RecentUsagePlotLayout.labelHeight)
                 .fixedSize()
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { peakLabelWidth = $0 }
-                .offset(y: RecentUsagePlotLayout.labelTop)
+                .offset(x: width - peakLabelWidth, y: RecentUsagePlotLayout.labelTop)
             Line()
                 .stroke(ModernTheme.text.opacity(0.12), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
                 .frame(width: width, height: 1)
@@ -871,7 +576,7 @@ private struct RecentUsagePlot: View {
     private func marker(_ index: Int, width: CGFloat) -> some View {
         let point = chart.hoverPoints[index]
         let x = point.x * width
-        let y = RecentUsagePlotLayout.y(point.value, peak: chart.peak, height: height)
+        let y = RecentUsagePlotLayout.y(point.value, peak: chart.peak, height: height, top: top)
         // An unknown slot has no point on the curve: only its 「—」.
         if point.isKnown {
             Rectangle()
@@ -887,7 +592,7 @@ private struct RecentUsagePlot: View {
         }
         if index < chart.tooltips.count {
             RecentUsageTooltipView(tooltip: chart.tooltips[index], pointX: x, pointY: y, width: width,
-                                   peakLabel: peakLabelFrame)
+                                   peakLabel: peakLabelFrame(width: width))
         }
     }
 }
@@ -898,13 +603,14 @@ private struct RecentUsagePlot: View {
 private struct RecentUsageCurve: View {
     let chart: RecentUsageChart
     let plotSize: CGSize
+    var top = RecentUsagePlotLayout.peakY
 
     var body: some View {
         Canvas { context, _ in
             let size = plotSize
             let points = chart.curve.map {
                 CGPoint(x: $0.x * size.width,
-                        y: RecentUsagePlotLayout.y($0.value, peak: chart.peak, height: size.height))
+                        y: RecentUsagePlotLayout.y($0.value, peak: chart.peak, height: size.height, top: top))
             }
             var baseline = Path()
             baseline.move(to: CGPoint(x: 0, y: size.height - 0.5))
@@ -919,7 +625,7 @@ private struct RecentUsageCurve: View {
             fill.closeSubpath()
             let top = points.map(\.y).min() ?? 0
             context.fill(fill, with: .linearGradient(
-                Gradient(colors: [RecentUsageStyle.ink.opacity(0.28), RecentUsageStyle.ink.opacity(0.02)]),
+                Gradient(colors: [RecentUsageStyle.fillTop, RecentUsageStyle.fillBottom]),
                 startPoint: CGPoint(x: 0, y: top), endPoint: CGPoint(x: 0, y: size.height)
             ))
             context.stroke(line, with: .color(RecentUsageStyle.ink.opacity(0.92)),
@@ -1058,51 +764,9 @@ private struct RecentUsageLoadingLabel: View {
 }
 
 /// 134q: gray blocks where the numbers will be.
-private struct RecentUsageHeroPlaceholder: View {
-    var body: some View {
-        RoundedRectangle(cornerRadius: 6, style: .continuous)
-            .fill(ModernTheme.placeholder)
-            .frame(width: 108, height: 32)
-            .padding(.bottom, 5)
-            .frame(height: 44, alignment: .bottom)
-    }
-}
-
-private struct RecentUsageLoadingNumbers: View {
-    let hero: ChartMode
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 0) {
-                RecentUsageHeroPlaceholder()
-                Text(RecentUsageFigures.label(hero))
-                    .font(ModernTheme.text(11))
-                    .foregroundStyle(ModernTheme.secondaryText)
-                    .frame(height: 18)
-            }
-            Spacer(minLength: 0)
-            ForEach(Array(RecentUsageFigures.rows(besides: hero).enumerated()), id: \.offset) { index, row in
-                HStack(spacing: 10) {
-                    Text(RecentUsageFigures.rowLabel(row))
-                        .font(ModernTheme.text(11))
-                        .foregroundStyle(ModernTheme.secondaryText)
-                        .fixedSize()
-                        .frame(width: 36, alignment: .leading)
-                    RoundedRectangle(cornerRadius: 3, style: .continuous)
-                        .fill(ModernTheme.placeholder)
-                        .frame(width: index == 0 ? 50 : 42, height: 10)
-                }
-                .frame(height: 18)
-            }
-        }
-        .frame(width: ModernTheme.leadingColumnWidth, height: ModernTheme.cardBodyHeight, alignment: .topLeading)
-    }
-}
-
-/// 134q: the baseline and 「加载中」 where the curve will be; after a read
-/// that brought nothing, only the baseline.
 private struct RecentUsageLoadingPlot: View {
     let showsLabel: Bool
+    var height = RecentUsagePlotLayout.curveHeight
 
     var body: some View {
         VStack(spacing: RecentUsagePlotLayout.spacing) {
@@ -1116,7 +780,7 @@ private struct RecentUsageLoadingPlot: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            .frame(height: RecentUsagePlotLayout.curveHeight, alignment: .bottom)
+            .frame(height: height, alignment: .bottom)
             Color.clear.frame(height: RecentUsagePlotLayout.axisHeight)
         }
         .frame(maxWidth: .infinity)

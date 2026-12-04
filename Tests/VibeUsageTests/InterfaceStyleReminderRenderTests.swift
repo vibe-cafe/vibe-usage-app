@@ -39,7 +39,7 @@ struct InterfaceStyleReminderRenderTests {
             defer { fixture.tearDown() }
             #expect(fixture.state.interfaceStyle.current == .classic)
             #expect(fixture.state.interfaceStyle.showsClassicReminder)
-            fixture.state.applyDefaultTimeRangeForInterfaceStyle()
+            fixture.state.applyDefaultTimeRange()
             try await fixture.prepare()
             let png = try await Self.renderClassic(fixture: fixture, dark: dark)
             try Self.write(png, "\(name).png", to: directory)

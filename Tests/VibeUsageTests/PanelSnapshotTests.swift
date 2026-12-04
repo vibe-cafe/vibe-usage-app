@@ -5,16 +5,16 @@ import Testing
 @testable import VibeUsage
 
 /// Off-screen renderer for the new panel. Each scene is fixed data named after
-/// the finalized design's id (`VibeUsage界面改版/深色/131-首屏.png` etc.); the
+/// the finalized design's id (`定稿-12-04/深色/` etc.); the
 /// output is the real `ModernPanelView` with the bundled fonts and the app's
 /// own icons, at 2×, on the design board's background so it can sit next to
 /// the design screenshot. Visual tickets add their scenes to `scenes`.
 ///
 /// Opt-in, skipped by default and in CI:
 ///
-///     VIBE_USAGE_RENDER_PANEL=1 swift test --scratch-path .build --filter PanelSnapshotTests
+///     VIBE_USAGE_RENDER_PANEL=1 swift test --scratch-path .build --filter PanelSnapshotTests/renderScenes
 ///
-/// `VIBE_USAGE_RENDER_SCENES=131a,136f` renders only those ids;
+/// `VIBE_USAGE_RENDER_SCENES=11-点开详情` renders only those ids;
 /// `VIBE_USAGE_SNAPSHOT_DIR` overrides the output directory
 /// (default `.build/screenshots/panel/` in this checkout).
 ///
@@ -31,7 +31,7 @@ struct PanelSnapshotTests {
             .environmentObject(fixture.updater)
         let host = OffscreenHost(panel, size: CGSize(width: ModernTheme.panelWidth, height: 620))
 
-        for (visible, expectedHeight) in [(true, CGFloat(548)), (false, 290), (true, 548)] {
+        for (visible, expectedHeight) in [(true, CGFloat(605)), (false, 394), (true, 605)] {
             fixture.state.showQuotaSection = visible
             for _ in 0..<40 where height.value != expectedHeight {
                 try await host.settle()
@@ -50,7 +50,7 @@ struct PanelSnapshotTests {
         state.rateLimitPanelVisibilityChanged(visible: true)
         let indicators = HStack {
             ModernSyncButton()
-            ModernRingSpinner()
+            ModernSpinner(size: 13)
         }.environment(state)
         let host = OffscreenHost(indicators, size: CGSize(width: 180, height: 40))
         try await host.settle()
@@ -109,7 +109,7 @@ struct PanelSnapshotTests {
             .padding(margin)
             .background(Color.black)
         let host = OffscreenHost(content, size: CGSize(width: width + 2 * margin,
-                                                       height: ModernTheme.cardBodyHeight + 2 * margin))
+                                                       height: RecentUsageStripLayout.bodyHeight + 2 * margin))
         let directory = PanelSnapshot.outputDirectory
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try await host.settle()
@@ -123,7 +123,7 @@ struct PanelSnapshotTests {
             // 2× pixels in the host. Both halves of the 6 pt dot surround the
             // final Bézier point, including the half outside the plot bounds.
             let x = Int((margin + width) * 2)
-            let y = Int((margin + endY) * 2)
+            let y = Int((margin + RecentUsageStripLayout.stripTop + RecentUsageStripLayout.stripHeight + RecentUsageStripLayout.stripGap + endY) * 2)
             let frame = try #require(NSBitmapImageRep(data: host.png(scale: 2)))
             let rect = CGRect(x: x - 52, y: y - 46, width: 66, height: 64)
             let crop = try #require(frame.cgImage?.cropping(to: rect))
@@ -146,8 +146,13 @@ struct PanelSnapshotTests {
 
         let wanted = ProcessInfo.processInfo.environment["VIBE_USAGE_RENDER_SCENES"]
             .map { Set($0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }) }
-        for scene in PanelScene.scenes where wanted?.contains(scene.id) ?? true {
-            let fixture = PanelFixture(scene)
+        // The quota samples were observed at 11:53 (Codex resets at 13:20).
+        // The usage chart in the design looks back from the fixture’s 15:42.
+        let sampleTime = try #require(Calendar.current.date(bySettingHour: 11, minute: 53, second: 0,
+                                                            of: RecentUsageFixtures.now))
+        for var scene in PanelScene.scenes where wanted?.contains(scene.id) ?? true {
+            scene.quotaPreview.now = sampleTime
+            let fixture = PanelFixture(scene, now: sampleTime)
             defer { fixture.tearDown() }
             try await fixture.prepare()
             let png = try await PanelSnapshot.render(fixture: fixture, maxHeight: scene.maxHeight,
@@ -231,39 +236,6 @@ struct PanelSnapshotTests {
         }
     }
 
-    /// The round buttons alone, enlarged, to judge the provider marks next to
-    /// the design (133a): every product unselected, then selected, at 2× and
-    /// 3× (`buttons-2x.png`, `buttons-3x.png`).
-    @Test(.enabled(if: PanelSnapshot.isEnabled))
-    @MainActor func renderRoundButtons() async throws {
-        let bundle = try #require(PanelTestResources.bundle)
-        AppFonts.register(from: bundle)
-        let directory = PanelSnapshot.outputDirectory
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let order: [(ProviderRateLimit.Provider, Double)] = [
-            (.claudeCode, 31), (.codex, 12), (.cursor, 41), (.grok, 88),
-            (.antigravity, 9), (.kimiCode, 40), (.opencodeGo, 22), (.zCode, 72),
-        ]
-        let rows = VStack(alignment: .leading, spacing: 10) {
-            ForEach([false, true], id: \.self) { selected in
-                HStack(spacing: 6) {
-                    ForEach(order, id: \.0) { provider, remaining in
-                        ModernRoundButtonFace(provider: provider, percent: remaining, isExhausted: false,
-                                              isSelected: selected, showsDot: false)
-                    }
-                }
-            }
-        }
-        .padding(12)
-        .background(ModernTheme.panel)
-        let size = CGSize(width: 24 + 8 * ModernRoundButtonFace.size + 7 * 6, height: 24 + 2 * ModernRoundButtonFace.size + 10)
-        let host = OffscreenHost(rows, size: size)
-        try await host.settle()
-        for scale in [2, 3] {
-            try host.png(scale: CGFloat(scale)).write(to: directory.appendingPathComponent("buttons-\(scale)x.png"))
-        }
-    }
-
     /// Crops of the details cards (135d, the faded figures of 134r): states
     /// held inside the view, which a whole-panel scene cannot set.
     @Test(.enabled(if: PanelSnapshot.isEnabled))
@@ -277,11 +249,10 @@ struct PanelSnapshotTests {
             let usage: PanelUsage
             var open: UsageRanking.Dimension?
             var faded = false
-            var metrics: [UsageRanking.Dimension: MetricMode] = [:]
+            var distributionMetric: MetricMode = .tokens
             /// The height of a scrolling area around the grid (a short screen).
             var viewport: CGFloat?
         }
-        let allCost: [UsageRanking.Dimension: MetricMode] = [.model: .cost, .terminal: .cost, .tool: .cost]
         let crops = [
             Crop(id: "135d", usage: .today, open: .model),
             Crop(id: "135d-viewport", usage: .today, open: .model, viewport: 252),
@@ -289,15 +260,15 @@ struct PanelSnapshotTests {
             Crop(id: "135d-scroll", usage: .many, open: .model),
             Crop(id: "135-faded", usage: .today, faded: true),
             // Large spends in the rings' centers and the rows.
-            Crop(id: "135-cost-5", usage: .spend(71_711.27), metrics: allCost),
-            Crop(id: "135-cost-6", usage: .spend(123_456.78), metrics: allCost),
-            Crop(id: "135-cost-7", usage: .spend(1_234_567.89), metrics: allCost),
-            Crop(id: "135-cost-empty", usage: PanelUsage.none, metrics: allCost),
+            Crop(id: "135-cost-5", usage: .spend(71_711.27), distributionMetric: .cost),
+            Crop(id: "135-cost-6", usage: .spend(123_456.78), distributionMetric: .cost),
+            Crop(id: "135-cost-7", usage: .spend(1_234_567.89), distributionMetric: .cost),
+            Crop(id: "135-cost-empty", usage: PanelUsage.none, distributionMetric: .cost),
         ]
         let wanted = ProcessInfo.processInfo.environment["VIBE_USAGE_RENDER_SCENES"]
             .map { Set($0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }) }
         for crop in crops where wanted?.contains(crop.id) ?? true {
-            let fixture = PanelFixture(PanelScene(id: crop.id, title: crop.id, usage: crop.usage, metrics: crop.metrics))
+            let fixture = PanelFixture(PanelScene(id: crop.id, title: crop.id, usage: crop.usage, distributionMetric: crop.distributionMetric))
             defer { fixture.tearDown() }
             try await fixture.prepare()
             // A new period whose response has not come back yet.
@@ -345,7 +316,7 @@ struct PanelSnapshotTests {
 /// One rendered state of the panel.
 struct PanelScene {
     let id: String
-    let title: String
+    var title: String = ""
     /// Enabled subscriptions, in Settings order (131a: Claude, Codex, Cursor, Grok).
     var subscriptions: [ProviderRateLimit.Provider] = [.claudeCode, .codex, .cursor, .grok]
     var showQuotaSection = true
@@ -363,10 +334,11 @@ struct PanelScene {
     var signIn: SignIn = .idle
     /// Usage the fixture server answers with; nil = never asked (no figures).
     var usage: PanelUsage?
-    var timeRange: TimeRange = .today
+    /// 12-04 起默认 24H（Hogan）。
+    var timeRange: TimeRange = .oneDay
     var filters: FilterState = .init()
     /// Token / 费用 of the details cards; unset ones are Token.
-    var metrics: [UsageRanking.Dimension: MetricMode] = [:]
+    var distributionMetric: MetricMode = .tokens
     /// The first usage read is still on its way.
     var loading = false
     /// The usage read failed (no figures for the period).
@@ -396,214 +368,83 @@ struct PanelScene {
         case failed
     }
 
-    static let scenes: [PanelScene] = shell + quota + quotaStates
-
-    /// The shell (#122): header, footer, sign-in, overflow; 展开详情 (135)
-    /// and 近期消耗 (134).
-    static let shell: [PanelScene] = [
-        PanelScene(id: "136b", title: "顶栏：发现更新", hasUpdate: true),
-        PanelScene(id: "136e", title: "底栏：同步中", syncStatus: .syncing),
-        PanelScene(id: "136f", title: "底栏：同步出错", syncStatus: .error("同步失败: 连不上服务器")),
-        PanelScene(id: "136f-long", title: "底栏：同步出错，原因很长时只截断原因", syncStatus: .error(
-            "同步失败: 本地同步工具读取历史记录时崩溃（RangeError: Invalid string length）。请更新 @vibe-cafe/vibe-usage 后重试"
-        )),
-        PanelScene(id: "136g", title: "底栏：还没同步过", lastSyncMinutesAgo: nil),
-        PanelScene(id: "136i", title: "展开以后：收起详情", expanded: true, usage: .today),
-        PanelScene(id: "quota-section-hidden", title: "隐藏订阅配额：只显示近期消耗", showQuotaSection: false, recent: .init()),
-        PanelScene(id: "136j", title: "没登录：近期消耗换成登录，底栏只剩关闭", linked: false, lastSyncMinutesAgo: nil),
-        PanelScene(id: "136k", title: "登录：等浏览器里确认", linked: false, lastSyncMinutesAgo: nil, signIn: .waiting),
-        PanelScene(id: "136k-asking", title: "登录：验证码还没拿到", linked: false, lastSyncMinutesAgo: nil, signIn: .asking),
-        PanelScene(id: "136l", title: "登录没成功：原因和重新登录", linked: false, lastSyncMinutesAgo: nil, signIn: .failed),
-        PanelScene(id: "overflow", title: "展开后超过屏幕：顶栏底栏固定、中间滚动", expanded: true, maxHeight: 640,
-                   usage: .today),
-        PanelScene(id: "overflow-end", title: "展开后超过屏幕：中间滚到底，底栏仍在", expanded: true, maxHeight: 640,
-                   usage: .today, scrolledToEnd: true),
-        // 135: 展开详情.
-        PanelScene(id: "135a", title: "展开详情：今天，四张卡，都按 Token", expanded: true, usage: .today),
-        PanelScene(id: "135b", title: "周期 7D、工具 Codex，再展开：只算 Codex 这 7 天", expanded: true,
-                   usage: .week, timeRange: .sevenDays, filters: FilterState(sources: ["codex"])),
-        PanelScene(id: "135c", title: "模型分布换成费用：按钱排名次", expanded: true, usage: .today,
-                   metrics: [.model: .cost]),
-        PanelScene(id: "135c-all", title: "三个分布都按费用", expanded: true, usage: .today,
-                   metrics: [.model: .cost, .terminal: .cost, .tool: .cost]),
-        PanelScene(id: "135-cost-large", title: "花了 $71,711.27：环中心和近期消耗都写 $71711", expanded: true,
-                   usage: .spend(71_711.27), metrics: [.model: .cost, .terminal: .cost, .tool: .cost]),
-        PanelScene(id: "135e", title: "名字太长：中间省略", expanded: true, usage: .longNames),
-        PanelScene(id: "135-selected", title: "点进 Claude：四张卡只算 Claude Code", selected: .claudeCode,
-                   expanded: true, usage: .today),
-        PanelScene(id: "135-single", title: "只有一个订阅：四张卡仍是全部用量", subscriptions: [.claudeCode],
-                   expanded: true, usage: .today),
-        PanelScene(id: "135-filter", title: "终端筛选 Mac-Studio", expanded: true, usage: .today,
-                   filters: FilterState(hostnames: ["Mac-Studio"])),
-        PanelScene(id: "135-filter-empty", title: "筛选后没有用量", expanded: true, usage: .today,
-                   filters: FilterState(hostnames: ["Mac-mini"])),
-        PanelScene(id: "135-empty", title: "这段时间没有用量", expanded: true, usage: PanelUsage.none),
-        PanelScene(id: "135-loading", title: "第一次打开，用量还没读出来", expanded: true, loading: true),
-        PanelScene(id: "135-unavailable", title: "读取失败：写「—」，不写 0", expanded: true, failedRead: true),
-        PanelScene(id: "135-many", title: "模型、工具很多：前三名加其余", expanded: true, usage: .many),
-    ] + recentUsageScenes
-
-    /// 近期消耗 (134a–134s) and a few states the design did not draw.
-    static let recentUsageScenes: [PanelScene] = {
-        func scene(_ id: String, _ title: String, _ usage: RecentUsageScene, selected: ProviderRateLimit.Provider? = nil) -> PanelScene {
-            PanelScene(id: id, title: title, selected: selected, recent: usage)
-        }
-        let codex = FilterState(sources: ["codex"])
-        return [
-            scene("134a", "平时：今天", .init()),
-            scene("134b", "鼠标停在曲线上", .init(preview: .init(hoveredSlot: 2))),
-            scene("134c", "24H：鼠标停在昨晚", .init(range: .oneDay, preview: .init(hoveredSlot: 6))),
-            scene("134d", "7D：一天一个点", .init(range: .sevenDays)),
-            scene("134e", "筛选菜单：四行", .init(preview: .init(menu: .some(nil)))),
-            scene("134f", "工具那一行，选了 Codex", .init(range: .sevenDays, filters: codex, preview: .init(menu: .tool))),
-            scene("134g", "选好以后：7D、Codex", .init(range: .sevenDays, filters: codex)),
-            scene("134h", "自定义日期", .init(range: .custom, preview: .init(menu: .time))),
-            scene("134i", "自定义日期选好以后", .init(range: .custom)),
-            scene("134j", "工具多选：Codex +1", .init(filters: FilterState(sources: ["codex", "cursor"]),
-                                                  preview: .init(menu: .tool))),
-            scene("134k", "模型按家族分组", .init(filters: FilterState(models: ["Opus 5.5", "Sonnet 5.5"]),
-                                                  preview: .init(menu: .model, expandedFamilies: ["claude"]))),
-            scene("134l", "Token 当大数字，悬停看细分", .init(hero: .token, preview: .init(hoveredSlot: 5))),
-            scene("134m", "活跃当大数字", .init(hero: .activeTime)),
-            scene("134n", "费用换成人民币", .init(cny: true)),
-            scene("134o", "Token 换成万、亿", .init(hero: .token, chineseTokens: true)),
-            scene("134p", "鼠标停在大数字上", .init(preview: .init(heroHovered: true))),
-            scene("134q", "第一次打开，还没读出来", .init(loading: .initial)),
-            scene("134r", "换了周期，旧的变淡", .init(loading: .switching(.sevenDays))),
-            scene("134s", "这段时间没有用量", .init(empty: true)),
-            scene("134s-subscription", "点进 Cursor：这 7 天没有用量", .init(range: .sevenDays, empty: true),
-                  selected: .cursor),
-            scene("134-active-hover", "活跃当大数字，悬停看 AI 工时", .init(hero: .activeTime, preview: .init(hoveredSlot: 1))),
-            scene("134-active-row", "悬停小数字「活跃」", .init(preview: .init(activityHovered: true))),
-            scene("134-active-hero-hover", "活跃当大数字，悬停大数字", .init(hero: .activeTime, preview: .init(heroHovered: true))),
-            scene("134-90d", "90D：按周", .init(range: .ninetyDays)),
-            scene("134-30d", "30D", .init(range: .thirtyDays, hero: .token)),
-            scene("134-30d-hover", "30D 费用：悬停第 3 天，小块不盖峰值标签",
-                  .init(range: .thirtyDays, preview: .init(hoveredSlot: 2))),
-            scene("134-locked", "点进 Codex：工具一行锁定", .init(preview: .init(menu: .some(nil))), selected: .codex),
-            scene("134-custom-day", "自定义只选一天：按小时，活跃曲线", .init(range: .custom, hero: .activeTime,
-                                                                       singleCustomDay: true, preview: .init(hoveredSlot: 15))),
-            scene("134-unavailable", "读取失败：数字写「—」，不画曲线", .init(loading: .failed)),
-            scene("134-active-missing", "活跃当大数字，活跃时长没读到：不印峰值", .init(hero: .activeTime, activityFails: true)),
-            scene("134-subscription-active-row", "点进 Codex：活跃小数字读取中", .init(loading: .subscription(.codex))),
-            scene("134-subscription-active-hero", "点进 Codex：活跃大数字读取中",
-                  .init(hero: .activeTime, loading: .subscription(.codex))),
-            scene("134-peak-left", "峰值在最左边：今天 0 点最贵，标签不压曲线", .init(peakAtMidnight: true)),
-            scene("134-peak-left-hover", "峰值在最左边，鼠标停在峰值上", .init(peakAtMidnight: true,
-                                                                       preview: .init(hoveredSlot: 0))),
-            scene("134-chips", "条件很多时标题那一行；所选模型没用量时活跃照画", .init(
-                range: .custom, hero: .activeTime,
-                filters: FilterState(sources: ["codex", "cursor"], models: ["Opus 5.5"], hostnames: ["Hogans-MacBook-Pro"])
-            )),
-        ]
-    }()
-
     private static let eight: [ProviderRateLimit.Provider] = [
         .claudeCode, .codex, .antigravity, .kimiCode, .cursor, .grok, .opencodeGo, .zCode,
     ]
 
-    /// Quota scenes show the whole panel: a linked scene without usage of
-    /// its own gets 近期消耗's fixed day (134a), as in the design.
-    private static func withRecentUsage(_ scenes: [PanelScene]) -> [PanelScene] {
-        scenes.map { scene in
-            var scene = scene
-            if scene.linked, scene.usage == nil, scene.recent == nil { scene.recent = RecentUsageScene() }
-            return scene
-        }
-    }
-
-    /// 订阅配额 (#109), one scene per drawing of 131–133. Pointer-only states
-    /// (native tooltips, dragging) render as their resting state.
-    static let quota: [PanelScene] = withRecentUsage([
-        PanelScene(id: "131a", title: "概览：4 个订阅，两家要留意"),
-        PanelScene(id: "131b", title: "点 Codex 的圆钮", selected: .codex),
-        PanelScene(id: "131c", title: "点 Claude：第三行是 Fable", selected: .claudeCode),
-        PanelScene(id: "131d", title: "点 Cursor：只有一个额度", selected: .cursor),
-        PanelScene(id: "131e", title: "概览：都正常", quotas: .normal),
-        PanelScene(id: "131f", title: "概览里鼠标停在 Claude 那一行",
-                   quotaPreview: ModernQuotaPreview(hoveredOverviewRow: .claudeCode)),
-        PanelScene(id: "132a", title: "概览：2 个订阅", subscriptions: [.codex, .claudeCode],
-                   quotas: .codexRedClaudeNormal),
-        PanelScene(id: "132b", title: "概览：3 个订阅", subscriptions: [.claudeCode, .codex, .cursor],
-                   quotas: .claudeFastCodexNormal),
-        PanelScene(id: "132c", title: "概览：5 个订阅，其余收成一行",
-                   subscriptions: [.claudeCode, .codex, .cursor, .kimiCode, .grok], quotas: .fiveCalm),
-        PanelScene(id: "132d", title: "概览：8 个订阅", subscriptions: eight),
-        PanelScene(id: "132e", title: "概览：用完了、要登录、读不到、不走订阅",
-                   subscriptions: [.codex, .claudeCode, .cursor, .kimiCode], quotas: .special),
-        PanelScene(id: "132c-agy", title: "概览：5 个订阅，Antigravity 名字最长、两个 100%（外测截图 11-28）",
-                   subscriptions: [.claudeCode, .codex, .antigravity, .cursor, .grok], quotas: .agyCrowded),
-        PanelScene(id: "132f", title: "还没有订阅", subscriptions: []),
-        PanelScene(id: "132g", title: "只有一个订阅：没有概览那一排", subscriptions: [.claudeCode]),
-        PanelScene(id: "132h", title: "Fable 快用完：概览里多一个红色的 Fable", quotas: .fableAlert),
-        PanelScene(id: "132i", title: "点进 Claude：中间是最紧的 Fable", selected: .claudeCode, quotas: .fableAlert),
-        PanelScene(id: "132j", title: "三个额度：OpenCode Go", subscriptions: [.claudeCode, .codex, .cursor, .opencodeGo],
-                   selected: .opencodeGo),
-        PanelScene(id: "132k", title: "四个额度：另有 1 项", selected: .claudeCode, quotas: .claudeExtra),
-        PanelScene(id: "132l", title: "点另有 1 项：全部列出", selected: .claudeCode, quotas: .claudeExtra,
-                   quotaPreview: ModernQuotaPreview(expanded: true)),
-        PanelScene(id: "132m", title: "点进一家：还在读", selected: .cursor, refreshing: [.cursor],
-                   quotas: .cursorLoading),
-        PanelScene(id: "132n", title: "点进一家：读取失败，可以重试", selected: .cursor, quotas: .cursorReadFailed),
-        PanelScene(id: "132o", title: "点进一家：要重新登录", selected: .claudeCode, quotas: .claudeLoginExpired),
-        PanelScene(id: "132p", title: "点进一家：未订阅", selected: .cursor, quotas: .cursorNotEntitled),
-        PanelScene(id: "132q", title: "读到的是旧数据：来源和原因", selected: .claudeCode, quotas: .claudeStale),
-        PanelScene(id: "132r", title: "鼠标停在 7d 那一行", selected: .codex,
-                   quotaPreview: ModernQuotaPreview(hoveredDetailRow: "7d")),
-        PanelScene(id: "132s", title: "刷新额度（悬停是系统提示）"),
-        PanelScene(id: "132t", title: "刷新额度：读取中转圈，数字留着", refreshing: [.claudeCode]),
-        PanelScene(id: "132u", title: "只看一家时刷新：只读这一家", selected: .codex, refreshing: [.codex]),
-        PanelScene(id: "133a", title: "概览和圆钮：平时"),
-        PanelScene(id: "133b", title: "点了 Codex：圆钮亮起来，概览灯灭", selected: .codex),
-        PanelScene(id: "133c", title: "圆钮悬停（系统提示：名字、套餐、状态）"),
-        PanelScene(id: "133d", title: "读不到数据：圆钮右上角白点", quotas: .dots),
-        PanelScene(id: "133e", title: "拖动圆钮（实际窗口验收）"),
-        PanelScene(id: "133f", title: "8 个订阅：一排放得下", subscriptions: eight, selected: .antigravity),
-        PanelScene(id: "133g", title: "齿轮（系统提示：打开订阅配额设置）"),
-    ])
-
-    /// Every row of #98's special-state table, plus Claude without 5h and
-    /// Claude Pro.
-    static let quotaStates: [PanelScene] = withRecentUsage([
-        PanelScene(id: "state-loading-overview", title: "读取中：概览行灰块、圆钮无圈", refreshing: [.cursor],
-                   quotas: .cursorLoading),
-        PanelScene(id: "state-cursor-signin-overview", title: "Cursor 需要登录：概览写原因、白点", quotas: .cursorSignIn),
-        PanelScene(id: "state-cursor-signin-detail", title: "Cursor 需要登录：点了到设置的登录行", selected: .cursor,
-                   quotas: .cursorSignIn),
-        PanelScene(id: "state-cursor-expired-detail", title: "Cursor 登录已失效", selected: .cursor,
-                   quotas: .cursorSignInExpired),
-        PanelScene(id: "state-readfailed-overview", title: "读取失败：概览写原因、白点", quotas: .cursorReadFailed),
-        PanelScene(id: "state-paused-kept-overview", title: "已暂停读取（有旧数字）：照常画、白点", quotas: .codexPausedKept),
-        PanelScene(id: "state-paused-kept-detail", title: "已暂停读取（有旧数字）：底下写原因和来源", selected: .codex,
-                   quotas: .codexPausedKept),
-        PanelScene(id: "state-paused-empty-overview", title: "已暂停读取（没有数字）", quotas: .codexPausedEmpty),
-        PanelScene(id: "state-paused-empty-detail", title: "已暂停读取（没有数字）：一句原因", selected: .codex,
-                   quotas: .codexPausedEmpty),
-        PanelScene(id: "state-policy-overview", title: "组织策略：概览写原因、白点", quotas: .claudePolicy),
-        PanelScene(id: "state-policy-detail", title: "组织策略：一句原因", selected: .claudeCode, quotas: .claudePolicy),
-        PanelScene(id: "state-policy-kept-detail", title: "组织策略：桌面端记录照常画", selected: .claudeCode,
-                   quotas: .claudePolicyKept),
-        PanelScene(id: "state-nonsub-overview", title: "未使用订阅登录：概览、无圈", quotas: .claudeNonSubscription),
-        PanelScene(id: "state-nonsub-detail", title: "未使用订阅登录：一句原因", selected: .claudeCode,
-                   quotas: .claudeNonSubscription),
-        PanelScene(id: "state-exhausted-detail", title: "已用完：照常画", subscriptions: [.codex, .claudeCode, .cursor, .kimiCode],
-                   selected: .codex, quotas: .special),
-        PanelScene(id: "state-exhausted-nowindow-overview", title: "已用完（没有窗口）：红色已用完", quotas: .codexExhaustedNoWindow),
-        PanelScene(id: "state-exhausted-nowindow-detail", title: "已用完（没有窗口）", selected: .codex,
-                   quotas: .codexExhaustedNoWindow),
-        PanelScene(id: "state-expired-overview", title: "已过重置时间：不算要留意", quotas: .grokExpired),
-        PanelScene(id: "state-expired-detail", title: "已过重置时间：写已重置、等下次读取", selected: .grok, quotas: .grokExpired),
-        PanelScene(id: "claude-no5h-fable-overview", title: "Claude 没有 5h、有 Fable：概览", quotas: .claudeWeeklyFable),
-        PanelScene(id: "claude-no5h-fable-detail", title: "Claude 没有 5h、有 Fable：只画外圈", selected: .claudeCode,
-                   quotas: .claudeWeeklyFable),
-        PanelScene(id: "claude-pro-detail", title: "Claude Pro：没有 Fable", selected: .claudeCode, quotas: .claudePro),
-        PanelScene(id: "claude-pro-single", title: "只开 Claude Pro 一家", subscriptions: [.claudeCode], quotas: .claudePro),
-    ])
+    static let scenes: [PanelScene] = [
+        PanelScene(id: "01-平时（4 个订阅）",
+                   recent: .init()),
+        PanelScene(id: "02-点了 Codex-近期消耗只算 Codex",
+                   selected: .codex, recent: .init()),
+        PanelScene(id: "03-2 个订阅",
+                   subscriptions: [.codex, .claudeCode], recent: .init(), quotas: .codexRedClaudeNormal),
+        PanelScene(id: "04-8 个订阅-收起成其余 5 个",
+                   subscriptions: eight, recent: .init()),
+        PanelScene(id: "05-用完了、要登录、读不到、不走订阅",
+                   subscriptions: [.codex, .claudeCode, .cursor, .kimiCode], recent: .init(), quotas: .special),
+        PanelScene(id: "06-还没有订阅",
+                   subscriptions: [], recent: .init()),
+        PanelScene(id: "07-8 个订阅-点开其余",
+                   subscriptions: eight, recent: .init(), quotaPreview: .init(overviewExpanded: true)),
+        PanelScene(id: "08-点开其余后指着 Kimi",
+                   subscriptions: eight, recent: .init(), quotaPreview: .init(hoveredOverviewBadge: .kimiCode, overviewExpanded: true)),
+        PanelScene(id: "09-指着 Codex-浮层",
+                   recent: .init(), quotaPreview: .init(hoveredOverviewBadge: .codex)),
+        PanelScene(id: "10-指着 Claude-5h、7d、Fable、额外",
+                   recent: .init(), quotas: .claudeExtra, quotaPreview: .init(hoveredOverviewBadge: .claudeCode)),
+        PanelScene(id: "11-点开详情",
+                   expanded: true, recent: .init()),
+        PanelScene(id: "12-详情切到费用",
+                   expanded: true, usage: .today, distributionMetric: .cost),
+        PanelScene(id: "13-模型分布点开其余 3 个",
+                   expanded: true, usage: .today, quotaPreview: .init(detailsOpenRemainder: .model)),
+        PanelScene(id: "14-曲线是 Token",
+                   recent: .init(hero: .token)),
+        PanelScene(id: "15-曲线是活跃",
+                   recent: .init(hero: .activeTime)),
+        PanelScene(id: "16-30 天-数字较长",
+                   recent: .init(range: .thirtyDays)),
+        PanelScene(id: "17-费用换成人民币",
+                   recent: .init(range: .thirtyDays, cny: true)),
+        PanelScene(id: "18-指着曲线画的那个数字",
+                   recent: .init(preview: .init(heroHovered: true))),
+        PanelScene(id: "19-指着曲线",
+                   recent: .init(preview: .init(hoveredSlot: 2))),
+        PanelScene(id: "20-指着活跃",
+                   recent: .init(preview: .init(activityHovered: true))),
+        PanelScene(id: "21-换周期-旧的变淡",
+                   recent: .init(loading: .switching(.sevenDays))),
+        PanelScene(id: "22-第一次打开-还没读出来",
+                   expanded: true, loading: true),
+        PanelScene(id: "23-这段时间没有用量",
+                   expanded: true, usage: PanelUsage.none),
+        PanelScene(id: "24-读取失败",
+                   expanded: true, failedRead: true),
+        PanelScene(id: "25-花了 71711 美元",
+                   expanded: true, usage: .spend(71_711.27), distributionMetric: .cost),
+        PanelScene(id: "26-没登录",
+                   linked: false, lastSyncMinutesAgo: nil),
+        PanelScene(id: "27-登录-等浏览器确认",
+                   linked: false, lastSyncMinutesAgo: nil, signIn: .waiting),
+        PanelScene(id: "28-登录没成功",
+                   linked: false, lastSyncMinutesAgo: nil, signIn: .failed),
+        PanelScene(id: "29-顶栏-发现更新",
+                   hasUpdate: true),
+        PanelScene(id: "30-页脚-同步中",
+                   syncStatus: .syncing),
+        PanelScene(id: "31-页脚-同步出错",
+                   syncStatus: .error("同步失败: 连不上服务器")),
+        PanelScene(id: "32-放不下时-中间滚动",
+                   expanded: true, maxHeight: 640, usage: .today),
+        PanelScene(id: "33-放不下时-滚到底",
+                   expanded: true, maxHeight: 640, usage: .today, scrolledToEnd: true),
+    ]
 }
 
 /// What 近期消耗 shows in a scene.
 struct RecentUsageScene {
-    var range: TimeRange = .today
+    var range: TimeRange = .oneDay  // 12-04 起默认 24H
     var hero: ChartMode = .cost
     var cny = false
     var chineseTokens = false
@@ -657,7 +498,7 @@ final class PanelFixture {
         defaults.set(scene.subscriptions.map(\.rawValue), forKey: QuotaSelectionPreferences.selectedIDsKey)
         defaults.set(scene.subscriptions.map(\.rawValue), forKey: QuotaSelectionPreferences.orderKey)
         if let minutes = scene.lastSyncMinutesAgo {
-            defaults.set(now.addingTimeInterval(-minutes * 60), forKey: AppState.lastSuccessfulSyncKey)
+            defaults.set((scene.quotaPreview.now == nil ? now : Date()).addingTimeInterval(-minutes * 60), forKey: AppState.lastSuccessfulSyncKey)
         }
         let config = scene.linked ? VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test") : nil
         let usage = scene.usage
@@ -707,7 +548,7 @@ final class PanelFixture {
         state.modernPanel.detailsExpanded = scene.expanded
         state.timeRange = scene.timeRange
         state.filters = scene.filters
-        for (dimension, metric) in scene.metrics { state.modernPanel[metricFor: dimension] = metric }
+        state.modernPanel.distributionMetric = scene.distributionMetric
         for provider in scene.refreshing {
             switch provider {
             case .codex: state.isCodexRateLimitRefreshing = true
@@ -916,7 +757,8 @@ enum PanelSnapshot {
     }
 
     private static func panelHost(
-        fixture: PanelFixture, maxHeight: CGFloat, appearance: NSAppearance.Name = .darkAqua,
+        fixture: PanelFixture, maxHeight: CGFloat,
+        appearance: NSAppearance.Name = .darkAqua,
         onPreferredHeightChange: @escaping (CGFloat) -> Void = { _ in }
     ) async throws -> OffscreenHost<some View> {
         var preview = fixture.scene.recent?.preview ?? RecentUsagePreview()
@@ -924,6 +766,7 @@ enum PanelSnapshot {
         let reported = HeightBox()
         let measuring = ModernPanelView(maxHeight: maxHeight) { reported.value = $0 }
             .environment(fixture.state)
+            .environment(\.displayScale, 2)
             .environment(\.recentUsagePreview, preview)
             .environmentObject(fixture.updater)
             .environment(\.modernQuotaPreview, fixture.scene.quotaPreview)
@@ -937,6 +780,7 @@ enum PanelSnapshot {
 
         let framed = ModernPanelView(maxHeight: maxHeight, onPreferredHeightChange: onPreferredHeightChange)
             .environment(fixture.state)
+            .environment(\.displayScale, 2)
             .environment(\.recentUsagePreview, preview)
             .environmentObject(fixture.updater)
             .environment(\.modernQuotaPreview, fixture.scene.quotaPreview)
@@ -968,10 +812,10 @@ enum PanelSnapshot {
                               viewport: CGFloat? = nil,
                               change: (@MainActor (AppState) -> Void)? = nil) async throws -> Data {
         let grid = ModernDetailsSection(openRemainder: openRemainder)
-            .padding(.horizontal, ModernTheme.cardInset)
+            .padding(.horizontal, ModernTheme.textInset)
             .padding(.vertical, 12)
             .frame(width: ModernTheme.panelWidth, alignment: .top)
-        let fullHeight: CGFloat = 2 * 252 + 8 + 24
+        let fullHeight: CGFloat = 469 + 24
         let details = Group {
             if let viewport {
                 ScrollView(.vertical) { grid }
@@ -1005,6 +849,11 @@ private final class HeightBox {
     var value: CGFloat?
 }
 
+/// Use the design board’s 2× backing even on a headless or 1× display.
+private final class PanelSnapshotWindow: NSWindow {
+    override var backingScaleFactor: CGFloat { 2 }
+}
+
 /// A borderless window that is never ordered on screen, hosting SwiftUI the
 /// way the app does (an `NSHostingView` content view, no intrinsic sizing).
 /// `cacheDisplay` draws it into a bitmap; AppKit-backed views such as the
@@ -1018,7 +867,7 @@ private final class OffscreenHost<Content: View> {
         _ = NSApplication.shared
         host = NSHostingView(rootView: content)
         host.sizingOptions = []
-        window = NSWindow(
+        window = PanelSnapshotWindow(
             contentRect: NSRect(origin: CGPoint(x: -20_000, y: -20_000), size: size),
             styleMask: [.borderless], backing: .buffered, defer: false
         )
