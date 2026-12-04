@@ -99,17 +99,21 @@ struct SkinFailureNotice: View {
     let retry: () -> Void
     @Environment(AppState.self) private var appState
 
-    private var light: Bool { appState.appearance.windowOverride(for: .skin) == .light }
+    func usesLightPalette(_ appearance: AppearancePreference) -> Bool {
+        let surface: AppearancePreference.Surface = style == .classic ? .classicPanel : .modernPanel
+        return appearance.windowOverride(for: surface) == .light
+    }
 
     var body: some View {
+        let light = usesLightPalette(appState.appearance)
         switch style {
-        case .classic: classic
-        case .modern: modern
+        case .classic: classic(light: light)
+        case .modern: modern(light: light)
         }
     }
 
     /// The classic custom-date bar's container (`ClassicStyleReminderBanner`).
-    private var classic: some View {
+    private func classic(light: Bool) -> some View {
         HStack(spacing: 4) {
             Text(Self.message)
                 .font(.system(size: 12))
@@ -136,7 +140,7 @@ struct SkinFailureNotice: View {
     }
 
     /// The switch-back banner's container, with the quota card's 「重试」 chip.
-    private var modern: some View {
+    private func modern(light: Bool) -> some View {
         HStack(spacing: 8) {
             Text(Self.message)
                 .font(ModernTheme.text(13))

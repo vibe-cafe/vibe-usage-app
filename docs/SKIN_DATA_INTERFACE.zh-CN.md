@@ -129,7 +129,7 @@ if (!receipt.ok) console.warn(receipt.reason);
 |---|---|---|
 | `generatedAt` | 时间 | 这份快照对应的时刻 |
 | `timezone` | 字符串 | 用户的时区，IANA 名称，例如 `"Asia/Shanghai"` |
-| `appearance` | `"dark"` / `"light"` | 皮肤当前使用的深浅色。外观设置启用前跟随系统；启用后跟随 App 的外观偏好。选择「跟随系统」时随系统即时切换，选择经典面板样式也适用。 |
+| `appearance` | `"dark"` / `"light"` | 系统的深浅色 |
 | `quotaDisplayMode` | `"used"` / `"remaining"` | 用户在设置里选的额度显示方式 |
 | `cnyPerUsd` | 数字 | App 显示人民币时用的固定换算，现在是 `7` |
 | `appVersion` | 字符串 | App 版本号 |

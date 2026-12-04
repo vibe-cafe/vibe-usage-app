@@ -13,14 +13,40 @@ struct InterfaceStyleTests {
         run(domain, defaults)
     }
 
+    @Test func aFreshInstallBeforeTheGateOpensDefaultsToDarkOnUpgrade() {
+        withPreferences { domain, defaults in
+            let first = InterfaceStylePreference(domain: domain, rollout: .released, appliesAppearancePreference: false)
+            #expect(first.appearance.mode == .system)
+            #expect(defaults.string(forKey: "interfaceStyle") == "modern")
+            #expect(defaults.string(forKey: AppearancePreference.key) == nil)
+
+            let upgrade = InterfaceStylePreference(domain: domain, rollout: .released, appliesAppearancePreference: true)
+            #expect(upgrade.appearance.mode == .dark)
+            #expect(defaults.string(forKey: AppearancePreference.key) == "dark")
+        }
+    }
+
     @Test func freshAppearanceIsChosenBeforeStyleAndOtherStartupWrites() {
         withPreferences { domain, defaults in
-            let first = InterfaceStylePreference(domain: domain, rollout: .released)
+            let first = InterfaceStylePreference(domain: domain, rollout: .released, appliesAppearancePreference: true)
             #expect(first.appearance.mode == .system)
             #expect(defaults.string(forKey: "interfaceStyle") == "modern")
             #expect(defaults.string(forKey: AppearancePreference.key) == "system")
             defaults.set(true, forKey: "quotaSelectionInitialized")
-            #expect(InterfaceStylePreference(domain: domain, rollout: .released).appearance.mode == .system)
+            let next = InterfaceStylePreference(domain: domain, rollout: .released, appliesAppearancePreference: true)
+            #expect(next.appearance.mode == .system)
+        }
+    }
+
+    @Test(arguments: AppearanceMode.allCases)
+    func anExplicitAppearanceChoiceBeforeTheGateOpensSurvivesUpgrade(choice: AppearanceMode) {
+        withPreferences { domain, defaults in
+            let first = InterfaceStylePreference(domain: domain, rollout: .released, appliesAppearancePreference: false)
+            first.appearance.select(choice)
+            #expect(defaults.string(forKey: AppearancePreference.key) == choice.rawValue)
+
+            let upgrade = InterfaceStylePreference(domain: domain, rollout: .released, appliesAppearancePreference: true)
+            #expect(upgrade.appearance.mode == choice)
         }
     }
 
@@ -32,12 +58,12 @@ struct InterfaceStyleTests {
             } else {
                 defaults.set([String](), forKey: "selectedQuotaProductIds")
             }
-            let first = InterfaceStylePreference(domain: domain, rollout: .released)
+            let first = InterfaceStylePreference(domain: domain, rollout: .released, appliesAppearancePreference: true)
             #expect(first.appearance.mode == .dark)
             #expect(defaults.string(forKey: AppearancePreference.key) == "dark")
             for choice in AppearanceMode.allCases {
                 first.appearance.select(choice)
-                let next = InterfaceStylePreference(domain: domain, rollout: .released)
+                let next = InterfaceStylePreference(domain: domain, rollout: .released, appliesAppearancePreference: true)
                 #expect(next.appearance.mode == choice)
             }
         }

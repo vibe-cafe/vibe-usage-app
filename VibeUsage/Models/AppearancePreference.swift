@@ -24,7 +24,7 @@ enum ResolvedAppearance: String, Encodable {
 final class AppearancePreference {
     static let key = "appearancePreference"
     private let defaults: UserDefaults?
-    private let appliesToWindows: Bool
+    let appliesToWindows: Bool
     private(set) var mode: AppearanceMode
     private(set) var system: ResolvedAppearance = .dark
     @ObservationIgnored private var observation: NSKeyValueObservation?
@@ -37,13 +37,14 @@ final class AppearancePreference {
             mode = saved
         } else {
             mode = isUpgrade ? .dark : .system
-            defaults?.set(mode.rawValue, forKey: Self.key)
+            if appliesToWindows {
+                defaults?.set(mode.rawValue, forKey: Self.key)
+            }
         }
     }
 
     func select(_ choice: AppearanceMode) {
-        guard mode != choice else { return }
-        mode = choice
+        if mode != choice { mode = choice }
         defaults?.set(choice.rawValue, forKey: Self.key)
     }
 

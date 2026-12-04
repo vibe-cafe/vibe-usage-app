@@ -69,6 +69,16 @@ import Testing
                         filterMenuOpen: menuOpen, skinShown: skin)
     }
 
+    @Test(arguments: [InterfaceStyle.classic, .modern])
+    func theFailureNoticeUsesTheDarkBasePanelPaletteAfterALightSkin(style: InterfaceStyle) {
+        let appearance = AppearancePreference(appliesToWindows: true)
+        appearance.select(.light)
+        #expect(appearance.skinAppearance == .light)
+
+        let notice = SkinFailureNotice(style: style, retry: {})
+        #expect(!notice.usesLightPalette(appearance))
+    }
+
     // MARK: Pause line
 
     @Test func thePauseLineCoversOnlyTheFourNetworkReasons() {

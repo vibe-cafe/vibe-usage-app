@@ -47,7 +47,7 @@ struct DiagnosticSummaryTests {
             buildNumber: "40",
             buildKind: "正式版",
             interfaceStyle: .classic,
-            appearance: .system,
+            appearance: nil,
             systemAppearance: .light,
             currentSkin: .defaultPanel,
             osVersion: "macOS 26.1.0",
@@ -123,6 +123,10 @@ struct DiagnosticSummaryTests {
     }
 
     // MARK: - Whole report
+
+    @Test func appearanceLineIsLeftOutWhileThePickerIsOff() {
+        #expect(!DiagnosticSummary.render(input()).contains("外观："))
+    }
 
     @Test func appearanceLineReportsThePreferenceAndResolvesSystemMode() {
         var fields = input()
