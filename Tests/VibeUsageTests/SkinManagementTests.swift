@@ -100,6 +100,22 @@ struct SkinManagementTests {
         #expect(f.state.selectedSkinID == "sample")
     }
 
+    @Test func anEditBeforeTheFileWatchFiresCannotReviveOldBytes() async throws {
+        let f = SkinManageFixture()
+        defer { f.clean() }
+        await f.panel.importSkin(at: try f.source())
+        let entry = await installed(f)
+        let old = try await f.showReady("sample")
+        f.panel.select(nil)
+        let changed = Data("<html>Changed</html>".utf8)
+        try changed.write(to: entry)
+        f.panel.select("sample")
+        try await waitForDashboard { f.host.surfaces.last?.shown?.files["pages/index.html"] == changed }
+        #expect(f.host.surfaces.last !== old && old.onAction == nil)
+        // The digest check, not the later file-watch reload, keeps the old page from rejoining.
+        #expect(old.delivered.count == 1)
+    }
+
     @Test func aBuiltInSkinIsOnlyCopiedAndFinderShowsTheInstalledCopy() async throws {
         let f = SkinManageFixture()
         defer { f.clean() }

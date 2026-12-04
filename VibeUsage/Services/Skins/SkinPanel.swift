@@ -154,7 +154,7 @@ extension SkinSurface: SkinPanelSurface {
 /// - An open panel keeps its previous contents and size until a newly
 ///   chosen page draws its first snapshot or its short delivery deadline expires.
 ///   Only the new generation can act or get pushes.
-///   Clearing the choice or changing account or server releases both pages.
+///   Recently displayed pages can be reclaimed by the same skin and account.
 /// - Until its entry page has loaded, the view stays hidden over the native
 ///   background. Its health (`SkinHealth`: load timeout, heartbeat, content
 ///   process, sleep) decides when this open returns to the base panel, with
@@ -295,7 +295,15 @@ final class SkinPanel {
     @ObservationIgnored let template: URL?
     /// Shows an installed skin's folder in Finder.
     @ObservationIgnored let revealInFinder: @MainActor (URL) -> Void
-    @ObservationIgnored let host: any SkinViewHost
+    @ObservationIgnored private var activeHost: (any SkinViewHost)?
+    var host: any SkinViewHost {
+        if let activeHost { return activeHost }
+        let shared = SkinHost.shared
+        activeHost = shared
+        observeHost()
+        if shared.failure != nil { hostFailed() }
+        return shared
+    }
     @ObservationIgnored fileprivate let updateVersion: @MainActor () -> String?
     @ObservationIgnored fileprivate let appearance: @MainActor () -> SkinData.Appearance
     @ObservationIgnored private let pushInterval: Duration
@@ -321,8 +329,23 @@ final class SkinPanel {
     @ObservationIgnored private var fellBack = false
     @ObservationIgnored private var health: SkinHealth
     @ObservationIgnored private var loadTask: Task<Void, Never>?
-    /// One empty view for the next load. Only the current generation can claim it.
-    @ObservationIgnored private(set) var spareSurface: (any SkinPanelSurface)?
+    /// Verified views containing only the host probe. At most one check runs at a time.
+    @ObservationIgnored private var spares: [any SkinPanelSurface] = []
+    var spareSurface: (any SkinPanelSurface)? { spares.first }
+    /// Oldest first. An outgoing page may still be mounted until its replacement draws.
+    private struct WarmPage {
+        let skin: String
+        let account: UInt
+        let digest: Data
+        let surface: any SkinPanelSurface
+        let height: CGFloat?
+        let expiry: Task<Void, Never>
+    }
+    static let warmLifetime: Duration = .seconds(30)
+    @ObservationIgnored private var warmPages: [WarmPage] = []
+    @ObservationIgnored private var choosingSkin = false
+    @ObservationIgnored private var wasDisplayed = false
+    @ObservationIgnored private var pageDigest: Data?
     @ObservationIgnored private var pendingSurface: Task<Void, Error>?
     @ObservationIgnored private var loadTimer: Task<Void, Never>?
     @ObservationIgnored private var swapDeadline: Task<Void, Never>?
@@ -344,7 +367,7 @@ final class SkinPanel {
     @ObservationIgnored private var pendingHeight: CGFloat?
     @ObservationIgnored private var heightTask: Task<Void, Never>?
 
-    init(appState: AppState, library: SkinLibrary, host: any SkinViewHost,
+    init(appState: AppState, library: SkinLibrary, host: (any SkinViewHost)? = nil,
          updateVersion: @escaping @MainActor () -> String? = { nil },
          appearance: @escaping @MainActor () -> SkinData.Appearance = SkinPanel.systemAppearance,
          loadTimeout: Duration = .seconds(3), heartbeat: Duration = .seconds(1),
@@ -363,7 +386,7 @@ final class SkinPanel {
         self.storage = storage
         self.template = template
         self.revealInFinder = revealInFinder
-        self.host = host
+        activeHost = host
         self.updateVersion = updateVersion
         self.appearance = appearance
         health = SkinHealth(rules: .init(loadTimeout: loadTimeout, beatInterval: heartbeat))
@@ -376,8 +399,8 @@ final class SkinPanel {
         self.checkForUpdates = checkForUpdates
         self.quit = quit
         self.now = now
-        unsupported = host.failure != nil
-        observeHost()
+        unsupported = host?.failure != nil
+        if host != nil { observeHost() }
         observeAccount()
         // Today's and the day-based periods move at local midnight.
         kept.append(notificationCenter.publisher(for: .NSCalendarDayChanged).sink { [weak self] _ in
@@ -394,7 +417,6 @@ final class SkinPanel {
         let panel = SkinPanel(
             appState: appState,
             library: SkinLibrary(builtIns: BuiltInSkins.folders(), interface: .current, trash: SkinLibrary.moveToTrash),
-            host: SkinHost.shared,
             updateVersion: { updater.availableUpdate?.displayVersionString },
             openSettings: {
                 SettingsWindowController.shared.show(appState: appState, updaterViewModel: updater, destination: $0)
@@ -456,7 +478,9 @@ final class SkinPanel {
 
     private func releaseViews() {
         suspended = true
-        spareSurface = nil
+        choosingSkin = false
+        clearWarmPages()
+        spares.removeAll()
         startTask?.cancel()
         startTask = nil
         isVisible = false
@@ -474,6 +498,9 @@ final class SkinPanel {
         loadErrors = Dictionary(list.compactMap { listing in listing.problem.map { (listing.manifest.id, $0) } },
                                 uniquingKeysWith: { first, _ in first })
         if let id = appState.selectedSkinID, !skins.contains(where: { $0.id == id }) { select(nil) }
+        for page in warmPages where !skins.contains(where: { $0.id == page.skin }) {
+            invalidateWarmPage(page.skin)
+        }
     }
 
     // MARK: - Choice
@@ -490,8 +517,9 @@ final class SkinPanel {
             problems[id] = nil
             return retry()
         }
-        if id == nil { spareSurface = nil }
+        let warm = pageToKeep()
         discardSurface(keepingDisplay: id != nil && (isVisible || previousPanel != nil))
+        if let warm { keepWarm(warm, selecting: id) }
         fellBack = false
         showsFailureNotice = false
         if let id {
@@ -501,6 +529,10 @@ final class SkinPanel {
         appState.selectSkin(id)
         updateWatches()
         prepareSelectedSkin()
+        if id == nil {
+            reconcileSpare()
+            if isVisible { layoutWindow?() }
+        }
     }
 
     /// 「重试」 on the base panel's notice: the selected skin again, at once,
@@ -520,6 +552,7 @@ final class SkinPanel {
     /// previewed) also reloads through its watch; any skin drops its old
     /// reason and count, which an unwatched one would otherwise keep.
     func skinWasReinstalled(_ id: String) {
+        invalidateWarmPage(id)
         record(.filesChanged(skin: id))
         problems[id] = nil
     }
@@ -528,6 +561,7 @@ final class SkinPanel {
     /// it): its count starts over, and a failure within 2 s, a half-saved
     /// skin, does not count.
     func skinFilesDidChange(_ id: String) {
+        invalidateWarmPage(id)
         record(.filesChanged(skin: id))
         problems[id] = nil
         previews[id]?.reload()
@@ -539,7 +573,9 @@ final class SkinPanel {
     }
 
     private func updateWatches() {
+        guard !suspended else { return }
         var ids = Set(previews.keys)
+        ids.formUnion(warmPages.map(\.skin))
         if let id = appState.selectedSkinID { ids.insert(id) }
         ids = ids.filter { !library.isBuiltIn($0) && !unsupported }
         for id in watches.keys where !ids.contains(id) { watches.removeValue(forKey: id)?.stop() }
@@ -579,6 +615,7 @@ final class SkinPanel {
             // Before the panel is placed, so it opens at the page's height.
             applyPendingHeight()
             if pagePhase == .ready {
+                if previousPanel != nil { return waitForFirstDraw() }
                 pushAfresh()
                 startBeats()
                 watchInput()
@@ -626,6 +663,89 @@ final class SkinPanel {
 
     // MARK: - View lifecycle
 
+    func skinPickerVisible(_ visible: Bool) {
+        choosingSkin = visible && !suspended && !unsupported
+        reconcileSpare()
+    }
+
+    private func pageToKeep() -> WarmPage? {
+        guard previousPanel == nil, wasDisplayed, pagePhase == .ready,
+              let id = appState.selectedSkinID, let account = pageAccount, account == appState.usageAccount,
+              let digest = pageDigest, let surface = pageSurface, surface.isVerified, host.failure == nil else { return nil }
+        let expiry = Self.after(Self.warmLifetime, on: pushClock) { [weak self] in
+            self?.expireWarmPage(id)
+        }
+        return WarmPage(skin: id, account: account, digest: digest, surface: surface,
+                        height: pageHeight, expiry: expiry)
+    }
+
+    private func keepWarm(_ page: WarmPage, selecting next: String?) {
+        if warmPages.count == 2, let oldest = warmPages.first(where: { $0.skin != next }) {
+            _ = takeWarmPage(oldest.skin)
+        }
+        warmPages.append(page)
+        // The page can reload or lose its WebContent process while off screen.
+        page.surface.onPageEvent = { [weak self, id = page.skin] event in
+            switch event {
+            case .loading, .failed, .terminated: self?.invalidateWarmPage(id)
+            case .ready, .issue: break
+            }
+        }
+    }
+
+    private func takeWarmPage(_ id: String) -> WarmPage? {
+        guard let index = warmPages.firstIndex(where: { $0.skin == id }) else { return nil }
+        let page = warmPages.remove(at: index)
+        page.expiry.cancel()
+        page.surface.onPageEvent = nil
+        return page
+    }
+
+    private func expireWarmPage(_ id: String) {
+        guard takeWarmPage(id) != nil else { return }
+        updateWatches()
+        reconcileSpare()
+    }
+
+    private func invalidateWarmPage(_ id: String) {
+        guard let page = takeWarmPage(id) else { return }
+        if previousPanel?.surface === page.surface {
+            releasePreviousPanel()
+            previousPanel = PreviousPanel(surface: nil, size: nil)
+            layoutWindow?()
+        }
+        updateWatches()
+        reconcileSpare()
+    }
+
+    private func clearWarmPages() {
+        for page in warmPages { _ = takeWarmPage(page.skin) }
+    }
+
+    /// A previously displayed document keeps its viewport and DOM. It joins the
+    /// health machine and the action bridge as a fresh generation.
+    private func restoreWarmPage(_ id: String, digest: Data) -> Bool {
+        guard let warm = warmPages.first(where: { $0.skin == id }) else { return false }
+        guard warm.account == pageAccount, warm.surface.isVerified, host.failure == nil, warm.digest == digest else {
+            invalidateWarmPage(id)
+            return false
+        }
+        _ = takeWarmPage(id)
+        loadTask = nil
+        pageHeight = warm.height
+        attach(warm.surface, skin: id, generation: generation)
+        document = 1
+        record(.delivered(skin: id, generation: generation))
+        if previousPanel?.surface === warm.surface {
+            // A → B → A before B drew. A is already mounted at the correct size.
+            previousPanel = nil
+        } else if isVisible {
+            layoutWindow?()
+        }
+        pageEvent(.ready, generation: generation)
+        return true
+    }
+
     private func prepareSelectedSkin() {
         guard let id = appState.selectedSkinID, !suspended, !unsupported, !fellBack, pageSurface == nil, loadTask == nil else { return }
         // Failed three times in a row: not tried again on its own this run.
@@ -643,7 +763,7 @@ final class SkinPanel {
         loadTask = Task {
             do {
                 // Validated again on every load: the files may have changed.
-                let package = try await library.load(id)
+                let (package, digest) = try await library.loadForPanel(id)
                 guard generation == self.generation else { return }
                 loadErrors[id] = nil
                 if let index = skins.firstIndex(where: { $0.id == id }) {
@@ -651,6 +771,10 @@ final class SkinPanel {
                 } else {
                     skins.append(package.manifest)
                 }
+                guard pageAccount == appState.usageAccount else { return accountDidChange() }
+                // The editable package may have changed inside the file watch's coalescing window.
+                pageDigest = digest
+                if restoreWarmPage(id, digest: digest) { return }
                 while spareSurface == nil {
                     try await checkNextSurface().value
                     guard generation == self.generation else { return }
@@ -659,7 +783,7 @@ final class SkinPanel {
                 guard let surface = spareSurface, surface.isVerified, host.failure == nil else {
                     throw host.failure ?? SkinHostError.configuration
                 }
-                spareSurface = nil
+                spares.removeFirst()
                 loadTask = nil
                 // Start with the skin's own viewport even if the window still has the outgoing size.
                 if !isVisible || previousPanel != nil, let pageSize { surface.view.setFrameSize(pageSize) }
@@ -667,22 +791,32 @@ final class SkinPanel {
                 if isVisible, previousPanel != nil { layoutWindow?() }
                 try surface.show(package, preview: false)
                 startLoadDeadline(skin: id, generation: generation)
+                if choosingSkin { prepareSpareIfIdle() }
             } catch {
                 guard generation == self.generation else { return }
                 loadTask = nil
                 if host.failure != nil { return hostFailed() }
+                invalidateWarmPage(id)
                 record(.packageFailed(skin: id, reason: SkinImportError.reason(error)))
             }
         }
     }
 
-    private var canKeepSpare: Bool {
-        !suspended && !unsupported && appState.selectedSkinID != nil && host.failure == nil
+    private var spareLimit: Int {
+        guard !suspended && !unsupported else { return 0 }
+        if choosingSkin { return 2 }
+        // A recent page rejoins without an empty view, so the default panel keeps none.
+        return appState.selectedSkinID != nil ? 1 : 0
+    }
+
+    private func reconcileSpare() {
+        if spares.count > spareLimit { spares.removeLast(spares.count - spareLimit) }
+        prepareSpareIfIdle()
     }
 
     private func prepareSpareIfIdle() {
-        guard pagePhase == .ready || (!isVisible && pagePhase == .base),
-              canKeepSpare, spareSurface == nil else { return }
+        guard choosingSkin || pagePhase == .ready || (pagePhase == .base && (!isVisible || appState.selectedSkinID == nil)),
+              spares.count < spareLimit else { return }
         _ = checkNextSurface()
     }
 
@@ -691,17 +825,25 @@ final class SkinPanel {
     private func checkNextSurface() -> Task<Void, Error> {
         if let pendingSurface { return pendingSurface }
         let check = Task { [weak self, host] in
-            defer { self?.pendingSurface = nil }
-            guard self?.canKeepSpare == true else { throw CancellationError() }
-            let surface = try await host.makeSurface()
-            guard let self, canKeepSpare else { throw CancellationError() }
-            spareSurface = surface
+            guard let self else { throw CancellationError() }
+            let surface: any SkinPanelSurface
+            do {
+                guard spares.count < spareLimit else { throw CancellationError() }
+                surface = try await host.makeSurface()
+            } catch {
+                pendingSurface = nil
+                throw error
+            }
+            pendingSurface = nil
+            guard spares.count < spareLimit else { throw CancellationError() }
+            spares.append(surface)
             // WebKit may reclaim an idle process before a skin claims it.
             surface.onPageEvent = { [weak self, weak surface] event in
-                guard event == .terminated, let self, let surface, spareSurface === surface else { return }
-                spareSurface = nil
+                guard event == .terminated, let self, let index = spares.firstIndex(where: { $0 === surface }) else { return }
+                spares.remove(at: index)
                 prepareSpareIfIdle()
             }
+            prepareSpareIfIdle()
         }
         pendingSurface = check
         return check
@@ -725,6 +867,7 @@ final class SkinPanel {
             // A new document (the first, or the page's own reload): nothing
             // the previous one was granted or asked for carries over.
             document += 1
+            wasDisplayed = false
             dropPageRequests()
             // The first commit keeps the deadline set when the package was handed over.
             if document == 1 && pagePhase == .loading { return }
@@ -886,6 +1029,8 @@ final class SkinPanel {
         if pageSurface !== previousPanel?.surface { pageSurface?.view.removeFromSuperview() }
         pageSurface = nil
         pageAccount = nil
+        pageDigest = nil
+        wasDisplayed = false
         snapshot = SkinSnapshot()
         document = 0
         dropPageRequests()
@@ -907,7 +1052,8 @@ final class SkinPanel {
     private func hostFailed() {
         guard !unsupported else { return }
         unsupported = true
-        spareSurface = nil
+        clearWarmPages()
+        spares.removeAll()
         for preview in previews.values { preview.hostFailed() }
         discardSurface()
         appState.selectSkin(nil, remember: false)
@@ -930,6 +1076,9 @@ final class SkinPanel {
     /// The page saw the previous account's figures: a new view for the new one.
     private func accountDidChange() {
         for preview in previews.values { preview.accountDidChange() }
+        clearWarmPages()
+        updateWatches()
+        reconcileSpare()
         guard let pageAccount, pageAccount != appState.usageAccount else { return }
         discardSurface()
         prepareSelectedSkin()
@@ -1008,6 +1157,7 @@ final class SkinPanel {
 
     private func watchInput() {
         guard let view = pageSurface?.view else { return }
+        wasDisplayed = true
         let generation = generation
         inputSource.watch(view) { [weak self] input in
             guard let self, generation == self.generation else { return }

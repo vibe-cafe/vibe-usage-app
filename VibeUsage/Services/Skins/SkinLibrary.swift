@@ -68,6 +68,12 @@ actor SkinLibrary {
         return package
     }
 
+    /// Compare the same validated bytes the panel would load. Hash on the library actor.
+    func loadForPanel(_ id: String) throws -> (SkinPackage, Data) {
+        let package = try load(id)
+        return (package, package.digest)
+    }
+
     func list() throws -> [SkinListing] {
         var listings = try builtIns.keys.map { SkinListing(manifest: try load($0).manifest, problem: nil) }
         if fm.fileExists(atPath: root.path) {

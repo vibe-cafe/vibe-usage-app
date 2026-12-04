@@ -116,6 +116,8 @@ struct SettingsSkinsPage: View {
             return true
         } isTargeted: { dropTargeted = $0 }
         // Files edited in Finder since: the reasons under the skins.
+        .onAppear { skinPanel?.skinPickerVisible(true) }
+        .onDisappear { skinPanel?.skinPickerVisible(false) }
         .task { await skinPanel?.refreshList() }
         .alert(
             "要替换已安装的“\(skinPanel?.pendingConflict?.installedName ?? "")”吗？",
@@ -168,7 +170,7 @@ struct SettingsSkinsPage: View {
 /// 关于 page's links; a check mark ends the chosen one. A skin's row ends
 /// with its ⋯ menu; the default panel's keeps that place empty, so the check
 /// marks line up.
-private struct SettingsSkinRow: View {
+struct SettingsSkinRow: View {
     let title: String
     var caption: String?
     var captionColor: Color?
@@ -182,31 +184,60 @@ private struct SettingsSkinRow: View {
     @Environment(\.settingsTheme) private var theme
 
     var body: some View {
-        SettingsRow(tall: caption != nil) {
-            Button(action: select) {
+        row(buttonStyle: SkinRowButtonStyle(isHovered: isHovered))
+    }
+
+    func row(buttonStyle: some ButtonStyle) -> some View {
+        Button(action: select) {
+            SettingsRow(tall: caption != nil) {
                 HStack(spacing: 10) {
                     SettingsRowLabel(title: title, caption: caption, captionColor: captionColor)
                     Spacer(minLength: 8)
-                    if isSelected { SettingsCheckMark() }
+                    SettingsCheckMark()
+                        .opacity(isSelected ? 1 : 0)
+                        .accessibilityHidden(true)
                 }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(!selectable)
-            .opacity(selectable ? 1 : 0.45)
-            .accessibilityAddTraits(isSelected ? .isSelected : [])
-            if let menu {
-                SkinMenuButton(items: menu, choose: choose)
-            } else {
                 Color.clear.frame(width: 22, height: 22)
             }
         }
-        .background {
-            RoundedRectangle(cornerRadius: theme.isModern ? 6 : 0, style: .continuous)
-                .fill(Color.white.opacity(isHovered && selectable ? (theme.isModern ? 0.05 : 0.04) : 0))
-                .padding(.horizontal, theme.isModern ? -8 : 0)
+        .buttonStyle(buttonStyle)
+        .disabled(!selectable)
+        .opacity(selectable ? 1 : 0.45)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .overlay(alignment: .trailing) {
+            if let menu {
+                SkinMenuButton(items: menu, choose: choose)
+                    .padding(.trailing, theme.rowTrailing)
+                    .padding(.top, theme.isModern ? 1 : 0)
+            }
         }
         .onHover { isHovered = $0 }
+    }
+}
+
+private struct SkinRowButtonStyle: ButtonStyle {
+    let isHovered: Bool
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.settingsTheme) private var theme
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background {
+                RoundedRectangle(cornerRadius: theme.isModern ? 6 : 0, style: .continuous)
+                    .fill(Color.white.opacity(backgroundOpacity(isPressed: configuration.isPressed)))
+                    .padding(.horizontal, theme.isModern ? -8 : 0)
+                    .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            }
+            // Match the plain button's dimming in addition to the row's 0.45 opacity.
+            .opacity(isEnabled ? 1 : 0.5)
+            .contentShape(Rectangle())
+    }
+
+    private func backgroundOpacity(isPressed: Bool) -> Double {
+        guard isEnabled else { return 0 }
+        let hoverOpacity = theme.isModern ? 0.05 : 0.04
+        if isPressed { return hoverOpacity + 0.04 }
+        return isHovered ? hoverOpacity : 0
     }
 }
 
@@ -223,7 +254,7 @@ private struct SkinMenuButton: View {
             Image(systemName: "ellipsis")
         }
         .buttonStyle(SettingsIconButtonStyle())
-        .background(SkinMenuAnchor(box: anchor))
+        .background(SkinMenuAnchor(box: anchor).allowsHitTesting(false))
         .help("更多")
         .accessibilityLabel("更多")
     }
