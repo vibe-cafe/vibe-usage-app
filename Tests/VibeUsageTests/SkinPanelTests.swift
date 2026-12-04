@@ -945,7 +945,9 @@ struct SkinPanelTests {
         weak var page = f.host.surfaces.removeLast()
         let oldAction = try #require(page?.onAction)
         f.panel.select(nil)
-        try await waitForDashboard { f.panel.spareSurface != nil }
+        try await waitForDashboard { f.panel.surface == nil && f.panel.phase == .base }
+        // Outside the picker the default panel keeps no empty view; the warm page needs none.
+        #expect(f.panel.spareSurface == nil)
         let beats = page?.heartbeats
         f.panel.dataDidChange()
         await f.advance(.seconds(1))

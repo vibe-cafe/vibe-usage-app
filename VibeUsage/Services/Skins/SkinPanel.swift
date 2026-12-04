@@ -805,7 +805,8 @@ final class SkinPanel {
     private var spareLimit: Int {
         guard !suspended && !unsupported else { return 0 }
         if choosingSkin { return 2 }
-        return appState.selectedSkinID != nil || !warmPages.isEmpty ? 1 : 0
+        // A recent page rejoins without an empty view, so the default panel keeps none.
+        return appState.selectedSkinID != nil ? 1 : 0
     }
 
     private func reconcileSpare() {
