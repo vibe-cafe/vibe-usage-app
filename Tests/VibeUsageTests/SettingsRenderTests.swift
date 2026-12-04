@@ -20,6 +20,83 @@ import Testing
 @Suite(.serialized)
 struct SettingsRenderTests {
     nonisolated static let outputDirectory = ProcessInfo.processInfo.environment["VIBE_USAGE_RENDER_SETTINGS"]
+    nonisolated static let lightDirectory = ProcessInfo.processInfo.environment["VIBE_USAGE_RENDER_SETTINGS_LIGHT"]
+
+    @Test
+    func mountedSettingsViewsHaveIndependentPalettes() async throws {
+        let state = SettingsRenderState(name: "appearance", page: .appearance, appearancePicker: true)
+        let first = try SettingsRenderFixture(style: .classic, state: state)
+        defer { first.cleanUp() }
+        let second = try SettingsRenderFixture(style: .modern, state: state)
+        defer { second.cleanUp() }
+        second.appState.appearance.select(.light)
+        let pair = HStack(spacing: 0) {
+            first.window.frame(width: 700)
+            second.window.frame(width: 700)
+        }
+        let host = OffscreenHost(pair, size: CGSize(width: 1400, height: 460))
+
+        func check(firstLight: Bool, secondLight: Bool) async throws {
+            try await host.settle()
+            let pixels = try #require(NSBitmapImageRep(data: host.png(scale: 2)))
+            for (x, light) in [(6, firstLight), (1406, secondLight)] {
+                let color = try #require(pixels.colorAt(x: x, y: 600)?.usingColorSpace(.sRGB))
+                #expect(color.alphaComponent > 0.99)
+                #expect(light ? color.redComponent > 0.85 : color.redComponent < 0.15)
+            }
+        }
+        try await check(firstLight: false, secondLight: true)
+        first.appState.appearance.select(.light)
+        second.appState.appearance.select(.dark)
+        try await check(firstLight: true, secondLight: false)
+    }
+
+    /// The fifteen light design sheets, plus the lifted quota row. Both user
+    /// channels and both base panel styles use the production theme selection.
+    @Test(.enabled(if: lightDirectory != nil))
+    func renderLightSettings() async throws {
+        let directory = URL(fileURLWithPath: Self.lightDirectory!, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        _ = NSApplication.shared
+        NSApp.applicationIconImage = Self.appIcon
+        #expect(AppFonts.register(from: .appResources) == AppFonts.fileNames)
+        let pages: [(name: String, fixture: String, height: CGFloat)] = [
+            ("通用", "general", 460),
+            ("外观-普通用户", "appearance", 460),
+            ("外观-普通用户选了经典", "appearance-picker", 460),
+            ("外观-预览版-原生面板", "appearance-native", 460),
+            ("外观-预览版-自定义皮肤", "appearance-skins", 600),
+            ("外观-预览版-皮肤出问题", "appearance-failed", 600),
+            ("外观-选着皮肤-真实窗口高度第一屏", "appearance-first-screen", 460),
+            ("订阅配额", "quotas", 520),
+            ("订阅配额-各种状态", "quotas-status", 520),
+            ("订阅配额-展开Cursor", "quotas-cursor", 560),
+            ("订阅配额-下拉菜单", "quotas-menu", 620),
+            ("数据同步", "sync", 460),
+            ("数据同步-出错", "sync-error", 460),
+            ("数据目录", "directories-roots", 520),
+            ("关于", "about", 790),
+        ]
+        for page in pages {
+            var state = try #require(SettingsRenderState.all.first { $0.name == page.fixture })
+            state.appearancePicker = true
+            let style: InterfaceStyle = page.fixture == "appearance-picker" ? .classic : .modern
+            let fixture = try SettingsRenderFixture(style: style, state: state)
+            defer { fixture.cleanUp() }
+            fixture.appState.appearance.select(.light)
+            await fixture.prepare()
+            let host = OffscreenHost(fixture.window, size: CGSize(width: 700, height: page.height), appearance: .aqua)
+            try await host.settle()
+            try host.png(scale: 2).write(to: directory.appending(path: "\(page.name).png"))
+        }
+        let theme = SettingsTheme.modernLight
+        let drag = QuotaDragPreview(provider: .codex, isOn: true, status: (.ok, "已检测"), theme: theme)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(theme.background)
+        let host = OffscreenHost(drag, size: CGSize(width: 500, height: 100), appearance: .aqua)
+        try await host.settle()
+        try host.png(scale: 2).write(to: directory.appending(path: "订阅配额-拖动预览.png"))
+    }
 
     @Test(arguments: [false, true])
     func cursorSignInBecomesAvailableWhenEnteringQuotas(opensDirectly: Bool) async throws {

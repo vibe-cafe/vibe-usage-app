@@ -170,7 +170,8 @@ struct SyncBars: View {
 
     /// Modern: the panel's ring color, `rgb(237,233,225)`.
     private var successColor: Color {
-        theme.isModern ? Color(.sRGB, red: 237 / 255, green: 233 / 255, blue: 225 / 255) : theme.ok
+        if theme.isLight { return ModernTheme.light.ink }
+        return theme.isModern ? ModernTheme.dark.ink : theme.ok
     }
 
     private func opacity(success: Bool, newest: Bool) -> Double {
