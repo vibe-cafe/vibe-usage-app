@@ -159,8 +159,8 @@ extension SkinSurface: SkinPanelSurface {
 /// - Until its entry page has loaded, the view stays hidden over the native
 ///   background. Its health (`SkinHealth`: load timeout, heartbeat, content
 ///   process, sleep) decides when this open returns to the base panel, with
-///   a notice and 「重试」 on top and the reason on the 皮肤 page; the next
-///   open tries again, unless the skin failed three times in a row. A failed
+///   a notice and 「重试」 on top and the reason in 外观 → 自定义皮肤.
+///   The next open tries again, unless the skin failed three times in a row. A failed
 ///   host check (`SkinHost.failure`) releases the view at once and turns
 ///   skins off for this run; the saved choice stays for the next launch.
 /// - Every real open pushes the current snapshot once the page is ready;
@@ -182,7 +182,7 @@ extension SkinSurface: SkinPanelSurface {
 ///   or destroying the view voids every press and a height not yet applied.
 ///   `syncUsage` and `refreshQuotas` also wait out `SkinCooldowns`, which
 ///   nothing voids.
-/// - The 皮肤 page's management (#196, `SkinManagement.swift`) and each
+/// - Skin management in 外观 → 自定义皮肤 (#196, `SkinManagement.swift`) and each
 ///   skin's small store (`SkinStorage`, the `storage.get` / `storage.set`
 ///   actions), which 「重置配置」 clears.
 @MainActor
@@ -196,7 +196,7 @@ final class SkinPanel {
         static let all = Set(allCases)
     }
 
-    /// Every skin the 皮肤 page lists, by name.
+    /// Every skin listed in 外观 → 自定义皮肤, by name.
     private(set) var skins: [SkinManifest] = []
     /// The selected page owns the data, callbacks and health checks for this generation.
     private var pagePhase: Phase = .base {
@@ -237,7 +237,7 @@ final class SkinPanel {
 
     /// The host's check failed: no skin loads until the app restarts.
     private(set) var unsupported = false
-    /// Why a skin last fell back, by id (the 皮肤 page shows it under the skin).
+    /// Why a skin last fell back, by id (shown under the skin in 外观 → 自定义皮肤).
     private(set) var problems: [String: String] = [:]
     /// Why a listed skin's package does not load, by id (the library's
     /// check; `problems` are what happened when it ran).
@@ -245,7 +245,7 @@ final class SkinPanel {
     /// An import whose id is installed and that needs the user's decision
     /// (`SkinManagement.swift`).
     var pendingConflict: SkinConflict?
-    /// The last management action that failed, in one line (the 皮肤 page).
+    /// The last management action that failed, in one line in 外观 → 自定义皮肤.
     var manageError: String?
     var showsFirstDropNotice = false
     @ObservationIgnored private(set) var previews: [String: SkinPreview] = [:]
@@ -1008,8 +1008,8 @@ final class SkinPanel {
         }
     }
 
-    /// This open shows the base panel with the notice; the 皮肤 page says
-    /// why; the next open tries the skin again unless it is stopped.
+    /// This open shows the base panel with the notice. 外观 → 自定义皮肤 shows
+    /// the reason. The next open tries the skin again unless it is stopped.
     private func fallBack(_ failure: SkinHealth.Failure) {
         if let id = appState.selectedSkinID { problems[id] = failure.text }
         discardSurface(keepingDisplay: !isVisible && previousPanel != nil)
@@ -1132,7 +1132,7 @@ final class SkinPanel {
             requestHeight(height)
         case .useDefaultPanel:
             // This open only, and no failure: no notice, no count, no reason
-            // on the 皮肤 page; the choice stays (unlike 「恢复原生面板」).
+            // in 外观 → 自定义皮肤. The choice stays selected.
             guard isVisible else { return .rejected(.unavailable) }
             discardSurface()
             fellBack = true

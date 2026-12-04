@@ -7,8 +7,8 @@ enum SkinImportResult {
     case needsDecision(SkinPackage)
 }
 
-/// One skin the 皮肤 page lists: its manifest (a broken local edit keeps the
-/// one from its receipt) and why it does not load, if it does not.
+/// The manifest and any load problem for a skin listed in 外观 → 自定义皮肤.
+/// A broken local edit keeps the manifest from its receipt.
 struct SkinListing {
     let manifest: SkinManifest
     let problem: String?

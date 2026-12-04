@@ -445,6 +445,37 @@ struct SkinPanelTests {
         #expect(state.selectedSkinID == SkinPanelFixture.wide)
     }
 
+    @Test func tabsRestoreAMigratedSkinChoice() async throws {
+        let id = SkinPanelFixture.wide
+        let f = SkinPanelFixture(savedSkin: id, linked: false)
+        defer { f.clean() }
+        try #require(f.state.lastSkinID == nil)
+
+        f.state.restoreSkinSelection()
+        #expect(f.state.selectedSkinID == id && f.panel.appearanceTab == .skins)
+        await f.panel.refreshList()
+        try #require(f.panel.skins.contains { $0.id == id })
+
+        f.panel.selectAppearanceTab(.native)
+        #expect(f.state.selectedSkinID == nil && f.panel.appearanceTab == .native)
+        f.panel.selectAppearanceTab(.skins)
+        #expect(f.state.selectedSkinID == id)
+        #expect(f.panel.appearanceTab == .skins)
+    }
+
+    @Test func theSkinsTabRestoresTheRememberedSkinBeforeTheListLoads() throws {
+        let id = SkinPanelFixture.wide
+        let f = SkinPanelFixture(linked: false)
+        defer { f.clean() }
+        f.state.selectSkin(id)
+        f.state.selectSkin(nil)
+        try #require(f.panel.skins.isEmpty)
+
+        f.panel.selectAppearanceTab(.skins)
+        #expect(f.state.selectedSkinID == id)
+        #expect(f.panel.appearanceTab == .skins)
+    }
+
     @Test func appearanceOnNativeTabNeverPrewarmsAndSurvivesChannelChanges() async throws {
         _ = NSApplication.shared
         let f = SkinPanelFixture()
@@ -1403,8 +1434,8 @@ struct SkinPanelTests {
         #expect(f.panel.phase == .loading)
     }
 
-    /// The 皮肤 page still checks a skin that fell back: clicking it again
-    /// is choosing it again, its reason and count cleared.
+    /// 外观 → 自定义皮肤 still shows the skin as selected after fallback.
+    /// Clicking it again clears its reason and count and retries it.
     @Test func clickingTheCheckedSkinAgainClearsItsCountAndTriesAgain() async throws {
         let f = SkinPanelFixture(loadTimeout: .milliseconds(40))
         defer { f.clean() }

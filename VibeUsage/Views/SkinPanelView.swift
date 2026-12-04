@@ -88,7 +88,7 @@ struct SkinPauseLine: View {
 /// The base panel's first line after the selected skin failed (#195):
 /// 「皮肤出错，已切回原生面板」 and 「重试」. Content, like the style banners:
 /// the classic panel keeps its 620 pt and the rest moves down; the new panel
-/// grows by the line and the card spacing. The reason is on the 皮肤 page.
+/// grows by the line and the card spacing. 外观 → 自定义皮肤 shows the reason.
 struct SkinFailureNotice: View {
     static let message = "皮肤出错，已切回原生面板"
     static let retryTitle = "重试"
