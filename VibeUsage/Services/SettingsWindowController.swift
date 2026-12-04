@@ -119,6 +119,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        skins.panel?.skinPickerVisible(false)
         ActivationCoordinator.shared.windowDidClose(.settings)
         // Drop the closed window's content so nothing it showed (the 通用
         // preview's desktop picture included) stays in memory; the next

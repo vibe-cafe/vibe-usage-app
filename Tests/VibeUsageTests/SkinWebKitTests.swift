@@ -40,6 +40,166 @@ final class SkinWebKitTests: XCTestCase {
         if FileManager.default.fileExists(atPath: directory.path) { try FileManager.default.removeItem(at: directory) }
     }
 
+    func testFirstClickSelectsSkinWhilePanelIsKey() async throws {
+        _ = NSApplication.shared
+        let f = SkinPanelFixture(linked: false)
+        defer { f.clean() }
+        await f.panel.refreshList()
+        let first = try XCTUnwrap(f.panel.skins.first?.id)
+        let page = SettingsSkinsPage().environment(f.state).environment(\.skinPanel, f.panel)
+            .environment(\.settingsTheme, .modern)
+        let settings = NSWindow(contentRect: CGRect(x: 40, y: 160, width: 440, height: 460),
+                                styleMask: [.titled], backing: .buffered, defer: false)
+        let controller = NSHostingController(rootView: page)
+        controller.sizingOptions = []
+        settings.contentViewController = controller
+        settings.setContentSize(CGSize(width: 440, height: 460))
+        let panel = PopoverPanel(contentRect: CGRect(x: 520, y: 160, width: 200, height: 100),
+                                 styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        defer {
+            panel.orderOut(nil)
+            settings.orderOut(nil)
+        }
+        settings.orderFrontRegardless()
+        panel.makeKeyAndOrderFront(nil)
+        try await Self.settle(settings.contentView)
+        try XCTSkipUnless(panel.isKeyWindow && !settings.isKeyWindow, "Needs a key panel in a GUI login")
+        let content = try XCTUnwrap(settings.contentView)
+        // Modern header (44), card top inset (6), default row (37), then the first skin.
+        let point = CGPoint(x: 110, y: content.bounds.height - 111)
+        let hit = try XCTUnwrap(content.hitTest(content.superview?.convert(point, from: nil) ?? point))
+        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
+                                                     timestamp: ProcessInfo.processInfo.systemUptime,
+                                                     windowNumber: settings.windowNumber, context: nil,
+                                                     eventNumber: 0, clickCount: 1, pressure: 1))
+        print("[skin-click] hit acceptsFirstMouse=\(hit.acceptsFirstMouse(for: event)), panel key=\(panel.isKeyWindow)")
+        sendMouseClick(at: point, in: settings)
+        try await Self.settle(settings.contentView)
+        XCTAssertEqual(f.state.selectedSkinID, first)
+    }
+
+    /// #238. Time the visible panel with the shipping skins. The selection can already
+    /// be saved while its predecessor is still on screen, so check the mounted view too.
+    func testSkinSwitchTimings() async throws {
+        try await measureSkinSwitches(pickerOpenAtStart: false)
+    }
+
+    func testSkinSwitchTimingsAfterBrowsingPickerOnDefault() async throws {
+        try await measureSkinSwitches(pickerOpenAtStart: true)
+    }
+
+    private func measureSkinSwitches(pickerOpenAtStart: Bool) async throws {
+        let domain = TestPreferences.makeDomain("SkinSwitch")
+        defer { TestPreferences.remove(domain) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        let state = AppState(loadConfig: { nil }, quotaDefaults: defaults,
+                             interfaceStyle: InterfaceStylePreference(domain: domain, rollout: .externalTest))
+        let host = try SkinWebKitFixture.makeHost(in: directory)
+        let library = SkinLibrary(root: directory.appending(path: "library"),
+                                  builtIns: BuiltInSkins.folders(), interface: .current)
+        let panel = SkinPanel(appState: state, library: library, host: host)
+        await panel.refreshList()
+        let root = PanelRootView(layout: ModernPanelLayout())
+            .environment(\.skinPanel, panel).environment(state)
+            .environmentObject(UpdaterViewModel(defaults: defaults))
+        let hosting = NSHostingView(rootView: root)
+        hosting.sizingOptions = []
+        let window = NSWindow(contentRect: CGRect(x: 20, y: 80, width: 520, height: 620),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = hosting
+        window.orderFrontRegardless()
+        defer {
+            panel.layoutWindow = nil
+            panel.panelDidClose()
+            window.orderOut(nil)
+        }
+        var mountedAt: ContinuousClock.Instant?
+        var entryLoadedAt: ContinuousClock.Instant?
+        var loadingObservation: NSKeyValueObservation?
+        panel.layoutWindow = {
+            if panel.stagedSize != nil, let view = panel.mountedViews.first as? WKWebView {
+                mountedAt = .now
+                loadingObservation = view.observe(\.isLoading, options: [.new]) { view, _ in
+                    MainActor.assumeIsolated {
+                        if !view.isLoading { entryLoadedAt = .now }
+                    }
+                }
+            }
+            window.setContentSize(panel.size ?? CGSize(width: 520, height: 620))
+            hosting.layoutSubtreeIfNeeded()
+        }
+        panel.panelWillOpen()
+        try await Self.settle(hosting)
+        XCTAssertTrue(window.isVisible)
+        let picker = NSWindow(contentRect: CGRect(x: 580, y: 80, width: 480, height: 460),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        func browseSkins() {
+            picker.contentViewController = NSHostingController(rootView:
+                SettingsSkinsPage().environment(state).environment(\.skinPanel, panel))
+            picker.makeKeyAndOrderFront(nil)
+        }
+        defer { picker.orderOut(nil) }
+        if pickerOpenAtStart {
+            browseSkins()
+            // The same browsing time on a build with or without picker prewarming.
+            try await Task.sleep(for: .seconds(3))
+        }
+
+        let a = "vibe-usage.minimal", b = "vibe-usage.all-data"
+        func select(_ id: String?, _ label: String, until deadline: ContinuousClock.Instant) async throws -> Bool {
+            loadingObservation?.invalidate()
+            mountedAt = nil
+            entryLoadedAt = nil
+            let spare = panel.spareSurface != nil
+            let start = ContinuousClock.now
+            panel.select(id)
+            repeat {
+                hosting.layoutSubtreeIfNeeded()
+                let displayed = id == nil ? panel.phase == .base && panel.surface == nil
+                    : panel.acceptsPageInput && panel.surface?.view.window === window
+                        && panel.size?.width == (id == a ? 360 : 520)
+                if displayed {
+                    func milliseconds(_ instant: ContinuousClock.Instant?) -> String {
+                        instant.map { String(format: "%.1f", ($0 - start) / .milliseconds(1)) } ?? "—"
+                    }
+                    let swap = ContinuousClock.now
+                    print("[skin-switch] \(label) spare=\(spare) ms: mount=\(milliseconds(mountedAt)) "
+                          + "entryLoaded=\(milliseconds(entryLoadedAt)) swap=\(milliseconds(swap))")
+                    if pickerOpenAtStart { XCTAssertLessThanOrEqual(swap - start, .milliseconds(300), label) }
+                    return true
+                }
+                if let failure = host.failure {
+                    try XCTSkipIf(NSScreen.screens.isEmpty, "No GUI display. WebKit preflight failed: \(failure)")
+                    throw failure
+                }
+                try await Task.sleep(for: .milliseconds(1))
+            } while ContinuousClock.now < deadline
+            print("[skin-switch] \(label) spare=\(spare) no swap within \(ContinuousClock.now - start)")
+            return false
+        }
+        for (id, label) in [(a as String?, pickerOpenAtStart ? "picker default→A" : "cold default→A"),
+                            (b, "spare A→B"), (a, "B→A"),
+                            (nil, "A→default"), (a, "default→A again")] {
+            if id == b { try await Self.wait { panel.spareSurface != nil } }
+            let swapped = try await select(id, label, until: .now + .seconds(15))
+            XCTAssertTrue(swapped, label)
+            if !swapped { return }
+        }
+        // Keep Settings in front for the six 200 ms choices. Its actual page owns the spare demand.
+        if !pickerOpenAtStart { browseSkins() }
+        try await Self.settle(picker.contentView)
+        var completed = 0
+        let start = ContinuousClock.now
+        for (i, id) in [b, a, nil, b, a, b].enumerated() {
+            let next = start + .milliseconds(200 * (i + 1))
+            let swapped = try await select(id, "rapid \(i + 1) → \(id ?? "default")",
+                                           until: i == 5 ? next + .seconds(12) : next)
+            if swapped { completed += 1 }
+            try await Task.sleep(until: next, clock: .continuous)
+        }
+        XCTAssertEqual(completed, 6)
+    }
+
     func testIdleAndConcurrentOpensDeliverTwoViewsAndRenderLocalResources() async throws {
         var creations = 0
         let host = try SkinWebKitFixture.makeHost(in: directory) { _ in creations += 1 }
@@ -137,13 +297,13 @@ final class SkinWebKitTests: XCTestCase {
         panel.select(id)
         try await Self.wait { panel.phase == .ready }
         let prepared = try XCTUnwrap(panel.surface?.view as? WKWebView)
-        XCTAssertFalse(prepared === view)
+        XCTAssertTrue(prepared === view)
         let warmOpen = ContinuousClock.now
         panel.panelWillOpen()
         let warmReady = ContinuousClock.now - warmOpen
         XCTAssertEqual(panel.phase, .ready)
         XCTAssertTrue(panel.surface?.view === prepared)
-        _ = try await Self.receipt(in: prepared, updates: 1)
+        _ = try await Self.receipt(in: prepared, updates: 3)
         print("[skin-open] 预加载后打开：ready \(warmReady)，页面收到首份快照 \(ContinuousClock.now - warmOpen)")
 
         try await Self.wait { panel.spareSurface != nil }

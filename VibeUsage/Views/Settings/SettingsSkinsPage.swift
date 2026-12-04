@@ -116,6 +116,8 @@ struct SettingsSkinsPage: View {
             return true
         } isTargeted: { dropTargeted = $0 }
         // Files edited in Finder since: the reasons under the skins.
+        .onAppear { skinPanel?.skinPickerVisible(true) }
+        .onDisappear { skinPanel?.skinPickerVisible(false) }
         .task { await skinPanel?.refreshList() }
         .alert(
             "要替换已安装的“\(skinPanel?.pendingConflict?.installedName ?? "")”吗？",
@@ -192,6 +194,7 @@ private struct SettingsSkinRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .modifier(SkinRowActivation())
             .disabled(!selectable)
             .opacity(selectable ? 1 : 0.45)
             .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -207,6 +210,16 @@ private struct SettingsSkinRow: View {
                 .padding(.horizontal, theme.isModern ? -8 : 0)
         }
         .onHover { isHovered = $0 }
+    }
+}
+
+private struct SkinRowActivation: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 15, *) {
+            content.allowsWindowActivationEvents(true)
+        } else {
+            content
+        }
     }
 }
 
