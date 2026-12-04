@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// The panel while a skin owns it: the native window background, which
-/// follows the system's light or dark appearance, and over it the skin's web
+/// follows the skin's light or dark appearance, and over it the skin's web
 /// view, hidden until its entry page has loaded so nothing flashes white.
 /// The page paints its own background once shown.
 ///
@@ -44,6 +44,11 @@ struct SkinPanelView: View {
             if let pause { SkinPauseLine(text: pause) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .transformEnvironment(\.colorScheme) { scheme in
+            if let appearance = appState.appearance.windowOverride(for: .skin) {
+                scheme = appearance == .light ? .light : .dark
+            }
+        }
     }
 }
 
@@ -92,29 +97,36 @@ struct SkinFailureNotice: View {
 
     let style: InterfaceStyle
     let retry: () -> Void
+    @Environment(AppState.self) private var appState
+
+    func usesLightPalette(_ appearance: AppearancePreference) -> Bool {
+        let surface: AppearancePreference.Surface = style == .classic ? .classicPanel : .modernPanel
+        return appearance.windowOverride(for: surface) == .light
+    }
 
     var body: some View {
+        let light = usesLightPalette(appState.appearance)
         switch style {
-        case .classic: classic
-        case .modern: modern
+        case .classic: classic(light: light)
+        case .modern: modern(light: light)
         }
     }
 
     /// The classic custom-date bar's container (`ClassicStyleReminderBanner`).
-    private var classic: some View {
+    private func classic(light: Bool) -> some View {
         HStack(spacing: 4) {
             Text(Self.message)
                 .font(.system(size: 12))
-                .foregroundStyle(Color(white: 0.82))
+                .foregroundStyle(Color(white: light ? 0.18 : 0.82))
                 .lineLimit(1)
             Spacer(minLength: 8)
             Button(action: retry) {
                 Text(Self.retryTitle)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.black)
+                    .foregroundStyle(light ? Color.white : .black)
                     .padding(.horizontal, 10)
                     .frame(height: 24)
-                    .background(Color.white)
+                    .background(light ? Color.black : .white)
                     .clipShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -122,26 +134,26 @@ struct SkinFailureNotice: View {
         .padding(.leading, 11)
         .padding(.trailing, 7)
         .padding(.vertical, 7)
-        .background(Color(white: 0.08))
+        .background(Color(white: light ? 0.92 : 0.08))
         .clipShape(RoundedRectangle(cornerRadius: 4))
-        .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(white: 0.14), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(white: light ? 0.86 : 0.14), lineWidth: 1))
     }
 
     /// The switch-back banner's container, with the quota card's 「重试」 chip.
-    private var modern: some View {
+    private func modern(light: Bool) -> some View {
         HStack(spacing: 8) {
             Text(Self.message)
                 .font(ModernTheme.text(13))
-                .foregroundStyle(ModernTheme.secondaryText)
+                .foregroundStyle(light ? Color.black.opacity(0.72) : ModernTheme.secondaryText)
                 .lineLimit(1)
             Spacer(minLength: 0)
             Button(action: retry) {
                 Text(Self.retryTitle)
                     .font(ModernTheme.text(11, .medium))
-                    .foregroundStyle(ModernTheme.text)
+                    .foregroundStyle(light ? Color.black : ModernTheme.text)
                     .padding(.horizontal, 11)
                     .frame(height: 22)
-                    .background(Capsule().fill(ModernTheme.chip))
+                    .background(Capsule().fill(light ? Color.black.opacity(0.08) : ModernTheme.chip))
                     .contentShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -151,7 +163,7 @@ struct SkinFailureNotice: View {
         .frame(height: Self.modernHeight)
         .background(
             RoundedRectangle(cornerRadius: ModernTheme.cardCornerRadius, style: .continuous)
-                .fill(ModernTheme.text.opacity(0.06))
+                .fill(light ? Color(white: 0.94) : ModernTheme.text.opacity(0.06))
         )
     }
 }

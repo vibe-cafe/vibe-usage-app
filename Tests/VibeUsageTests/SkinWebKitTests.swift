@@ -40,6 +40,39 @@ final class SkinWebKitTests: XCTestCase {
         if FileManager.default.fileExists(atPath: directory.path) { try FileManager.default.removeItem(at: directory) }
     }
 
+    func testSkinPageMediaQueryTracksAppearanceEvenInADarkWindow() async throws {
+        let preference = AppearancePreference(appliesToWindows: true)
+        preference.select(.light)
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let page = WKWebView(frame: NSRect(x: 0, y: 0, width: 200, height: 100), configuration: configuration)
+        preference.followSkinAppearance(on: page)
+        let window = NSWindow(contentRect: page.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = page
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        page.loadHTMLString("""
+            <meta name="color-scheme" content="light dark"><script>
+            const query = matchMedia('(prefers-color-scheme: dark)');
+            document.title = 'ready';
+            </script>
+            """, baseURL: nil)
+        do {
+            try await SkinWebKitFixture.waitForTitle("ready", in: page)
+        } catch {
+            XCTFail("The WebContent process did not run the fixture script before the appearance check")
+            return
+        }
+        let initial = try await page.evaluateJavaScript("""
+            query.addEventListener('change', () => { document.title = query.matches ? 'dark' : 'light'; });
+            query.matches
+            """) as? Bool
+        XCTAssertEqual(initial, false)
+        preference.select(.dark)
+        try await SkinWebKitFixture.waitForTitle("dark", in: page)
+    }
+
     func testFirstClickSelectsSkinWhilePanelIsKey() async throws {
         _ = NSApplication.shared
         let f = SkinPanelFixture(linked: false)

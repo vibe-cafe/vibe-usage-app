@@ -610,11 +610,30 @@ final class MenuBarController: NSObject {
         resizePanel()
     }
 
+    private var panelAppearance: NSAppearance? {
+        let surface: AppearancePreference.Surface
+        if appState.skinOwnsPanel {
+            surface = .skin
+        } else {
+            surface = appState.interfaceStyle.current == .classic ? .classicPanel : .modernPanel
+        }
+        return appState.appearance.windowOverride(for: surface)?.appKit
+    }
+
+    private func followPanelAppearance() {
+        withObservationTracking {
+            panel?.appearance = panelAppearance
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.followPanelAppearance() }
+        }
+    }
+
     /// A visible replacement mounts and swaps synchronously. Coalesce ordinary
     /// size changes and read the current size when applying them.
     private func observeSkinSize() {
         withObservationTracking {
             skinPanel?.layoutWindow = { [weak self] in
+                if let self, let panel = self.panel { panel.appearance = self.panelAppearance }
                 self?.resizePanel()
                 self?.panelHost?.layoutSubtreeIfNeeded()
             }
@@ -826,6 +845,7 @@ final class MenuBarController: NSObject {
         }
 
         self.panel = panel
+        followPanelAppearance()
         return panel
     }
 

@@ -40,13 +40,13 @@ final class InterfaceStylePreference {
             environment["VIBE_USAGE_FORCE_INTERFACE_STYLE"]
                 .flatMap(InterfaceStyle.init(rawValue:)).map(Self.forced)
         }
+        #endif
 
         /// XCTest is loaded by every test runner (`swift test`, Xcode),
         /// never by the app.
         static var isTestProcess: Bool {
             NSClassFromString("XCTestCase") != nil
         }
-        #endif
 
         static var current: Self {
             #if DEBUG
@@ -84,6 +84,7 @@ final class InterfaceStylePreference {
         "egressMode", "egressCheckEnabled", "egressRequireLocalProxy",
     ]
     private let defaults: UserDefaults?
+    let appearance: AppearancePreference
     /// A forced (Debug) style can still be switched in memory, so renders and
     /// manual checks see the settings row; nothing is written to preferences.
     private var switchesInMemory = false
@@ -101,15 +102,18 @@ final class InterfaceStylePreference {
     /// The new panel's banner on how to switch back, after 「切换新版」.
     var showsSwitchBackReminder: Bool { current == .modern && switchBackReminderPending }
 
-    init(domain: String? = nil, rollout: Rollout = .current) {
+    init(domain: String? = nil, rollout: Rollout = .current,
+         appliesAppearancePreference: Bool = AppConfig.appliesAppearancePreference) {
         switch rollout {
         case .unreleased:
+            appearance = AppearancePreference(appliesToWindows: appliesAppearancePreference)
             defaults = nil
             current = .classic
             quotaDisplayMode = .used
             return
         #if DEBUG
         case .forced(let style):
+            appearance = AppearancePreference(appliesToWindows: appliesAppearancePreference)
             defaults = nil
             current = style
             quotaDisplayMode = .used
@@ -125,6 +129,16 @@ final class InterfaceStylePreference {
         let domainName = domain ?? Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
         let stored = defaults.persistentDomain(forName: domainName) ?? [:]
         let isUpgrade = rollout == .released && !Self.legacyKeys.isDisjoint(with: stored.keys)
+        // Both migrations use the same pre-write snapshot. A 0.9.x install
+        // may have only its saved interface style, including an explicit modern.
+        if domain == nil && Rollout.isTestProcess {
+            // Release-mode XCTest also keeps its shared appearance in memory.
+            appearance = AppearancePreference(appliesToWindows: appliesAppearancePreference)
+        } else {
+            let appearanceUpgrade = rollout == .released && (isUpgrade || stored[Self.key] != nil)
+            appearance = AppearancePreference(defaults: defaults, stored: stored, isUpgrade: appearanceUpgrade,
+                                              appliesToWindows: appliesAppearancePreference)
+        }
         quotaDisplayMode = (stored[Self.quotaModeKey] as? String).flatMap(QuotaDisplayMode.init(rawValue:)) ?? .used
         if let value = stored[Self.key] as? String, let style = InterfaceStyle(rawValue: value) {
             current = style

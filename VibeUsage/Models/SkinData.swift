@@ -50,7 +50,7 @@ struct SkinData: Encodable, Equatable {
     var activity: Activity
     var quota: [Quota]
 
-    enum Appearance: String, Encodable { case dark, light }
+    typealias Appearance = ResolvedAppearance
 
     struct Meta: Encodable, Equatable {
         var generatedAt: Date

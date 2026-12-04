@@ -47,6 +47,8 @@ struct DiagnosticSummaryTests {
             buildNumber: "40",
             buildKind: "正式版",
             interfaceStyle: .classic,
+            appearance: nil,
+            systemAppearance: .light,
             currentSkin: .defaultPanel,
             osVersion: "macOS 26.1.0",
             architecture: "arm64",
@@ -121,6 +123,23 @@ struct DiagnosticSummaryTests {
     }
 
     // MARK: - Whole report
+
+    @Test func appearanceLineIsLeftOutWhileThePickerIsOff() {
+        #expect(!DiagnosticSummary.render(input()).contains("外观："))
+    }
+
+    @Test func appearanceLineReportsThePreferenceAndResolvesSystemMode() {
+        var fields = input()
+        for (mode, system, expected): (AppearanceMode, ResolvedAppearance, String) in [
+            (.system, .light, "跟随系统（当前浅色）"), (.system, .dark, "跟随系统（当前深色）"),
+            (.light, .dark, "浅色"), (.dark, .light, "深色")
+        ] {
+            fields.appearance = mode
+            fields.systemAppearance = system
+            let lines = DiagnosticSummary.render(fields).components(separatedBy: "\n")
+            #expect(lines.filter { $0.hasPrefix("外观：") } == ["外观：\(expected)"])
+        }
+    }
 
     @Test
     func currentSkinIsLeftOutWhileSkinsAreOff() {

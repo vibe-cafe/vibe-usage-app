@@ -369,7 +369,7 @@ final class SkinPanel {
 
     init(appState: AppState, library: SkinLibrary, host: (any SkinViewHost)? = nil,
          updateVersion: @escaping @MainActor () -> String? = { nil },
-         appearance: @escaping @MainActor () -> SkinData.Appearance = SkinPanel.systemAppearance,
+         appearance: (@MainActor () -> SkinData.Appearance)? = nil,
          loadTimeout: Duration = .seconds(3), heartbeat: Duration = .seconds(1),
          pushInterval: Duration = .milliseconds(250), tickInterval: Duration = .seconds(30),
          pushClock: any Clock<Duration> = ContinuousClock(), notificationCenter: NotificationCenter = .default,
@@ -388,7 +388,7 @@ final class SkinPanel {
         self.revealInFinder = revealInFinder
         activeHost = host
         self.updateVersion = updateVersion
-        self.appearance = appearance
+        self.appearance = appearance ?? { appState.appearance.skinAppearance }
         health = SkinHealth(rules: .init(loadTimeout: loadTimeout, beatInterval: heartbeat))
         self.pushInterval = pushInterval
         self.tickInterval = tickInterval
@@ -412,7 +412,7 @@ final class SkinPanel {
     }
 
     /// The app's own panel: built-in skins, the shared host, Sparkle's offer
-    /// and the system appearance; Settings, Sparkle and quitting for the actions.
+    /// and the skin appearance; Settings, Sparkle and quitting for the actions.
     static func live(appState: AppState, updater: UpdaterViewModel) -> SkinPanel {
         let panel = SkinPanel(
             appState: appState,
@@ -430,9 +430,6 @@ final class SkinPanel {
         panel.kept.append(updater.$availableUpdate.dropFirst().sink { [weak panel] _ in
             Task { @MainActor in panel?.dataDidChange([.app]) }
         })
-        panel.kept.append(NSApplication.shared.observe(\.effectiveAppearance) { [weak panel] _, _ in
-            Task { @MainActor in panel?.dataDidChange([.meta]) }
-        })
         let workspace = NSWorkspace.shared.notificationCenter
         panel.kept.append(workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) {
             [weak panel] _ in Task { @MainActor in panel?.systemWillSleep() }
@@ -441,10 +438,6 @@ final class SkinPanel {
             [weak panel] _ in Task { @MainActor in panel?.systemDidWake() }
         })
         return panel
-    }
-
-    static func systemAppearance() -> SkinData.Appearance {
-        NSApplication.shared.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .dark : .light
     }
 
     /// After launch: list the skins, drop a saved choice that is gone, and
@@ -639,10 +632,8 @@ final class SkinPanel {
         prepareSpareIfIdle()
     }
 
-    /// Something these blocks show changed, such as what the panel cannot
-    /// observe itself: the system appearance (`meta`), Sparkle's offer
-    /// (`app`). Pushed while the panel shows, worked out again at the next
-    /// push either way.
+    /// Explicit invalidation for inputs outside Observation, such as Sparkle's
+    /// offer. Visible panels schedule a push; hidden ones rebuild on open.
     func dataDidChange(_ blocks: Set<Block> = Block.all) {
         for preview in previews.values { preview.dataDidChange(blocks) }
         snapshot.stale.formUnion(blocks)
@@ -788,6 +779,7 @@ final class SkinPanel {
                 // Start with the skin's own viewport even if the window still has the outgoing size.
                 if !isVisible || previousPanel != nil, let pageSize { surface.view.setFrameSize(pageSize) }
                 attach(surface, skin: id, generation: generation)
+                appState.appearance.followSkinAppearance(on: surface.view)
                 if isVisible, previousPanel != nil { layoutWindow?() }
                 try surface.show(package, preview: false)
                 startLoadDeadline(skin: id, generation: generation)

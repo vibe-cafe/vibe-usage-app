@@ -3,6 +3,8 @@ import Foundation
 enum AppConfig {
     static let version = "0.9.4"
     static let interfaceStyleReleased = true
+    /// #244a records the preference. Enable with the appearance picker (#245).
+    static let appliesAppearancePreference = false
     /// Web skins for every channel, or only for users who opt into preview.
     static let skinsReleased = false
     static let skinsPreview = true
