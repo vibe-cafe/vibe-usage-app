@@ -92,6 +92,7 @@ struct ModernQuotaCardBody: View {
 // MARK: - Empty (132f)
 
 struct ModernQuotaEmptyState: View {
+    @Environment(\.modernTheme) private var theme
     let openSettings: () -> Void
 
     /// The title and the way to Settings on the overview rows' first line;
@@ -103,7 +104,7 @@ struct ModernQuotaEmptyState: View {
             // what the card will show (maintainer, 2026-11-27).
             Text("还没有要看的订阅")
                 .font(ModernTheme.text(13, .medium))
-                .foregroundStyle(ModernTheme.text)
+                .foregroundStyle(theme.text)
                 .frame(height: 18)
             Button(action: openSettings) {
                 HStack(spacing: 7) {
@@ -114,7 +115,7 @@ struct ModernQuotaEmptyState: View {
                 }
                 .modernHitArea()
             }
-            .buttonStyle(ModernTextButtonStyle(color: ModernTheme.text))
+            .buttonStyle(ModernTextButtonStyle(color: theme.text))
             .padding(.top, 12)
         }
         .padding(.top, -4)
@@ -136,6 +137,7 @@ extension ProviderRateLimit.Provider {
 /// 「5h 12%」: label in 11, number in 13 medium, the percent sign dimmer
 /// unless the number is colored.
 struct ModernMeterChip: View {
+    @Environment(\.modernTheme) private var theme
     let value: Double
     let mode: QuotaDisplayMode
 
@@ -144,10 +146,10 @@ struct ModernMeterChip: View {
             Text(ModernQuotaFormat.percent(value, mode: mode))
                 .font(ModernTheme.mono(13, .medium))
                 .tracking(-0.26)
-                .foregroundStyle(ModernTheme.text)
+                .foregroundStyle(theme.text)
             Text("%")
                 .font(ModernTheme.mono(13))
-                .foregroundStyle(ModernTheme.tertiaryText)
+                .foregroundStyle(theme.tertiaryText)
         }
         .lineLimit(1)
     }
@@ -161,6 +163,4 @@ enum ModernQuotaWindows {
         if rings.isEmpty { long = row.tightest }
         return (short, long)
     }
-
-    static let hairline = ModernTheme.text.opacity(0.1)
 }

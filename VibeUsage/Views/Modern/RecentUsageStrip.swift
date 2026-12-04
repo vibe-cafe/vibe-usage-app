@@ -84,6 +84,7 @@ struct RecentUsageStripValues: Equatable {
 }
 /// The first line of the expanded details.
 struct ModernDetailsWorkTimeRow: View {
+    @Environment(\.modernTheme) private var theme
     @Environment(AppState.self) private var appState
 
     var body: some View {
@@ -91,11 +92,11 @@ struct ModernDetailsWorkTimeRow: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text("AI 工时")
                 .font(ModernTheme.text(12, .medium))
-                .foregroundStyle(ModernTheme.secondaryText)
+                .foregroundStyle(theme.secondaryText)
             Spacer(minLength: 0)
             Text(summary.map { RecentUsageNumber.duration($0.workSeconds) } ?? "—")
                 .font(ModernTheme.mono(13, .medium))
-                .foregroundStyle(ModernTheme.text)
+                .foregroundStyle(theme.text)
         }
         .frame(height: 20)
     }
@@ -104,6 +105,7 @@ struct ModernDetailsWorkTimeRow: View {
 /// 一排四格（Vercel 统计栏的做法）：四格等宽撑满整行，格子之间一条竖线，整排下面一条细线；
 /// 曲线画的那一格名字亮起来、底下的细线换成一段亮线。
 struct RecentUsageStrip: View {
+    @Environment(\.modernTheme) private var theme
     let numbers: RecentUsageStripValues
     /// 格子之间 16 pt，竖线在正中。
     static let gap: CGFloat = 16
@@ -118,7 +120,7 @@ struct RecentUsageStrip: View {
             ForEach(Array(RecentUsageStripMetric.four.enumerated()), id: \.element) { index, metric in
                 if index > 0 {
                     Rectangle()
-                        .fill(ModernQuotaWindows.hairline)
+                        .fill(theme.hairline)
                         .frame(width: 1, height: RecentUsageStripLayout.stripHeight - Self.dividerInset.top - Self.dividerInset.bottom)
                         .padding(.top, Self.dividerInset.top)
                         .padding(.horizontal, (Self.gap - 1) / 2)
@@ -130,7 +132,7 @@ struct RecentUsageStrip: View {
         }
         .frame(height: RecentUsageStripLayout.stripHeight, alignment: .top)
         .background(alignment: .bottom) {
-            Rectangle().fill(ModernQuotaWindows.hairline).frame(height: 1)
+            Rectangle().fill(theme.hairline).frame(height: 1)
         }
     }
 
@@ -162,6 +164,7 @@ struct RecentUsageStrip: View {
 /// 一格：名字 11 pt 在上，数字在下。点费用、Token、活跃，曲线换成它（已经是它时，费用和 Token 换单位）；
 /// 缓存只是数字，不亮、不能点。
 struct RecentUsageStripCell: View {
+    @Environment(\.modernTheme) private var theme
     @Environment(AppState.self) private var appState
     @Environment(\.recentUsagePreview) private var preview
     let metric: RecentUsageStripMetric
@@ -219,8 +222,9 @@ struct RecentUsageStripCell: View {
             Text(metric.shortName)
                 .font(ModernTheme.text(11))
                 // 比卡片标题（13 pt 半粗、62 %）弱一级：45 %；选中或指着的只亮到 72 %，选中靠底下那段亮线。
-                .foregroundStyle(ModernTheme.text.opacity(isCurve || hovered && clickable
-                                                          ? 0.72 : 0.45))
+                .foregroundStyle(theme.text.opacity(isCurve || hovered && clickable
+                                                          ? (theme == .light ? 0.8 : 0.72)
+                                                          : (theme == .light ? 0.56 : 0.45)))
                 .lineLimit(1)
                 .fixedSize()
                 .frame(height: RecentUsageStripLayout.stripNameHeight)
@@ -242,7 +246,7 @@ struct RecentUsageStripCell: View {
                         }
                 } else {
                     RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(ModernTheme.placeholder)
+                        .fill(theme.placeholder)
                         .frame(width: 56, height: 18)
                         .padding(.bottom, 3)
                         .accessibilityLabel("加载中")
@@ -256,7 +260,7 @@ struct RecentUsageStripCell: View {
         .overlay(alignment: .bottom) {
             // 选中：底下的细线换成一段亮线。
             if isCurve {
-                Rectangle().fill(RecentUsageStyle.ink.opacity(0.92)).frame(height: 1.5)
+                Rectangle().fill(theme.ink.opacity(0.92)).frame(height: 1.5)
             }
         }
         .contentShape(Rectangle())
@@ -266,13 +270,14 @@ struct RecentUsageStripCell: View {
 /// 12-01 大数字的写法，按字号等比缩小：整数细体、字距收紧 6 %；货币符号、小数、单位半个字号，
 /// 符号 50 %、小数和单位 62 %。没有用量时全部 30 %。
 struct RecentUsageStripNumber: View {
+    @Environment(\.modernTheme) private var theme
     let parts: [RecentUsageNumberPart]
     let size: CGFloat
     var isMuted = false
     var row: RecentUsageRow?
 
     private var k: CGFloat { size / 44 }
-    private var small: Font { ModernTheme.figure(Self.smallSize(size)) }
+    private var small: Font { theme.figure(Self.smallSize(size)) }
 
     static func smallSize(_ size: CGFloat) -> CGFloat { max(11, (size / 2).rounded()) }
 
@@ -284,7 +289,7 @@ struct RecentUsageStripNumber: View {
             }
         }
         // 没读到的「—」一律退后，不和读到的数字抢。
-        .foregroundStyle(isDash ? ModernTheme.tertiaryText : isMuted ? ModernTheme.text.opacity(0.3) : ModernTheme.text)
+        .foregroundStyle(isDash ? theme.tertiaryText : isMuted ? theme.mutedFigure : theme.text)
         .lineLimit(1)
         .fixedSize()
         .padding(.leading, -leadingInk)
@@ -298,7 +303,7 @@ struct RecentUsageStripNumber: View {
         guard let first = parts.first else { return 0 }
         guard let char = first.text.first else { return 0 }
         let fontSize = first.role == .integer ? size : Self.smallSize(size)
-        let font = CTFontCreateWithName(ModernTheme.figureFace as CFString, fontSize, nil)
+        let font = CTFontCreateWithName(theme.figureFace as CFString, fontSize, nil)
         var units = Array(String(char).utf16)
         var glyphs = [CGGlyph](repeating: 0, count: units.count)
         guard CTFontGetGlyphsForCharacters(font, &units, &glyphs, units.count) else { return 0 }
@@ -308,12 +313,12 @@ struct RecentUsageStripNumber: View {
     @ViewBuilder
     private func piece(_ part: RecentUsageNumberPart, previous: RecentUsageNumberPart?,
                        next: RecentUsageNumberPart?) -> some View {
-        let secondary = isMuted ? ModernTheme.text.opacity(0.3) : ModernTheme.secondaryText
+        let secondary = isMuted ? theme.mutedFigure : theme.secondaryText
         switch part.role {
         case .symbol:
             Text(part.text)
                 .font(small)
-                .foregroundStyle(isMuted ? ModernTheme.text.opacity(0.3) : ModernTheme.tertiaryText)
+                .foregroundStyle(isMuted ? theme.mutedFigure : theme.tertiaryText)
                 .padding(.trailing, 1)
         case .integer:
             Group {
@@ -323,7 +328,7 @@ struct RecentUsageStripNumber: View {
                     Text(part.text)
                 }
             }
-                .font(ModernTheme.figure(size))
+                .font(theme.figure(size))
                 .tracking(ModernTheme.figureTracking * size)
         case .fraction:
             HStack(alignment: .firstTextBaseline, spacing: 0) {

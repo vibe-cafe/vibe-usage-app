@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Testing
 @testable import VibeUsage
 
@@ -70,13 +71,17 @@ import Testing
     }
 
     @Test(arguments: [InterfaceStyle.classic, .modern])
-    func theFailureNoticeUsesTheDarkBasePanelPaletteAfterALightSkin(style: InterfaceStyle) {
-        let appearance = AppearancePreference(appliesToWindows: true)
-        appearance.select(.light)
-        #expect(appearance.skinAppearance == .light)
-
-        let notice = SkinFailureNotice(style: style, retry: {})
-        #expect(!notice.usesLightPalette(appearance))
+    func failureNoticeFollowsItsNativePanelPalette(style: InterfaceStyle) throws {
+        func render(_ theme: ModernTheme) throws -> Data {
+            let notice = SkinFailureNotice(style: style, retry: {})
+                .environment(\.modernTheme, theme)
+                .frame(width: 480)
+            let image = try #require(ImageRenderer(content: notice).cgImage)
+            return try #require(image.dataProvider?.data) as Data
+        }
+        let light = try render(.light)
+        let dark = try render(.dark)
+        #expect((light == dark) == (style == .classic))
     }
 
     // MARK: Pause line

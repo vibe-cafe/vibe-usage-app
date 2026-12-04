@@ -15,12 +15,56 @@ import Testing
 ///     VIBE_USAGE_RENDER_PANEL=1 swift test --scratch-path .build --filter PanelSnapshotTests/renderScenes
 ///
 /// `VIBE_USAGE_RENDER_SCENES=11-点开详情` renders only those ids;
+/// `VIBE_USAGE_RENDER_PANEL_LIGHT=1` also renders each scene under `浅色/`.
 /// `VIBE_USAGE_SNAPSHOT_DIR` overrides the output directory
 /// (default `.build/screenshots/panel/` in this checkout).
 ///
 /// Nothing real is read: isolated preferences, a fixture config that is never
 /// written, no quota coordinator, no sync.
 struct PanelSnapshotTests {
+    /// A live dashboard beside an independently themed panel in the same window.
+    @Test(arguments: [false, true])
+    @MainActor func panelPaletteTracksAppearanceInPlace(gate: Bool) async throws {
+        let fixture = PanelFixture(.init(id: "appearance"), appliesAppearance: gate)
+        defer { fixture.tearDown() }
+        let preference = fixture.state.appearance
+        preference.select(.system)
+        let pair = HStack(spacing: 0) {
+            PanelRootView(layout: ModernPanelLayout())
+            ModernPanelView().environment(\.modernTheme, .light)
+        }.environment(fixture.state).environmentObject(fixture.updater)
+        let host = OffscreenHost(pair, size: CGSize(width: 2 * ModernTheme.panelWidth, height: 620))
+        let menu = fixture.state.modernPanel.filterMenu
+        menu.open(.time)
+        menu.customDraft = (RecentUsageFixtures.now, RecentUsageFixtures.now)
+
+        func check(dashboardIsLight: Bool) async throws {
+            try await host.settle()
+            let pixels = try #require(NSBitmapImageRep(data: host.png(scale: 2)))
+            for (x, light) in [(10, dashboardIsLight), (1050, true)] {
+                let color = try #require(pixels.colorAt(x: x, y: 32)?.usingColorSpace(.sRGB))
+                let red = color.redComponent
+                #expect(color.alphaComponent > 0.99)
+                #expect(light ? red > 0.85 : red < 0.15, "At x=\(x), red=\(red), expected light=\(light)")
+            }
+            // Both panels have the custom-date menu open. Already-mounted AppKit
+            // fields must also change ink when the SwiftUI environment changes.
+            let fields = host.dateFields
+            #expect(fields.count == 4)
+            let darkInk = fields.filter { ($0.textColor.usingColorSpace(.sRGB)?.redComponent ?? 1) < 0.2 }
+            #expect(darkInk.count == (dashboardIsLight ? 4 : 2))
+        }
+
+        preference.updateSystem(try #require(NSAppearance(named: .aqua)))
+        try await check(dashboardIsLight: gate)
+        preference.updateSystem(try #require(NSAppearance(named: .darkAqua)))
+        try await check(dashboardIsLight: false)
+        preference.select(.light)
+        try await check(dashboardIsLight: gate)
+        preference.select(.dark)
+        try await check(dashboardIsLight: false)
+    }
+
     @Test(.enabled(if: PanelSnapshot.isEnabled))
     @MainActor func quotaSectionResizesAnOpenPanel() async throws {
         let fixture = PanelFixture(PanelScene(id: "quota-section-toggle", title: "订阅配额开关"))
@@ -142,6 +186,13 @@ struct PanelSnapshotTests {
         let bundle = try #require(PanelTestResources.bundle)
         #expect(AppFonts.register(from: bundle) == AppFonts.fileNames)
         let directory = PanelSnapshot.outputDirectory
+        try await renderScenes(theme: .dark, to: directory)
+        if ProcessInfo.processInfo.environment["VIBE_USAGE_RENDER_PANEL_LIGHT"] == "1" {
+            try await renderScenes(theme: .light, to: directory.appendingPathComponent("浅色", isDirectory: true))
+        }
+    }
+
+    @MainActor private func renderScenes(theme: ModernTheme, to directory: URL) async throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
         let wanted = ProcessInfo.processInfo.environment["VIBE_USAGE_RENDER_SCENES"]
@@ -156,7 +207,7 @@ struct PanelSnapshotTests {
             defer { fixture.tearDown() }
             try await fixture.prepare()
             let png = try await PanelSnapshot.render(fixture: fixture, maxHeight: scene.maxHeight,
-                                                     scrolledToEnd: scene.scrolledToEnd)
+                                                     scrolledToEnd: scene.scrolledToEnd, theme: theme)
             let url = directory.appendingPathComponent("\(scene.id).png")
             try png.write(to: url)
             print("[panel-snapshot] \(scene.id) \(scene.title) → \(url.path)")
@@ -516,7 +567,7 @@ final class PanelFixture {
     private let defaults: UserDefaults
     private let suite: String
 
-    init(_ scene: PanelScene, now: Date = Date()) {
+    init(_ scene: PanelScene, now: Date = Date(), appliesAppearance: Bool = AppConfig.appliesAppearancePreference) {
         self.scene = scene
         // A domain in a temporary folder, not ~/Library/Preferences (#126).
         suite = TestPreferences.makeDomain("PanelSnapshot")
@@ -564,7 +615,8 @@ final class PanelFixture {
             // Its own preference domain with the external-test rollout (a
             // fresh domain starts on the new panel, in Debug and Release)
             // unless the scene names another (`styleRollout`).
-            interfaceStyle: InterfaceStylePreference(domain: suite, rollout: scene.styleRollout),
+            interfaceStyle: InterfaceStylePreference(domain: suite, rollout: scene.styleRollout,
+                                                     appliesAppearancePreference: appliesAppearance),
             deviceLinkService: .fixture(scene.signIn)
         )
         state.initializeQuotaProducts()
@@ -755,8 +807,9 @@ enum PanelSnapshot {
     /// number `MenuBarController` would size the window to), then draws it at
     /// that height with the window's 16 pt corners and shadow.
     static func render(fixture: PanelFixture, maxHeight: CGFloat, scrolledToEnd: Bool = false,
-                       scale: CGFloat = 2) async throws -> Data {
-        let host = try await panelHost(fixture: fixture, maxHeight: maxHeight)
+                       scale: CGFloat = 2, theme: ModernTheme = .dark) async throws -> Data {
+        let host = try await panelHost(fixture: fixture, maxHeight: maxHeight, theme: theme,
+                                       appearance: theme == .light ? .aqua : .darkAqua)
         if scrolledToEnd {
             host.scrollToEnd()
             try await host.settle()
@@ -766,8 +819,7 @@ enum PanelSnapshot {
 
     static func renderCostPeriodSwitch(fixture: PanelFixture, appearance: NSAppearance.Name) async throws
         -> (before: Data, after: Data) {
-        // The host follows the requested appearance. The panel itself pins
-        // its dark palette in both appearances, as it does on screen.
+        // Exercise the gate-closed dark panel in both host appearances.
         let reported = HeightBox()
         let host = try await panelHost(fixture: fixture, maxHeight: .infinity, appearance: appearance) {
             reported.value = $0
@@ -784,7 +836,7 @@ enum PanelSnapshot {
     }
 
     private static func panelHost(
-        fixture: PanelFixture, maxHeight: CGFloat,
+        fixture: PanelFixture, maxHeight: CGFloat, theme: ModernTheme = .dark,
         appearance: NSAppearance.Name = .darkAqua,
         onPreferredHeightChange: @escaping (CGFloat) -> Void = { _ in }
     ) async throws -> OffscreenHost<some View> {
@@ -792,6 +844,7 @@ enum PanelSnapshot {
         preview.now = RecentUsageFixtures.now
         let reported = HeightBox()
         let measuring = ModernPanelView(maxHeight: maxHeight) { reported.value = $0 }
+            .environment(\.modernTheme, theme)
             .environment(fixture.state)
             .environment(\.displayScale, 2)
             .environment(\.recentUsagePreview, preview)
@@ -806,6 +859,7 @@ enum PanelSnapshot {
         let height = try #require(reported.value)
 
         let framed = ModernPanelView(maxHeight: maxHeight, onPreferredHeightChange: onPreferredHeightChange)
+            .environment(\.modernTheme, theme)
             .environment(fixture.state)
             .environment(\.displayScale, 2)
             .environment(\.recentUsagePreview, preview)
@@ -815,9 +869,9 @@ enum PanelSnapshot {
             .clipShape(RoundedRectangle(cornerRadius: ModernTheme.panelCornerRadius, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: ModernTheme.panelCornerRadius, style: .continuous)
-                    .stroke(Color.black.opacity(0.5), lineWidth: 1)
+                    .stroke(theme == .light ? theme.text.opacity(0.1) : Color.black.opacity(0.5), lineWidth: 1)
             )
-            .shadow(color: .black.opacity(0.28), radius: 16, y: 12)
+            .shadow(color: .black.opacity(theme == .light ? 0.14 : 0.28), radius: 16, y: 12)
             .padding(margin)
             .background(board)
         let size = CGSize(width: ModernTheme.panelWidth + 2 * margin, height: height + 2 * margin)
@@ -852,7 +906,7 @@ enum PanelSnapshot {
                 grid
             }
         }
-        .background(ModernTheme.panel)
+        .background(ModernTheme.dark.panel)
         .environment(\.colorScheme, .dark)
         .environment(fixture.state)
         .padding(margin)
@@ -910,6 +964,14 @@ private final class OffscreenHost<Content: View> {
         host.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(30))
         host.layoutSubtreeIfNeeded()
+    }
+
+    var dateFields: [NSDatePicker] {
+        func collect(in view: NSView) -> [NSDatePicker] {
+            if let picker = view as? NSDatePicker { return [picker] }
+            return view.subviews.flatMap { collect(in: $0) }
+        }
+        return collect(in: host)
     }
 
     /// Scrolls the panel's middle (the one `NSScrollView`) to its end.

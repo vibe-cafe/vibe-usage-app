@@ -5,6 +5,7 @@ import SwiftUI
 /// 「Vibe Usage」 (with 「发现更新」 when Sparkle found one) on the left;
 /// 「网页版 ↗」「排行榜 ↗」 (they open the website) and 「设置」 on the right.
 struct ModernHeaderBar: View {
+    @Environment(\.modernTheme) private var theme
     @Environment(AppState.self) private var appState
     let hasUpdate: Bool
     let checkForUpdates: () -> Void
@@ -15,7 +16,7 @@ struct ModernHeaderBar: View {
             Text(AppConfig.displayName)
                 .font(ModernTheme.text(13, .semibold))
                 .tracking(-0.13)
-                .foregroundStyle(ModernTheme.text)
+                .foregroundStyle(theme.text)
             if hasUpdate {
                 Button(action: checkForUpdates) {
                     HStack(spacing: 4) {
@@ -24,11 +25,11 @@ struct ModernHeaderBar: View {
                         Text("发现更新")
                             .font(ModernTheme.text(11, .medium))
                     }
-                    .foregroundStyle(ModernTheme.text)
+                    .foregroundStyle(theme.text)
                     .padding(.leading, 6)
                     .padding(.trailing, 8)
                     .frame(height: 18)
-                    .background(Capsule().fill(ModernTheme.chip))
+                    .background(Capsule().fill(theme.chip))
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -41,7 +42,7 @@ struct ModernHeaderBar: View {
                 Button(action: openSettings) {
                     Text("设置").modernHitArea()
                 }
-                .buttonStyle(ModernTextButtonStyle(color: ModernTheme.secondaryText))
+                .buttonStyle(ModernTextButtonStyle(color: theme.secondaryText))
             }
             .font(ModernTheme.text(13))
         }
@@ -63,32 +64,33 @@ struct ModernHeaderBar: View {
             }
             .modernHitArea()
         }
-        .buttonStyle(ModernTextButtonStyle(color: ModernTheme.secondaryText))
+        .buttonStyle(ModernTextButtonStyle(color: theme.secondaryText))
     }
 }
 
 // MARK: - Filter menu lamp
 
 struct ModernLamp: View {
+    @Environment(\.modernTheme) private var theme
     let isOn: Bool
 
     var body: some View {
         ZStack {
             Circle()
-                .fill(ModernTheme.well)
+                .fill(theme.well)
                 .overlay(
                     // `inset 0 1px 2px rgba(0,0,0,.8)`
                     Circle()
-                        .stroke(Color.black.opacity(0.8), lineWidth: 2)
+                        .stroke(theme == .light ? theme.text.opacity(0.22) : .black.opacity(0.8), lineWidth: 2)
                         .blur(radius: 1)
                         .offset(y: 1)
                         .clipShape(Circle())
                 )
-                .shadow(color: .white.opacity(0.06), radius: 0, x: 0, y: 1)
+                .shadow(color: .white.opacity(theme == .light ? 0.9 : 0.06), radius: 0, x: 0, y: 1)
             Circle()
-                .fill(isOn ? ModernTheme.lampOn : ModernTheme.lampOff)
+                .fill(isOn ? theme.lampOn : theme.lampOff)
                 .frame(width: 6, height: 6)
-                .shadow(color: isOn ? ModernTheme.text.opacity(0.75) : .clear, radius: 2.5)
+                .shadow(color: isOn && theme == .dark ? theme.text.opacity(0.75) : .clear, radius: 2.5)
         }
         .frame(width: 12, height: 12)
     }
@@ -96,6 +98,7 @@ struct ModernLamp: View {
 
 // MARK: - Footer (136c–136j)
 struct ModernFooterBar: View {
+    @Environment(\.modernTheme) private var theme
     @Environment(AppState.self) private var appState
 
     var body: some View {
@@ -105,7 +108,7 @@ struct ModernFooterBar: View {
             if appState.isConfigured {
                 ModernSyncButton()
                 Rectangle()
-                    .fill(ModernTheme.separator)
+                    .fill(theme.separator)
                     .frame(width: 1, height: 12)
                     .padding(.horizontal, 10)
             }
@@ -118,12 +121,12 @@ struct ModernFooterBar: View {
                     .frame(width: 12, height: 12)
                     .modernHitArea()
             }
-            .buttonStyle(ModernIconButtonStyle(color: ModernTheme.secondaryText))
+            .buttonStyle(ModernIconButtonStyle(color: theme.secondaryText))
             .help("退出 \(AppConfig.displayName)")
             .accessibilityLabel("退出 \(AppConfig.displayName)")
         }
         .font(ModernTheme.text(11))
-        .foregroundStyle(ModernTheme.secondaryText)
+        .foregroundStyle(theme.secondaryText)
         .frame(height: 18)
         .padding(.vertical, 10)
         .padding(.horizontal, ModernTheme.textInset)
@@ -162,6 +165,7 @@ enum ModernSyncLabel: Equatable {
 /// 「同步用量」: runs the usage sync only. Quotas have their own button on
 /// the 订阅配额 card.
 struct ModernSyncButton: View {
+    @Environment(\.modernTheme) private var theme
     @Environment(AppState.self) private var appState
 
     var body: some View {
@@ -177,7 +181,7 @@ struct ModernSyncButton: View {
             } label: {
                 content(label).modernHitArea()
             }
-            .buttonStyle(ModernTextButtonStyle(color: ModernTheme.secondaryText))
+            .buttonStyle(ModernTextButtonStyle(color: theme.secondaryText))
             .disabled(label == .syncing)
             .help(help(label))
         }
@@ -193,9 +197,9 @@ struct ModernSyncButton: View {
             case .failed(let reason, _):
                 Image(systemName: "exclamationmark.circle")
                     .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(ModernTheme.red)
+                    .foregroundStyle(theme.red)
                     .frame(width: 12, height: 12)
-                Text("同步出错").foregroundStyle(ModernTheme.strongText).fixedSize()
+                Text("同步出错").foregroundStyle(theme.strongText).fixedSize()
                 // Only the reason gives way when it is long; the full message
                 // is the tooltip.
                 if !reason.isEmpty {
@@ -203,7 +207,7 @@ struct ModernSyncButton: View {
                 }
                 Text("重试")
                     .font(ModernTheme.text(11, .medium))
-                    .foregroundStyle(ModernTheme.text)
+                    .foregroundStyle(theme.text)
                     .padding(.leading, 2)
                     .fixedSize()
             case .synced(let number, let text):
@@ -237,6 +241,7 @@ struct ModernSyncButton: View {
 /// The angle comes from the clock, not from a repeating implicit animation,
 /// which would also animate the spinner's position when it appears.
 struct ModernSpinner: View {
+    @Environment(\.modernTheme) private var theme
     @Environment(AppState.self) private var appState
     var size: CGFloat
     @State private var start = Date()
@@ -247,10 +252,10 @@ struct ModernSpinner: View {
         TimelineView(appState.panelSpinnerSchedule) { context in
             let turns = context.date.timeIntervalSince(start) / 0.9
             ZStack {
-                Circle().stroke(ModernTheme.text.opacity(0.18), lineWidth: lineWidth)
+                Circle().stroke(theme.text.opacity(0.18), lineWidth: lineWidth)
                 Circle()
                     .trim(from: 0, to: 0.25)
-                    .stroke(ModernTheme.text, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                    .stroke(theme.text, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                     .rotationEffect(.degrees(-90 + turns.truncatingRemainder(dividingBy: 1) * 360))
             }
             .padding(inset)
@@ -274,19 +279,21 @@ typealias ModernIconButtonStyle = ModernTextButtonStyle
 /// The one button that matters on its card (「登录并链接数据」, 「重新登录」):
 /// dark 13 pt label on a 26 pt capsule in the text color.
 struct ModernPrimaryButtonStyle: ButtonStyle {
+    @Environment(\.modernTheme) private var theme
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(ModernTheme.text(13, .semibold))
-            .foregroundStyle(ModernTheme.prominentLabel)
+            .foregroundStyle(theme.prominentLabel)
             .padding(.horizontal, 13)
             .frame(height: 26)
-            .background(Capsule().fill(ModernTheme.text))
+            .background(Capsule().fill(theme.text))
             .contentShape(Capsule())
             .opacity(configuration.isPressed ? 0.8 : 1)
     }
 }
 
 private struct ModernHoverLabel: View {
+    @Environment(\.modernTheme) private var theme
     let configuration: ButtonStyleConfiguration
     let color: Color
     @Environment(\.isEnabled) private var isEnabled
@@ -294,7 +301,7 @@ private struct ModernHoverLabel: View {
 
     var body: some View {
         configuration.label
-            .foregroundStyle(isHovered && isEnabled ? ModernTheme.text : color)
+            .foregroundStyle(isHovered && isEnabled ? theme.text : color)
             .opacity(configuration.isPressed ? 0.7 : 1)
             .onHover { isHovered = $0 }
     }

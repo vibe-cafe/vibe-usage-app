@@ -74,7 +74,7 @@ struct InterfaceStyleTests {
             let preference = AppearancePreference(appliesToWindows: enabled)
             preference.select(.light)
             #expect(preference.windowOverride(for: .classicPanel) == (enabled ? .dark : nil))
-            #expect(preference.windowOverride(for: .modernPanel) == (enabled ? .dark : nil))
+            #expect(preference.windowOverride(for: .modernPanel) == (enabled ? .light : nil))
             #expect(preference.windowOverride(for: .skin) == (enabled ? .light : nil))
             #expect(preference.windowOverride(for: .settings) == .dark)
         }
