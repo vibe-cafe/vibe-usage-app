@@ -45,6 +45,8 @@ struct SettingsThemeTests {
         style.select(.modern)
         try await check(.modern)
         style.appearance.select(.light)
+        // Synchronous too: with the switch off a stored light choice must not reach the theme.
+        #expect(style.settingsTheme.appearance == (gate ? .light : .dark))
         try await check(gate ? .modernLight : .modern)
     }
 
