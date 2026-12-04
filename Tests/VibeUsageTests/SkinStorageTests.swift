@@ -293,8 +293,8 @@ final class TemporaryFolder {
     deinit { try? FileManager.default.removeItem(at: url) }
 }
 
-/// A skin panel for the 皮肤 page's management and the small store: a
-/// temporary library whose Trash is a folder, a temporary store, the
+/// A skin panel for management in 外观 → 自定义皮肤 and the small store:
+/// a temporary library whose Trash is a folder, a temporary store, the
 /// template, a Finder that only records, and a stand-in host and view.
 @MainActor
 final class SkinManageFixture {

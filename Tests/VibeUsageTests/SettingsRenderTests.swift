@@ -56,6 +56,62 @@ struct SettingsRenderTests {
         #expect(login.isAvailable)
     }
 
+    @Test(arguments: [InterfaceStyle.classic, .modern])
+    func appearanceButtonsSwitchTheModeAndPanel(style: InterfaceStyle) async throws {
+        _ = NSApplication.shared
+        let f = SkinPanelFixture(style: style, linked: false, appliesAppearancePreference: true)
+        defer { f.clean() }
+        await f.panel.refreshList()
+        // Host the production controls directly so the off-screen scroll view does not virtualize its AX children.
+        let controls = VStack {
+            AppearanceChoices(preference: f.state.appearance)
+            SettingsPanelTabs(panel: f.panel)
+        }
+        .environment(\.settingsTheme, SettingsTheme.of(style))
+        .environment(\.accessibilityEnabled, true)
+        let host = NSHostingView(rootView: controls)
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 520, height: 800),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+
+        func button(_ label: String, in element: AnyObject) -> AnyObject? {
+            if element.accessibilityRole?() == .button,
+               element.accessibilityLabel?() == label || element.accessibilityTitle?() == label {
+                return element
+            }
+            for child in element.accessibilityChildren?() ?? [] {
+                if let match = button(label, in: child as AnyObject) { return match }
+            }
+            return nil
+        }
+        func control(_ label: String) async throws -> AnyObject {
+            host.layoutSubtreeIfNeeded()
+            _ = host.accessibilityChildren()
+            try await Task.sleep(for: .milliseconds(50))
+            host.displayIfNeeded()
+            return try #require(button(label, in: host), "Missing accessibility button: \(label)")
+        }
+
+        for (label, mode) in [("浅色", AppearanceMode.light), ("深色", .dark), ("跟随系统", .system)] {
+            let choice = try await control(label)
+            #expect(choice.accessibilityPerformPress?() == true)
+            let selected = try await control(label)
+            #expect(selected.isAccessibilitySelected?() == true)
+            #expect(f.state.appearance.mode == mode)
+        }
+        let custom = try await control("自定义皮肤")
+        #expect(custom.accessibilityPerformPress?() == true)
+        let selected = try await control("自定义皮肤")
+        #expect(selected.isAccessibilitySelected?() == true)
+        #expect(f.state.selectedSkinID == BuiltInSkins.minimalID)
+        let native = try await control("原生面板")
+        #expect(native.accessibilityPerformPress?() == true)
+        let restored = try await control("原生面板")
+        #expect(restored.isAccessibilitySelected?() == true)
+        #expect(f.state.selectedSkinID == nil)
+    }
+
     @Test(.enabled(if: outputDirectory != nil))
     func renderEveryPageInBothStyles() async throws {
         let directory = URL(fileURLWithPath: Self.outputDirectory!, isDirectory: true)
@@ -175,11 +231,11 @@ struct SettingsRenderState: Sendable {
     var zCodeKey = false
     var cursor: CursorFixture = .signedOut
     var warnings = false
-    var styleRow = false
+    var appearancePicker = false
     var showTokens = false
     /// Opens the egress menu once laid out (modern; classic draws the system pop-up).
     var menuOpen = false
-    /// Web skins switched on (the 皮肤 page in the sidebar), in this state.
+    /// The skin picker is available in this state.
     var skins: SkinsFixture?
     var apply: (@MainActor @Sendable (SettingsModel, AppState) -> Void)?
 
@@ -187,7 +243,7 @@ struct SettingsRenderState: Sendable {
     /// The default panel chosen; the draft chosen with a fixture that timed
     /// out; the host check failed; two imported skins, one of them chosen
     /// (#196); an imported skin whose files broke and a failed import.
-    enum SkinsFixture: Sendable { case listed, chosen, unsupported, imported, failed }
+    enum SkinsFixture: Sendable { case listed, unsupported, imported, failed }
 
     static let all: [SettingsRenderState] = [
         // 通用 (138a, 139)
@@ -199,19 +255,15 @@ struct SettingsRenderState: Sendable {
         .init(name: "general-usage-both", page: .general, showTokens: true) { _, appState in
             appState.isConfigured = true
         },
-        .init(name: "general-style-row", page: .general, styleRow: true),
-        .init(name: "general-quota-used", page: .general, styleRow: true) { _, state in
-            state.interfaceStyle.quotaDisplayMode = .used
-        },
-        .init(name: "general-quota-remaining", page: .general, styleRow: true) { _, state in
-            state.interfaceStyle.quotaDisplayMode = .remaining
-        },
-        // 皮肤 (#192)
-        .init(name: "skins", page: .skins, skins: .listed),
-        .init(name: "skins-chosen", page: .skins, skins: .chosen),
-        .init(name: "skins-unsupported", page: .skins, skins: .unsupported),
-        .init(name: "skins-imported", page: .skins, height: 520, skins: .imported),
-        .init(name: "skins-failed", page: .skins, height: 520, skins: .failed),
+        .init(name: "appearance", page: .appearance),
+        .init(name: "appearance-native", page: .appearance, skins: .listed),
+        .init(name: "appearance-skins", page: .appearance, height: 550, skins: .imported),
+        .init(name: "appearance-picker", page: .appearance, appearancePicker: true),
+        .init(name: "appearance-native-picker", page: .appearance, appearancePicker: true, skins: .listed),
+        .init(name: "appearance-skins-picker", page: .appearance, height: 710, appearancePicker: true, skins: .imported),
+        .init(name: "appearance-first-screen", page: .appearance, appearancePicker: true, skins: .imported),
+        .init(name: "appearance-unsupported", page: .appearance, height: 540, skins: .unsupported),
+        .init(name: "appearance-failed", page: .appearance, height: 580, skins: .failed),
         // 订阅配额 (138b, 138f, 140)
         .init(name: "quotas", page: .quotas, height: 560),
         .init(name: "quotas-zcode", page: .quotas, height: 600, expanded: [.zCode]),
@@ -384,11 +436,8 @@ final class SettingsRenderFixture {
         )
         login.load()
 
-        // Classic without the style row is today's release build (choice not
-        // offered); a forced style offers the row and switches in memory.
-        let rollout: InterfaceStylePreference.Rollout =
-            style == .classic && !state.styleRow ? .unreleased : .forced(style)
-        let preference = InterfaceStylePreference(rollout: rollout)
+        let preference = InterfaceStylePreference(rollout: .forced(style), appliesAppearancePreference: state.appearancePicker)
+        if state.appearancePicker { preference.appearance.select(.dark) }
 
         let detected = Set(Self.order).subtracting([.opencodeGo])
         appState = AppState(
@@ -413,7 +462,7 @@ final class SettingsRenderFixture {
         model.apiKeyDisplay = "未配置"
         if state.skins != nil {
             let library = SkinLibrary(root: skinRoot.appending(path: "Library"),
-                                      builtIns: BuiltInSkins.folders(includingFixtures: true), interface: .current)
+                                      builtIns: BuiltInSkins.folders(includingFixtures: false), interface: .current)
             skinPanel = SkinPanel(appState: appState, library: library, host: skinHost,
                                   appearance: { .dark }, loadTimeout: .milliseconds(1))
         } else {
@@ -431,15 +480,10 @@ final class SettingsRenderFixture {
         if let skinPanel {
             await skinPanel.refreshList()
             switch state.skins {
-            case .chosen:
-                skinPanel.select(BuiltInSkins.fixtures.keys.sorted().last)
-                skinPanel.panelWillOpen()
-                for _ in 0..<200 where skinPanel.problems.isEmpty { try? await Task.sleep(nanoseconds: 2_000_000) }
-                skinPanel.panelDidClose()
-                skinPanel.select("vibe-usage.minimal")
             case .unsupported:
                 skinHost.failure = .ruleProbe
                 for _ in 0..<200 where !skinPanel.unsupported { try? await Task.sleep(nanoseconds: 2_000_000) }
+                skinPanel.selectAppearanceTab(.skins)
             case .imported:
                 await skinPanel.importSkin(at: skinSource("Night", name: "夜间", author: "Lin", version: "1.2.0"))
                 await skinPanel.importSkin(at: skinSource("Bars", name: "长条额度", author: "Hogan", version: "0.3.0"))
@@ -449,6 +493,7 @@ final class SettingsRenderFixture {
                 await skinPanel.importSkin(at: night)
                 try? FileManager.default.removeItem(at: await skinPanel.library.folder(for: "Night").appending(path: "index.html"))
                 await skinPanel.refreshList()
+                skinPanel.selectAppearanceTab(.skins)
                 let broken = skinRoot.appending(path: "Download/Broken")
                 try? FileManager.default.createDirectory(at: broken, withIntermediateDirectories: true)
                 await skinPanel.importDroppedSkins([broken, night])

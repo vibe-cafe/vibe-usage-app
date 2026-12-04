@@ -3,12 +3,10 @@ import ServiceManagement
 
 // MARK: - Pages and navigation
 
-/// The sidebar pages, in the order the maintainer set on 2026-11-19
-/// (「常规、订阅配额、数据同步、数据目录（高级）、关于」, 常规 later renamed 通用),
-/// with 皮肤 after 通用 while web skins are switched on (#192).
+/// The six sidebar pages, in display order.
 enum SettingsPage: String, CaseIterable, Identifiable {
     case general
-    case skins
+    case appearance
     case quotas
     case sync
     case directories
@@ -16,15 +14,10 @@ enum SettingsPage: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    /// The sidebar: every page, 皮肤 only while web skins are switched on.
-    static func sidebar(skins: Bool) -> [SettingsPage] {
-        allCases.filter { $0 != .skins || skins }
-    }
-
     var title: String {
         switch self {
         case .general: "通用"
-        case .skins: "皮肤"
+        case .appearance: "外观"
         case .quotas: "订阅配额"
         case .sync: "数据同步"
         case .directories: "数据目录"
@@ -35,7 +28,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     var systemImage: String {
         switch self {
         case .general: "menubar.rectangle"
-        case .skins: "paintbrush"
+        case .appearance: "circle.lefthalf.filled"
         case .quotas: "gauge.open.with.lines.needle.33percent"
         case .sync: "arrow.2.circlepath"
         case .directories: "folder"
@@ -50,8 +43,8 @@ enum SettingsDestination: Equatable {
     case standard
     /// The panel's gear (no product) or a grey product tab (that product).
     case quotas(focus: ProviderRateLimit.Provider?)
-    /// The new panel's switch-back banner (#113): 通用, where 「界面样式」 is.
-    case general
+    /// Frozen skin interface v1 destination.
+    case skins
     /// A skin's `openSettings` (#197): any page, such as 数据同步 to link.
     case page(SettingsPage)
 }
@@ -68,9 +61,11 @@ final class SettingsNavigation {
     /// Product rows open in the 订阅配额 table.
     var expandedProviders: Set<ProviderRateLimit.Provider> = []
 
-    func open(_ destination: SettingsDestination, zCodeKeyConfigured: Bool, cursorNeedsSignIn: Bool = false) {
-        if destination == .general {
-            page = .general
+    func open(_ destination: SettingsDestination, zCodeKeyConfigured: Bool, cursorNeedsSignIn: Bool = false,
+              skinPanel: SkinPanel? = nil) {
+        if destination == .skins {
+            page = .appearance
+            skinPanel?.selectAppearanceTab(.skins)
             return
         }
         if case .page(let target) = destination {

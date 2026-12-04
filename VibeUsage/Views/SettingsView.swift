@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The Settings window: a sidebar of five pages (six with 皮肤), the chosen page on the
+/// The Settings window: a sidebar of six pages, the chosen page on the
 /// right. 700 × 460 and dark only (finalized design, 2026-11-20). Each page
 /// scrolls on its own when it is taller than the window; the sidebar never
 /// moves. One set of pages in two looks (`SettingsTheme`), following the
@@ -62,7 +62,6 @@ struct SettingsWindowContent: View {
         .onChange(of: navigation.page) { _, _ in menu.close() }
         .onChange(of: skinPanel == nil) { _, closed in
             guard closed else { return }
-            if navigation.page == .skins { navigation.page = .general }
             model.clearSkinDiagnosticSummary()
         }
     }
@@ -71,7 +70,7 @@ struct SettingsWindowContent: View {
     private var page: some View {
         switch navigation.page {
         case .general: SettingsGeneralPage()
-        case .skins: SettingsSkinsPage()
+        case .appearance: SettingsAppearancePage()
         case .quotas: SettingsQuotaPage()
         case .sync: SettingsSyncPage()
         case .directories: SettingsDirectoriesPage()
@@ -109,11 +108,10 @@ struct SettingsSidebar: View {
     @Environment(AppState.self) private var appState
     @Environment(SettingsNavigation.self) private var navigation
     @Environment(\.settingsTheme) private var theme
-    @Environment(\.skinPanel) private var skinPanel
 
     var body: some View {
         VStack(alignment: .leading, spacing: theme.isModern ? 2 : 1) {
-            ForEach(SettingsPage.sidebar(skins: skinPanel != nil)) { page in
+            ForEach(SettingsPage.allCases) { page in
                 item(page)
             }
             Spacer(minLength: 0)

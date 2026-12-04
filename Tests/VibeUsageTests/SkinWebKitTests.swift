@@ -79,14 +79,17 @@ final class SkinWebKitTests: XCTestCase {
         defer { f.clean() }
         await f.panel.refreshList()
         let first = try XCTUnwrap(f.panel.skins.first?.id)
-        let page = SettingsSkinsPage().environment(f.state).environment(\.skinPanel, f.panel)
+        f.panel.selectAppearanceTab(.skins)
+        let other = try XCTUnwrap(f.panel.skins.first { $0.id != first }?.id)
+        f.panel.select(other)
+        let page = SettingsAppearancePage().environment(f.state).environment(\.skinPanel, f.panel)
             .environment(\.settingsTheme, .modern)
-        let settings = NSWindow(contentRect: CGRect(x: 40, y: 160, width: 440, height: 460),
+        let settings = NSWindow(contentRect: CGRect(x: 40, y: 160, width: 520, height: 460),
                                 styleMask: [.titled], backing: .buffered, defer: false)
         let controller = NSHostingController(rootView: page)
         controller.sizingOptions = []
         settings.contentViewController = controller
-        settings.setContentSize(CGSize(width: 440, height: 460))
+        settings.setContentSize(CGSize(width: 520, height: 460))
         let panel = PopoverPanel(contentRect: CGRect(x: 520, y: 160, width: 200, height: 100),
                                  styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         defer {
@@ -98,9 +101,9 @@ final class SkinWebKitTests: XCTestCase {
         try await Self.settle(settings.contentView)
         try XCTSkipUnless(panel.isKeyWindow && !settings.isKeyWindow, "Needs a key panel in a GUI login")
         let content = try XCTUnwrap(settings.contentView)
-        // Modern header (44) and card inset (6), then rows 37 and 49 pt high.
-        let defaultTop: CGFloat = 50
-        let skinTop: CGFloat = 87
+        // Header, section title, shared quota card, card gap, upper inset and tab row.
+        let tabTop: CGFloat = 44 + 40 + 49 + 8 + 6
+        let skinTop = tabTop + 37
         let menuX = content.bounds.width - 12 - 16 - 11
         let besideMenuX = menuX - 13
         func click(x: CGFloat, down: CGFloat) async throws {
@@ -110,18 +113,16 @@ final class SkinWebKitTests: XCTestCase {
 
         // The first event still starts with the panel key, at the row's top edge.
         for (x, y) in [(110, skinTop + 2), (110, skinTop + 47), (besideMenuX, skinTop + 25)] {
-            f.panel.select(nil)
+            f.panel.select(other)
             try await click(x: x, down: y)
             XCTAssertEqual(f.state.selectedSkinID, first, "Skin row at (\(x), \(y))")
         }
-        for (x, y) in [(110, defaultTop + 2), (110, defaultTop + 35),
-                       (besideMenuX, defaultTop + 19), (menuX, defaultTop + 19)] {
-            f.panel.select(first)
-            try await click(x: x, down: y)
-            XCTAssertNil(f.state.selectedSkinID, "Default row at (\(x), \(y))")
-        }
+        try await click(x: 65, down: tabTop + 19)
+        XCTAssertNil(f.state.selectedSkinID)
+        try await click(x: 150, down: tabTop + 19)
+        XCTAssertEqual(f.state.selectedSkinID, first)
 
-        f.panel.select(nil)
+        f.panel.select(other)
         let menuOpened = expectation(description: "The skin's native menu opened")
         let tracking = NotificationCenter.default.addObserver(
             forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main
@@ -133,7 +134,7 @@ final class SkinWebKitTests: XCTestCase {
         defer { NotificationCenter.default.removeObserver(tracking) }
         try await click(x: menuX, down: skinTop + 25)
         await fulfillment(of: [menuOpened], timeout: 1)
-        XCTAssertNil(f.state.selectedSkinID, "Opening the menu must keep the default panel selected")
+        XCTAssertEqual(f.state.selectedSkinID, other, "Opening the menu must keep the selection")
     }
 
     /// #238. Time the visible panel with the shipping skins. The selection can already
@@ -193,17 +194,19 @@ final class SkinWebKitTests: XCTestCase {
                               styleMask: [.titled], backing: .buffered, defer: false)
         func browseSkins() {
             picker.contentViewController = NSHostingController(rootView:
-                SettingsSkinsPage().environment(state).environment(\.skinPanel, panel))
+                SettingsAppearancePage().environment(state).environment(\.skinPanel, panel))
             picker.makeKeyAndOrderFront(nil)
         }
         defer { picker.orderOut(nil) }
         if pickerOpenAtStart {
             browseSkins()
-            // The same browsing time on a build with or without picker prewarming.
+            // Browsing Appearance on the native tab must leave the first choice cold.
             try await Task.sleep(for: .seconds(3))
+            XCTAssertNil(panel.spareSurface)
         }
 
         let a = "vibe-usage.minimal", b = "vibe-usage.all-data"
+        var hasShownSkin = false
         func select(_ id: String?, _ label: String, until deadline: ContinuousClock.Instant) async throws -> Bool {
             loadingObservation?.invalidate()
             mountedAt = nil
@@ -223,7 +226,10 @@ final class SkinWebKitTests: XCTestCase {
                     let swap = ContinuousClock.now
                     print("[skin-switch] \(label) spare=\(spare) ms: mount=\(milliseconds(mountedAt)) "
                           + "entryLoaded=\(milliseconds(entryLoadedAt)) swap=\(milliseconds(swap))")
-                    if pickerOpenAtStart { XCTAssertLessThanOrEqual(swap - start, .milliseconds(300), label) }
+                    if pickerOpenAtStart && hasShownSkin {
+                        XCTAssertLessThanOrEqual(swap - start, .milliseconds(300), label)
+                    }
+                    hasShownSkin = true
                     return true
                 }
                 if let failure = host.failure {
@@ -1053,13 +1059,13 @@ final class SkinWebKitTests: XCTestCase {
         settings.skins = SkinFeature(panel: panel)
         defer { settings.skins = SkinFeature(); panel.closePreview("sample") }
         let updater = UpdaterViewModel()
-        settings.show(appState: f.state, updaterViewModel: updater, destination: .page(.skins))
+        settings.show(appState: f.state, updaterViewModel: updater, destination: .skins)
         // Activation and key status arrive as AppKit events.
         try await HandTestEvents.wait(for: .seconds(5)) { NSApp.keyWindow != nil }
         let settingsWindow = try XCTUnwrap(NSApp.keyWindow)
         defer { if settingsWindow.isVisible { settingsWindow.close() } }
         NSWorkspace.shared.activateFileViewerSelecting([source])
-        print("把 Finder 选中的文件夹拖进皮肤页，点 ⋯ → 预览。再用 ⋯ → 在 Finder 中显示，关闭设置，用编辑器删掉已安装副本 pages/index.html 的 throw 行，保存，再点回预览。")
+        print("把 Finder 选中的文件夹拖进「外观 → 自定义皮肤」，点 ⋯ → 预览。再用 ⋯ → 在 Finder 中显示，关闭设置，用编辑器删掉已安装副本 pages/index.html 的 throw 行，保存，再点回预览。")
         fflush(nil)
         try await HandTestEvents.wait(for: .seconds(180)) {
             panel.previews["sample"]?.issues.contains { $0.kind == .script } == true
@@ -1073,7 +1079,7 @@ final class SkinWebKitTests: XCTestCase {
         menu.presentPanel(for: .activation)
         XCTAssertFalse(ActivationCoordinator.shared.canPresentDashboard(for: .reopen))
         XCTAssertTrue(preview.surface?.view.window?.isKeyWindow == true)
-        XCTAssertNil(f.state.selectedSkinID)
+        XCTAssertEqual(f.state.selectedSkinID, BuiltInSkins.minimalID)
     }
 
     /// #195, the real heartbeat: it runs in a world of its own but on the

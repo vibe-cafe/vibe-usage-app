@@ -336,9 +336,23 @@ final class AppState {
     /// The saved skin choice, in the app's preferences.
     static let selectedSkinKey = "selectedSkinID"
 
+    private static let lastSkinKey = "lastSelectedSkinID"
+
+    var lastSkinID: String? { quotaDefaults.string(forKey: Self.lastSkinKey) }
+
+    /// Removing an installed skin also retires any preference pointing to it,
+    /// including a selection suspended by the channel or host.
+    func forgetRemovedSkin(_ id: String) {
+        for key in [Self.selectedSkinKey, Self.lastSkinKey] where quotaDefaults.string(forKey: key) == id {
+            quotaDefaults.removeObject(forKey: key)
+        }
+    }
+
     /// Restore before launch initialization or when the channel enables skins.
     func restoreSkinSelection() {
-        applySkinSelection(quotaDefaults.string(forKey: Self.selectedSkinKey), refreshVisiblePanel: false)
+        let saved = quotaDefaults.string(forKey: Self.selectedSkinKey)
+        if let saved, lastSkinID != saved { quotaDefaults.set(saved, forKey: Self.lastSkinKey) }
+        applySkinSelection(saved, refreshVisiblePanel: false)
     }
 
     /// Selecting a skin preserves the base style and period. A report for a
@@ -348,8 +362,12 @@ final class AppState {
     /// the next launch.
     func selectSkin(_ id: String?, remember: Bool = true) {
         if remember {
-            if let id { quotaDefaults.set(id, forKey: Self.selectedSkinKey) }
-            else { quotaDefaults.removeObject(forKey: Self.selectedSkinKey) }
+            if let id {
+                quotaDefaults.set(id, forKey: Self.lastSkinKey)
+                quotaDefaults.set(id, forKey: Self.selectedSkinKey)
+            } else {
+                quotaDefaults.removeObject(forKey: Self.selectedSkinKey)
+            }
         }
         applySkinSelection(id, refreshVisiblePanel: true)
     }

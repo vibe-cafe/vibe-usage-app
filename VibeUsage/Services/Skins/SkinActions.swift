@@ -11,8 +11,8 @@ enum SkinAction: Equatable {
     case syncUsage
     /// nil: every enabled subscription (概览's 「刷新额度」).
     case refreshQuotas(ProviderRateLimit.Provider?)
-    /// nil: the window's current page, like the panel's 「设置」.
-    case openSettings(SettingsPage?)
+    /// No page argument opens the standard destination.
+    case openSettings(SettingsDestination)
     case checkForUpdates
     case quit
     /// `vibeUsage.storage.get(key)` (#196).
@@ -97,9 +97,11 @@ enum SkinAction: Equatable {
             }
             return .success(.refreshQuotas(provider))
         case .openSettings:
-            if none { return .success(.openSettings(nil)) }
-            guard let id = fields?["page"] as? String, let page = SettingsPage(rawValue: id) else { return .failure(.invalidArgs) }
-            return .success(.openSettings(page))
+            if none { return .success(.openSettings(.standard)) }
+            guard let id = fields?["page"] as? String else { return .failure(.invalidArgs) }
+            if id == "skins" { return .success(.openSettings(.skins)) }
+            guard let page = SettingsPage(rawValue: id) else { return .failure(.invalidArgs) }
+            return .success(.openSettings(.page(page)))
         case .storageGet:
             guard let key = fields?["key"] as? String else { return .failure(.invalidArgs) }
             return .success(.storageGet(key: key))

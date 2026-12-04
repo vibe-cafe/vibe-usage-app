@@ -51,7 +51,7 @@ struct SkinHealth {
         /// The package failed validation when loaded (its own short reason).
         case package(String)
 
-        /// What the 皮肤 page shows under the skin.
+        /// What 外观 → 自定义皮肤 shows under the skin.
         var text: String {
             switch self {
             case .loadTimedOut: "加载超时"

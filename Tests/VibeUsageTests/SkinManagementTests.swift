@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import VibeUsage
 
-/// #196: what the 皮肤 page's buttons, drop and menus do, on temporary
+/// #196: what the 自定义皮肤 tab's buttons, drop and menus do, on temporary
 /// folders (the Trash is a folder, Finder only records): import and why it
 /// failed, the same-id question, copies, deleting the selected skin, a new
 /// skin from the template, the installed copy in Finder, a broken skin's
@@ -157,7 +157,7 @@ struct SkinManagementTests {
         await f.panel.deleteSkin("sample")
         #expect(f.panel.phase == .base && f.panel.surface == nil && f.panel.size == nil)
         #expect(surface.onPageEvent == nil)
-        #expect(f.state.selectedSkinID == nil)
+        #expect(f.state.selectedSkinID == nil && f.panel.appearanceTab == .native)
         #expect(f.defaults.string(forKey: AppState.selectedSkinKey) == nil, "the default panel after a relaunch too")
         #expect(!f.panel.skins.contains { $0.id == "sample" })
         #expect(f.panel.manageError == nil)
@@ -165,6 +165,10 @@ struct SkinManagementTests {
         #expect(FileManager.default.fileExists(atPath: f.trash.appending(path: "测试皮肤/Package/manifest.json").path))
         #expect(f.storage.get("n", skin: "sample", scope: f.state.accountFingerprint) == nil)
         #expect((try? FileManager.default.contentsOfDirectory(atPath: f.storage.root.path))?.isEmpty ?? true)
+
+        #expect(f.state.lastSkinID == nil)
+        f.panel.selectAppearanceTab(.skins)
+        #expect(f.state.selectedSkinID == BuiltInSkins.minimalID)
 
         // A skin that is not selected leaves the choice alone.
         await f.panel.importSkin(at: try f.source("Other", manifest: ["id": "other", "name": "另一个"]))

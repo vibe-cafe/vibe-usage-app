@@ -7,15 +7,15 @@ import XCTest
 final class SettingsSkinRowTests: XCTestCase {
     func testSelectionLabelCoversTheRow() async throws {
         for theme in [SettingsTheme.classic, .modern] {
-            try await assertSelectionLabelCoversTheRow(in: theme, hasMenu: false)
-            try await assertSelectionLabelCoversTheRow(in: theme, hasMenu: true)
+            try await assertSelectionLabelCoversTheRow(in: theme, selected: false)
+            try await assertSelectionLabelCoversTheRow(in: theme, selected: true)
         }
     }
 
-    private func assertSelectionLabelCoversTheRow(in theme: SettingsTheme, hasMenu: Bool) async throws {
+    private func assertSelectionLabelCoversTheRow(in theme: SettingsTheme, selected: Bool) async throws {
         let row = SettingsSkinRow(
-            title: hasMenu ? "极简" : "默认面板", caption: hasMenu ? "Vibe Usage · 1" : nil,
-            isSelected: !hasMenu, menu: hasMenu ? [.duplicate] : nil, select: {}
+            title: "极简", caption: "Vibe Usage · 1",
+            isSelected: selected, menu: [.duplicate], choose: { _ in }, select: {}
         )
         var labelFrame: CGRect?
         let width: CGFloat = 380
@@ -31,7 +31,7 @@ final class SettingsSkinRowTests: XCTestCase {
         }
 
         let frame = try XCTUnwrap(labelFrame)
-        let height = (hasMenu ? theme.tallRowHeight : theme.rowHeight) + (theme.isModern ? 1 : 0)
+        let height = theme.tallRowHeight + (theme.isModern ? 1 : 0)
         let besideMenu = width - theme.rowTrailing - 22 - 2
         let context = "\(theme.style), \(row.title), actual label \(frame)"
         XCTAssertEqual(host.fittingSize.height, height, accuracy: 0.5, context)
@@ -40,10 +40,6 @@ final class SettingsSkinRowTests: XCTestCase {
         XCTAssertTrue(frame.contains(CGPoint(x: width / 2, y: 2)), "Top: \(context)")
         XCTAssertTrue(frame.contains(CGPoint(x: width / 2, y: height - 2)), "Bottom: \(context)")
         XCTAssertTrue(frame.contains(CGPoint(x: besideMenu, y: height / 2)), "Beside menu: \(context)")
-        if !hasMenu {
-            XCTAssertTrue(frame.contains(CGPoint(x: width - theme.rowTrailing - 11, y: height / 2)),
-                          "Placeholder: \(context)")
-        }
     }
 
     private struct LabelFrameStyle: ButtonStyle {
