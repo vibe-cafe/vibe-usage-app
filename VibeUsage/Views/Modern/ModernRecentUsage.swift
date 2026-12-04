@@ -623,10 +623,10 @@ private struct RecentUsageCurve: View {
             fill.addLine(to: CGPoint(x: last.x, y: size.height))
             fill.addLine(to: CGPoint(x: first.x, y: size.height))
             fill.closeSubpath()
-            let top = points.map(\.y).min() ?? 0
+            let highestY = points.map(\.y).min() ?? 0
             context.fill(fill, with: .linearGradient(
                 Gradient(colors: [RecentUsageStyle.fillTop, RecentUsageStyle.fillBottom]),
-                startPoint: CGPoint(x: 0, y: top), endPoint: CGPoint(x: 0, y: size.height)
+                startPoint: CGPoint(x: 0, y: highestY), endPoint: CGPoint(x: 0, y: size.height)
             ))
             context.stroke(line, with: .color(RecentUsageStyle.ink.opacity(0.92)),
                            style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
