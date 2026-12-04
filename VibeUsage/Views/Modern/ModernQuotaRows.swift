@@ -251,12 +251,13 @@ struct ModernQuotaRow: View {
         }
         switch attention(for: row) {
         case .alert: parts.append("需要留意")
-        case .paused where !windows.isEmpty: parts.append("读取已暂停")
+        case .paused where !windows.isEmpty: parts.append(row.stateTitle ?? "读取已暂停")
         case .stale:
             parts.append("显示上次读取的额度")
             if let reason = row.stateTitle { parts.append(reason) }
         default: break
         }
+        if let source = row.sourceNote { parts.append(source) }
         return parts.joined(separator: "，")
     }
     /// 浮层里的几段：读取停了写原因；否则每个快了的额度一段，Fable 这类没有条的也算。
@@ -321,9 +322,15 @@ struct ModernQuotaRow: View {
         if !row.rows.isEmpty && row.readState != .normal { return .stale }
         return row.tone == .neutral ? nil : .alert
     }
+    /// 行图标上的角标：一个数字都没有的行，原因已经写在条的位置，图标上不再挂角标（定稿）。
+    /// 「其余 N 个」的汇总角标仍用 `attention(for:)`，收起时要看得出里面有一家暂停了。
+    static func tileAttention(for row: QuotaSubscriptionDisplay) -> Attention? {
+        row.rowWindows.isEmpty ? nil : attention(for: row)
+    }
+
     private var appNameCell: some View {
         HStack(alignment: .center, spacing: 9) {
-            ModernQuotaAppTile(attention: Self.attention(for: row)) {
+            ModernQuotaAppTile(attention: Self.tileAttention(for: row)) {
                 ProviderGlyph(provider: row.provider, size: QuotaRowLayout.appGlyph).foregroundStyle(ModernTheme.strongText)
             }
             .anchorPreference(key: ModernQuotaBadgeAnchorKey.self, value: .bounds) { [row.provider: $0] }
@@ -458,6 +465,15 @@ struct ModernQuotaMeter: View {
 }
 struct ModernQuotaRemainder: View {
     let remainder: QuotaOverviewDisplay.Remainder
+
+    /// 读屏：数量，加上收起的几家里有没有要留意的、读取暂停的。
+    static func accessibilityLabel(for remainder: QuotaOverviewDisplay.Remainder) -> String {
+        let attentions = remainder.hiddenRows.compactMap(ModernQuotaRow.attention(for:))
+        var parts = ["其余 \(remainder.providers.count) 个订阅"]
+        if attentions.contains(.alert) { parts.append("其中有需要留意的") }
+        if attentions.contains(.paused) { parts.append("其中有读取已暂停的") }
+        return parts.joined(separator: "，")
+    }
     var expanded = false
     var badgeHover: (Bool) -> Void = { _ in }
     var tap: () -> Void = {}
@@ -504,7 +520,7 @@ struct ModernQuotaRemainder: View {
         }
         .buttonStyle(.plain)
         .onHover { badgeHover($0 && !expanded) }
-        .accessibilityLabel("其余 \(remainder.providers.count) 个订阅")
+        .accessibilityLabel(Self.accessibilityLabel(for: remainder))
         .accessibilityValue(expanded ? "已展开" : "已收起")
     }
 }

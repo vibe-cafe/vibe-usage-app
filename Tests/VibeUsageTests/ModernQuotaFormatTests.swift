@@ -197,6 +197,14 @@ struct ModernQuotaFormatTests {
         let cold = QuotaPanelDisplay(snapshots: [], enabled: [.cursor], selected: nil, now: now, refreshing: [.cursor])
         let row = try #require(cold.detail)
         #expect(row.showsSkeleton && ModernQuotaRow.attention(for: row) == nil)
+        // The row icon drops the badge when the row has no figures: the full reason sits where the gauges go.
+        let tiles: [(PanelQuotas, ProviderRateLimit.Provider, ModernQuotaRow.Attention?)] = [
+            (.codexPausedEmpty, .codex, nil), (.codexPausedKept, .codex, .paused), (.design, .codex, .alert),
+        ]
+        for (fixture, provider, expected) in tiles {
+            let snapshot = try #require(fixture.snapshots(now: now).first { $0.provider == provider })
+            #expect(try ModernQuotaRow.tileAttention(for: overviewRow(snapshot)) == expected)
+        }
     }
 
     @Test func popoversSeparateFailureDetailsAndSources() throws {
@@ -206,7 +214,7 @@ struct ModernQuotaFormatTests {
             (.codexPausedEmpty, .codex, "网络出口在中国大陆，已暂停读取", nil, nil),
             (.claudePolicy, .claudeCode, QuotaStatusText.policyBlocksReading, nil, nil),
             (.cursorReadFailed, .cursor, "暂时读不到额度", "读取超时", nil),
-            (.kimiIncompatible, .kimiCode, "暂时读不到额度", "配额 CLI 版本不兼容，请联网后点「重试」更新 CLI", nil),
+            (.kimiIncompatible, .kimiCode, "暂时读不到额度", "配额 CLI 版本不兼容", nil),
         ]
         for (fixture, provider, title, detail, source) in examples {
             let snapshot = try #require(fixture.snapshots(now: now).first { $0.provider == provider })
@@ -235,7 +243,7 @@ struct ModernQuotaFormatTests {
             #expect(ModernQuotaRow.accessibilityLabel(for: row) == expected)
         }
         quota.liveFailure = .egressRegionUnsupported("CN")
-        #expect(try ModernQuotaRow.accessibilityLabel(for: overviewRow(quota)).contains("读取已暂停"))
+        #expect(try ModernQuotaRow.accessibilityLabel(for: overviewRow(quota)).contains("网络出口在中国大陆，已暂停读取"))
         quota.status = .noData
         #expect(try ModernQuotaRow.accessibilityLabel(for: overviewRow(quota)) == "OpenCode Go，Pro，网络出口在中国大陆，已暂停读取")
         quota.status = .retryableError

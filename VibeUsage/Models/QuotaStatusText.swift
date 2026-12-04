@@ -128,7 +128,7 @@ enum QuotaStatusText {
         case .cliRuntimeMissing: return "缺少 Node.js"
         case .cliFailed: return "配额 CLI 出错"
         case .cliUnrecognizedOutput: return "配额 CLI 输出无法识别"
-        case .cliSchemaMismatch: return "配额 CLI 版本不兼容，请联网后点「重试」更新 CLI"
+        case .cliSchemaMismatch: return "配额 CLI 版本不兼容"
         case .cliNoResult: return "配额 CLI 没有返回结果"
         case .cliReportedFailure: return "实时读取失败"
         case let .egressRegionUnsupported(region): return "网络出口\(egressPlace(region))，已暂停读取"
