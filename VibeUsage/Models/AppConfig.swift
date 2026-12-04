@@ -1,7 +1,7 @@
 import Foundation
 
 enum AppConfig {
-    static let version = "0.9.3"
+    static let version = "0.9.4"
     static let interfaceStyleReleased = true
     /// Web skins for every channel, or only for users who opt into preview.
     static let skinsReleased = false
