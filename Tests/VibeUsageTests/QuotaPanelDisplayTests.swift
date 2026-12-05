@@ -32,14 +32,14 @@ struct QuotaPanelDisplayTests {
         ]
     }
 
-    @Test func fiveSubscriptionsAsIn132c() {
+    @Test func fiveSubscriptionsShowTheFirstThreeInSettingsOrder() {
         let order: [Provider] = [.cursor, .codex, .claudeCode, .kimiCode, .grok]
         let normalKimi = snapshot(.kimiCode, window(71, 5 * hours, due: 34), window(60, 168 * hours, due: 52))
         let panel = QuotaPanelDisplay(snapshots: fixtures.filter { $0.provider != .kimiCode } + [normalKimi],
                                      enabled: order, selected: nil, now: now)
         #expect(panel.buttons.map(\.provider) == order)
-        #expect(panel.overview.rows.map(\.provider) == [.codex, .claudeCode, .cursor])
-        #expect(panel.overview.rows.map(\.comment) == ["超额 17%", "超额 8%", "进度正常"])
+        #expect(panel.overview.rows.map(\.provider) == [.cursor, .codex, .claudeCode])
+        #expect(panel.overview.rows.map(\.comment) == ["进度正常", "超额 17%", "超额 8%"])
         #expect(panel.overview.total == 5)
         #expect(panel.overview.nearlyEmpty == 1)
         #expect(panel.overview.fast == 1)
@@ -49,19 +49,27 @@ struct QuotaPanelDisplayTests {
         #expect(panel.overview.remainder?.tone == .neutral)
     }
 
-    @Test func eightSubscriptionsAsIn132d() {
-        let order: [Provider] = [.cursor, .kimiCode, .codex, .antigravity, .grok, .claudeCode, .opencodeGo, .zCode]
+    @Test func eightSubscriptionsKeepHiddenAlertsInSettingsOrder() {
+        let order: [Provider] = [.cursor, .kimiCode, .codex, .grok, .claudeCode, .antigravity, .opencodeGo, .zCode]
         let panel = QuotaPanelDisplay(snapshots: fixtures, enabled: order, selected: nil, now: now)
         #expect(panel.buttons.map(\.provider) == order)
-        #expect(panel.overview.rows.map(\.provider) == [.codex, .antigravity, .kimiCode])
-        #expect(panel.overview.rows.map(\.comment) == ["超额 17%", "超额 13%", "超额 12%"])
+        #expect(panel.overview.rows.map(\.provider) == [.cursor, .kimiCode, .codex])
+        #expect(panel.overview.rows.map(\.comment) == ["进度正常", "超额 12%", "超额 17%"])
         #expect(panel.overview.attentionCount == 4)
         #expect(panel.overview.total == 8)
         #expect(panel.overview.nearlyEmpty == 2)
         #expect(panel.overview.fast == 2)
-        #expect(panel.overview.remainder?.providers == [.claudeCode, .cursor, .grok, .opencodeGo, .zCode])
-        #expect(panel.overview.remainder?.summary == "1 个超额")
-        #expect(panel.overview.remainder?.tone == .amber)
+        #expect(panel.overview.remainder?.providers == [.grok, .claudeCode, .antigravity, .opencodeGo, .zCode])
+        #expect(panel.overview.remainder?.summary == "1 个快用完 · 1 个超额")
+        #expect(panel.overview.remainder?.tone == .red)
+    }
+
+    @Test func foldedToneIncludesAnAmberRowAfterANeutralRow() throws {
+        let order: [Provider] = [.cursor, .codex, .kimiCode, .grok, .claudeCode]
+        let panel = QuotaPanelDisplay(snapshots: fixtures, enabled: order, selected: nil, now: now)
+        let remainder = try #require(panel.overview.remainder)
+        #expect(remainder.hiddenRows.map(\.tone) == [.neutral, .amber])
+        #expect(remainder.tone == .amber)
     }
 
     private func panel(_ snapshot: ProviderRateLimit, models: [RateLimitMeter] = []) -> QuotaPanelDisplay {
@@ -335,9 +343,9 @@ struct QuotaPanelDisplayTests {
         let order: [Provider] = [.grok, .claudeCode, .cursor, .codex]
         let overview = display(order, selecting: .zCode)
         #expect(overview.detail == nil && overview.usageProvider == nil)
-        #expect(overview.overview.rows.map(\.provider) == [.codex, .claudeCode, .grok, .cursor])
+        #expect(overview.overview.rows.map(\.provider) == order)
         #expect(overview.overview.remainder == nil && overview.buttons.map(\.provider) == order)
-        #expect(display([.grok, .codex]).overview.rows.map(\.provider) == [.codex, .grok])
+        #expect(display([.grok, .codex]).overview.rows.map(\.provider) == [.grok, .codex])
         #expect(overview.refreshTargets == order)
         let selected = display(order, selecting: .cursor)
         #expect(selected.detail?.provider == .cursor && selected.usageProvider == .cursor)
@@ -502,12 +510,13 @@ struct QuotaPanelDisplayTests {
         let missing = ProviderRateLimit(provider: .grok, status: .noData, liveFailure: .credentialsNotFound)
         let readings = red.map { snapshot($0, .init(utilization: 99), nil) } + [amber, missing]
         for includeAmber in [false, true] {
-            let order = [.grok] + (includeAmber ? [.claudeCode] : []) + red
+            let hiddenOrder: [Provider] = [.grok] + (includeAmber ? [.claudeCode] : []) + Array(red.suffix(2))
+            let order = Array(red.prefix(3)) + hiddenOrder
             let panel = QuotaPanelDisplay(snapshots: readings, enabled: order, selected: nil, now: now)
             let hidden = try #require(panel.overview.remainder)
-            #expect(hidden.providers == Array(red.suffix(2)) + (includeAmber ? [.claudeCode] : []) + [.grok])
+            #expect(hidden.providers == hiddenOrder)
             #expect(hidden.summary == (includeAmber ? "2 个快用完 · 1 个超额" : "2 个快用完"))
-            #expect(hidden.tone == .red && panel.buttons.first?.showsWhiteDot == true)
+            #expect(hidden.tone == .red && hidden.hiddenRows.first?.showsWhiteDot == true)
         }
     }
 

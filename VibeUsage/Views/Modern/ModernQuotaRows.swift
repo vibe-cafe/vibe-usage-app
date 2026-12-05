@@ -478,6 +478,13 @@ struct ModernQuotaRemainder: View {
         if attentions.contains(.stale) { parts.append("其中有显示上次读取额度的") }
         return parts.joined(separator: "，")
     }
+
+    /// Any alert takes priority. Otherwise show the first badge in Settings order.
+    var badgeAttention: ModernQuotaRow.Attention? {
+        let attentions = remainder.hiddenRows.compactMap(ModernQuotaRow.attention(for:))
+        return attentions.contains(.alert) ? .alert : attentions.first
+    }
+
     var expanded = false
     var badgeHover: (Bool) -> Void = { _ in }
     var tap: () -> Void = {}
@@ -498,7 +505,7 @@ struct ModernQuotaRemainder: View {
                 HStack(spacing: 6) {
                     ModernDisclosureChevron(expanded: expanded)
                     countText
-                    if !expanded, let attention = remainder.hiddenRows.compactMap(ModernQuotaRow.attention(for:)).first {
+                    if !expanded, let attention = badgeAttention {
                         ModernCornerBadge(attention: attention, ring: .clear)
                     }
                     Spacer(minLength: 0)
