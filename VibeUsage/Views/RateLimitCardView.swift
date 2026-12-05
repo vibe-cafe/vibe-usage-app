@@ -4,12 +4,8 @@ import AppKit
 /// Subscription quota section: a product tab strip over a horizontal row of
 /// 240pt cards (two per screen), a single card widening to fill the row.
 ///
-/// The strip is the row's index in both directions — clicking a tab scrolls the
-/// row to that product, and scrolling the row activates the tab of the card
-/// that reached the leading edge. The strip lists the whole catalog (enabled
-/// products first in their brand colors, monitoring-off ones after them
-/// desaturated, then the settings icon), and the row renders exactly that list
-/// in that order, so every tab has somewhere to jump to.
+/// Clicking an enabled tab selects it and scrolls its card into view. A manual
+/// scroll selects the nearest leading card, or the last card at the right edge.
 struct RateLimitCardView: View {
     @Environment(AppState.self) private var appState
 
@@ -31,9 +27,6 @@ struct RateLimitCardView: View {
         providerCount == 1 ? loneCardWidth : cardWidth
     }
 
-    /// Scroll coordinate space for the leading-edge check.
-    private static let cardSpace = "quota-card-row"
-
     /// Scroll-target id for a card.
     ///
     /// Namespaced on purpose: the tab strip's `ForEach` already gives every tab
@@ -45,41 +38,23 @@ struct RateLimitCardView: View {
         "quota-card-\(provider.rawValue)"
     }
 
-    /// True while a tab click is scrolling the row.
-    ///
-    /// The leading-edge sync below writes whichever card sits nearest the edge
-    /// into `selectedQuotaTab`. During the click's own animation that is an
-    /// intermediate card, so it re-rendered the strip mid-flight and the row
-    /// looked like it had not travelled to the product that was clicked. The
-    /// reverse direction must not fight the click that caused the scroll.
-    @State private var isTabScrollInFlight = false
-
     var body: some View {
         ScrollViewReader { proxy in
             VStack(alignment: .leading, spacing: 8) {
                 QuotaTabStripView(activeProvider: appState.selectedQuotaTab) { provider in
                     appState.selectQuotaTab(provider)
-                    isTabScrollInFlight = true
                     withAnimation(.easeInOut(duration: 0.18)) {
                         proxy.scrollTo(Self.cardID(provider), anchor: .leading)
-                    } completion: {
-                        isTabScrollInFlight = false
                     }
                 }
                 cardRow
-                    .coordinateSpace(name: Self.cardSpace)
             }
-            // Restore the last-viewed product as the leading card.
-            .onAppear {
-                guard appState.quotaTabOrder.contains(appState.selectedQuotaTab) else { return }
-                proxy.scrollTo(Self.cardID(appState.selectedQuotaTab), anchor: .leading)
-            }
-            .onPreferenceChange(QuotaCardOffsetPreferenceKey.self) { offsets in
-                guard !isTabScrollInFlight else { return }
-                guard let leading = offsets.min(by: { abs($0.value) < abs($1.value) })?.key else {
-                    return
-                }
-                Task { @MainActor in appState.selectQuotaTab(leading) }
+            .onChange(of: appState.quotaCardProviders, initial: true) { _, providers in
+                guard let first = providers.first else { return }
+                let selected = appState.selectedQuotaTab
+                let target = providers.contains(selected) ? selected : first
+                appState.selectQuotaTab(target)
+                proxy.scrollTo(Self.cardID(target), anchor: .leading)
             }
         }
     }
@@ -114,20 +89,29 @@ struct RateLimitCardView: View {
                                 // resolves by view id, and a bare `provider` here
                                 // collides with the identically-identified tab.
                                 .id(Self.cardID(provider))
-                                .background(
-                                    GeometryReader { geometry in
-                                        Color.clear.preference(
-                                            key: QuotaCardOffsetPreferenceKey.self,
-                                            value: [provider: geometry
-                                                .frame(in: .named(Self.cardSpace)).minX]
-                                        )
-                                    }
-                                )
                         }
                     }
                 }
+                .background {
+                    QuotaCardScrollObserver(onScroll: selectTabAfterUserScroll)
+                        .allowsHitTesting(false)
+                }
             }
         }
+    }
+
+    private func selectTabAfterUserScroll(_ row: NSScrollView) {
+        let providers = appState.quotaCardProviders
+        guard let last = providers.last, let bounds = row.documentView?.bounds,
+              bounds.width > row.contentSize.width else { return }
+        let visible = row.documentVisibleRect
+        if visible.maxX >= bounds.maxX - 0.5 {
+            appState.selectQuotaTab(last)
+            return
+        }
+        let offset = max(0, visible.minX - bounds.minX)
+        let index = Int((offset / (Self.cardWidth + Self.cardGap)).rounded())
+        appState.selectQuotaTab(providers[min(index, providers.count - 1)])
     }
 
     private func snapshot(for provider: ProviderRateLimit.Provider) -> ProviderRateLimit {
@@ -153,6 +137,33 @@ struct RateLimitCardView: View {
 
     nonisolated static func liveFailureText(_ failure: ProviderRateLimit.LiveFailure, provider: ProviderRateLimit.Provider) -> String {
         QuotaStatusText.liveFailureText(failure, provider: provider)
+    }
+}
+
+/// AppKit sends didLiveScroll for user input, including a mouse wheel, but
+/// not for scrollTo. A tab click can therefore keep its selection even when
+/// the animation ends at the same position as a different tab's.
+private struct QuotaCardScrollObserver: NSViewRepresentable {
+    let onScroll: (NSScrollView) -> Void
+
+    final class Observer: NSView {
+        var onScroll: ((NSScrollView) -> Void)?
+
+        @objc func didScroll(_ notification: Notification) {
+            guard let row = enclosingScrollView, notification.object as? NSScrollView === row else { return }
+            onScroll?(row)
+        }
+    }
+
+    func makeNSView(context: Context) -> Observer {
+        let view = Observer()
+        NotificationCenter.default.addObserver(view, selector: #selector(Observer.didScroll(_:)),
+                                               name: NSScrollView.didLiveScrollNotification, object: nil)
+        return view
+    }
+
+    func updateNSView(_ view: Observer, context: Context) {
+        view.onScroll = onScroll
     }
 }
 
@@ -674,21 +685,6 @@ struct QuotaTooltipPayload {
     var breakdown: [RateLimitMeter.Part] = []
     /// The hovered row's rect, resolved by the layer that draws the tooltip.
     let anchor: Anchor<CGRect>
-}
-
-/// Each card publishes its leading edge in the row's coordinate space; the one
-/// closest to zero is the card the row is showing, which is what activates the
-/// matching tab. A dictionary (not a single value) because every card is alive
-/// at once — a single-value key would report whichever card laid out last.
-struct QuotaCardOffsetPreferenceKey: PreferenceKey {
-    static var defaultValue: [ProviderRateLimit.Provider: CGFloat] { [:] }
-
-    static func reduce(
-        value: inout [ProviderRateLimit.Provider: CGFloat],
-        nextValue: () -> [ProviderRateLimit.Provider: CGFloat]
-    ) {
-        value.merge(nextValue(), uniquingKeysWith: { $1 })
-    }
 }
 
 /// Carries the hovered row's payload to the panel root. Only the hovered row
