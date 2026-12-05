@@ -132,7 +132,7 @@ struct RecentUsageCardTests {
             if animation != nil { animated.insert(row) }
         })
         #expect(try await card.update() == RecentUsageShown(kind: .figures, cost: 5))
-        #expect(times == RecentUsageActivityShown(active: "2m", work: "4m"))
+        #expect(times == RecentUsageActivityShown(active: "<0.1h", work: "4m"))
 
         reads.activeSeconds = 180
         reads.tokens = 90
@@ -141,7 +141,7 @@ struct RecentUsageCardTests {
         defer { sync.cancel() }
         try await waitForDashboard { state.buckets.first?.totalTokens == 90 && state.activity?.summary?.activeSeconds == 180 }
         #expect(try await card.update() == RecentUsageShown(kind: .figures, cost: 9))
-        #expect(times == RecentUsageActivityShown(active: "3m", work: "6m"))
+        #expect(times == RecentUsageActivityShown(active: "0.1h", work: "6m"))
         #expect(animated.isEmpty)
     }
 
@@ -198,6 +198,8 @@ struct RecentUsageCardTests {
         defer { TestPreferences.remove(domain) }
         let reads = Reads()
         reads.activeSeconds = (19 * 60 + 5) * 60
+        // Enough Token that the big number's digits change (10.0K → 80.0K).
+        reads.tokens = 10_000
         let state = makeState(reads, domain: domain)
         state.timeRange = .thirtyDays
         await state.fetchUsageData()
@@ -214,21 +216,21 @@ struct RecentUsageCardTests {
 
         // The cost stays the same. Usage answers before activity; the two
         // time rows pass through loading blocks before their new numbers arrive.
-        reads.tokens = 80
+        reads.tokens = 80_000
         reads.activeSeconds = 3_750
         reads.holdsActivity = true
         state.selectUsagePeriod(.today)
-        try await waitForDashboard { state.buckets.first?.totalTokens == 80 && reads.activityRead != nil }
+        try await waitForDashboard { state.buckets.first?.totalTokens == 80_000 && reads.activityRead != nil }
         _ = try await card.update()
         let token: RecentUsageRow = .metric(.token)
-        let expected: [RecentUsageRow: ContentTransition] = reduceMotion ? [:] : [token: .numericText(value: 80)]
+        let expected: [RecentUsageRow: ContentTransition] = reduceMotion ? [:] : [token: .numericText(value: 80_000)]
         #expect(times == RecentUsageActivityShown(active: nil, work: nil))
         #expect(animated == expected)
         reads.holdsActivity = false
         reads.activityRead?.resume()
         try await waitForDashboard { state.activity != nil }
         _ = try await card.update()
-        #expect(times == RecentUsageActivityShown(active: "1h", work: "2.1h"))
+        #expect(times == RecentUsageActivityShown(active: "1.0h", work: "2.1h"))
         #expect(animated == expected)
 
         animated.removeAll()
@@ -370,8 +372,8 @@ struct RecentUsageCardTests {
         #expect(try await card.update() == RecentUsageShown(kind: .figures, cost: 8))
         #expect(shown.allSatisfy { $0.kind == .figures && [7, 8].contains($0.cost) })
         #expect(shown.filter(\.rollsCost).map(\.cost) == [7])
-        #expect(activity.last == RecentUsageActivityShown(active: "7m", work: "7m"))
-        #expect(activity.allSatisfy { $0.active == "7m" && $0.work == "7m" })
+        #expect(activity.last == RecentUsageActivityShown(active: "0.1h", work: "7m"))
+        #expect(activity.allSatisfy { $0.active == "0.1h" && $0.work == "7m" })
     }
 
     @Test func subscriptionActivityHeroShowsTheSelectedToolsTimeAfterLoading() async throws {
@@ -401,19 +403,19 @@ struct RecentUsageCardTests {
         var displayed: [RecentUsageActivityShown] = []
         let card = Card(state, onActivityNumbers: { displayed.append($0) })
         _ = try await card.update()
-        #expect(displayed.last == RecentUsageActivityShown(active: "9m", work: "18m"))
+        #expect(displayed.last == RecentUsageActivityShown(active: "0.2h", work: "18m"))
         state.modernPanel.selectedSubscription = .codex
         try await waitForDashboard { codex != nil }
         _ = try await card.update()
-        #expect(displayed == [RecentUsageActivityShown(active: "9m", work: "18m"),
+        #expect(displayed == [RecentUsageActivityShown(active: "0.2h", work: "18m"),
                               RecentUsageActivityShown(active: nil, work: nil)])
         codex?.resume()
         try await waitForDashboard { state.activity != nil }
         _ = try await card.update()
-        #expect(displayed.last == RecentUsageActivityShown(active: "17m", work: "34m"))
+        #expect(displayed.last == RecentUsageActivityShown(active: "0.3h", work: "34m"))
         state.modernPanel.selectedSubscription = nil
         try await waitForDashboard { state.activity != nil }
         _ = try await card.update()
-        #expect(displayed.last == RecentUsageActivityShown(active: "9m", work: "18m"))
+        #expect(displayed.last == RecentUsageActivityShown(active: "0.2h", work: "18m"))
     }
 }

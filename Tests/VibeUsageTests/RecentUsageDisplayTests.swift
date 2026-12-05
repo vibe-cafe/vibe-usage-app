@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import VibeUsage
 
@@ -54,7 +56,7 @@ struct RecentUsageDisplayTests {
                                          dataRange: .days(7), now: date("2026-11-27T07:42:00Z"),
                                          calendar: calendar).total
         var figures = RecentUsageFigures(total: total, activity: nil, units: units)
-        #expect(figures.text(.cost) == "$41.20")
+        #expect(figures.text(.cost) == "$41.2")
         #expect(figures.exactText(.cost) == "$41.2037")
         #expect(figures.unitHint(.cost) == "点一下换成人民币")
         #expect(figures.text(.token) == "65.5M")
@@ -65,7 +67,7 @@ struct RecentUsageDisplayTests {
         units.toggleHeroUnit()
         figures = RecentUsageFigures(total: total, activity: ActivityTime(activeSeconds: 11_520, workSeconds: 16_128,
                                                                           parallel: 1.4), units: units)
-        #expect(figures.text(.cost) == "¥288.43")
+        #expect(figures.text(.cost) == "¥288.4")
         #expect(figures.exactText(.cost) == "¥288.4259")
         #expect(figures.unitHint(.cost) == "点一下换成美元")
         #expect(figures.text(.activeTime) == "3.2h")
@@ -73,11 +75,134 @@ struct RecentUsageDisplayTests {
         #expect(RecentUsageStripMetric.four.map(\.shortName) == ["费用", "Token", "缓存", "活跃"])
         #expect(RecentUsageStripMetric.four.map(\.chartMode) == [.cost, .token, nil, .activeTime])
 
-        // A recorded period without any: 「0m」, like active time.
+        // A recorded period without any: the big number 「0.0h」 (#257), AI 工时 「0m」.
         let idle = RecentUsageFigures(total: total, activity: ActivityTime(activeSeconds: 0, workSeconds: 0, parallel: nil),
                                       units: units)
-        #expect(idle.text(.activeTime) == "0m")
+        #expect(idle.text(.activeTime) == "0.0h")
         #expect(idle.text(.workTime) == "0m")
+    }
+
+    // MARK: The four big numbers: one decimal (#257)
+
+    @Test func bigNumbersAlwaysShowOneDecimal() {
+        var units = UsagePanelState()
+        let costs: [(Double, String)] = [
+            (44.5, "$44.5"), (44.96, "$45.0"), (41.2037, "$41.2"), (1_027, "$1027.0"), (71_711.27, "$71711.3"),
+            (0, "$0.0"), (0.03, "<$0.1"), (0.049, "<$0.1"), (0.05, "$0.1"), (0.37, "$0.4"), (99.96, "$100.0"),
+        ]
+        for (usd, text) in costs {
+            #expect(RecentUsageNumber.bigCost(usd, units: units) == text, "\(usd)")
+        }
+        let tokens: [(Int, String)] = [
+            (70_812_345, "70.8M"), (1_634_000_000, "1.6B"), (1_560_000_000, "1.6B"), (421_300_000, "421.3M"),
+            (421_000_000, "421.0M"), (1_234, "1.2K"), (850, "0.9K"), (50, "0.1K"), (49, "<0.1K"), (1, "<0.1K"),
+            (0, "0.0"), (999_949, "999.9K"), (999_950, "1.0M"), (999_960, "1.0M"), (999_949_999, "999.9M"),
+            (999_950_000, "1.0B"), (12_345_678_901, "12.3B"),
+        ]
+        for (count, text) in tokens {
+            #expect(RecentUsageNumber.bigTokens(count, units: units) == text, "\(count)")
+        }
+        let durations: [(Int, String)] = [
+            (0, "0.0h"), (90, "<0.1h"), (179, "<0.1h"), (180, "0.1h"), (540, "0.2h"), (2_880, "0.8h"),
+            (3_598, "1.0h"), (11_520, "3.2h"), (68_700, "19.1h"), (262_860, "73.0h"), (1_010_000, "280.6h"),
+        ]
+        for (seconds, text) in durations {
+            #expect(RecentUsageNumber.bigDuration(seconds) == text, "\(seconds)")
+        }
+
+        // The other units: the yuan sign as drawn, 万 and 亿.
+        units.toggleHeroUnit()
+        #expect(RecentUsageNumber.bigCost(41.2037, units: units) == "¥288.4")
+        #expect(RecentUsageNumber.bigCost(71_711.27, units: units) == "¥501978.9")
+        #expect(RecentUsageNumber.bigCost(0.005, units: units) == "<¥0.1")
+        units.hero = .token
+        units.toggleHeroUnit()
+        let chinese: [(Int, String)] = [
+            (65_512_345, "6551.2万"), (8_500, "0.9万"), (499, "<0.1万"), (0, "0.0"),
+            (99_994_999, "9999.5万"), (99_999_500, "1.0亿"), (1_634_000_000, "16.3亿"),
+        ]
+        for (count, text) in chinese {
+            #expect(RecentUsageNumber.bigTokens(count, units: units) == text, "\(count)")
+        }
+
+        // The cache figure follows Token; a failed read is 「—」.
+        let total = UsageDisplaySnapshot(buckets: [bucket("2026-11-27T02:00:00Z", cost: 1, tokens: 1_000)],
+                                         dataRange: .days(7), now: date("2026-11-27T07:42:00Z"),
+                                         calendar: calendar).total
+        #expect(RecentUsageFigures(total: total, activity: nil, units: UsagePanelState()).cachedText
+            == RecentUsageNumber.bigTokens(total.cached, units: UsagePanelState()))
+        #expect(RecentUsageFigures(total: nil, activity: nil, units: UsagePanelState()).cachedText == "—")
+    }
+
+    @Test func bigNumberPartsKeepTheDecimalAndTheLessThanSign() {
+        typealias Part = RecentUsageNumberPart
+        #expect(RecentUsageNumber.parts("$1027.0")
+            == [Part(text: "$", role: .symbol), Part(text: "1027", role: .integer), Part(text: "0", role: .fraction)])
+        #expect(RecentUsageNumber.parts("<$0.1")
+            == [Part(text: "<$", role: .symbol), Part(text: "0", role: .integer), Part(text: "1", role: .fraction)])
+        #expect(RecentUsageNumber.parts("<0.1K")
+            == [Part(text: "<", role: .symbol), Part(text: "0", role: .integer), Part(text: "1", role: .fraction),
+                Part(text: "K", role: .unit)])
+        #expect(RecentUsageNumber.parts("6551.2万")
+            == [Part(text: "6551", role: .integer), Part(text: "2", role: .fraction), Part(text: "万", role: .unit)])
+        #expect(RecentUsageNumber.parts("0.0") == [Part(text: "0", role: .integer), Part(text: "0", role: .fraction)])
+    }
+
+    /// The four share one size: 30 pt while the longest fits its column,
+    /// otherwise all four step down together (never below 20 pt).
+    @Test @MainActor func theStripShrinksAllFourWhenTheLongestDoesNotFit() {
+        func size(_ cost: String, _ token: String, _ cached: String, _ active: String) -> CGFloat {
+            RecentUsageStrip.size(RecentUsageStripValues(cost: cost, token: token, cached: cached, active: active,
+                                                         hero: .cost))
+        }
+        #expect(size("$44.5", "70.8M", "67.5M", "3.7h") == 30)
+        #expect(size("<$0.1", "<0.1K", "999.9K", "<0.1h") == 30)
+        #expect(size("$1027.0", "1.6B", "1.6B", "73.0h") == 27)
+        #expect(size("$71711.3", "65.5M", "62.2M", "—") == 23)
+        #expect(size("¥501978.9", "16.3亿", "15.6亿", "73.0h") == 20)
+        for text in ["$1027.0", "$71711.3", "¥501978.9", "6551.2万"] {
+            let parts = RecentUsageNumber.parts(text)
+            let fitted = size(text, "1.0K", "1.0K", "1.0h")
+            #expect(RecentUsageStripNumber.width(parts, size: fitted) <= RecentUsageStrip.columnWidth, "\(text)")
+        }
+    }
+
+    /// The estimate must not fall short of the drawn figure, or the longest
+    /// one reaches the column's divider: tracking leaves the last glyph of a
+    /// run alone, which the estimate used to subtract (about 2 pt short at 27 pt).
+    @Test @MainActor func theWidthEstimateCoversTheDrawnFigure() throws {
+        _ = NSApplication.shared
+        AppFonts.register(from: try #require(PanelTestResources.bundle))
+        for theme in [ModernTheme.dark, .light] {
+            for (text, size) in [("$71711.3", 23.0), ("$1027.0", 27.0), ("$44.5", 30.0), ("70.8M", 30.0),
+                                 ("73.0h", 30.0), ("6551.2万", 30.0), ("<0.1K", 30.0)] as [(String, CGFloat)] {
+                let parts = RecentUsageNumber.parts(text)
+                let host = NSHostingView(rootView: RecentUsageStripNumber(parts: parts, size: size)
+                    .environment(\.modernTheme, theme))
+                let drawn = host.fittingSize.width
+                let estimate = RecentUsageStripNumber.width(parts, size: size)
+                #expect(drawn <= estimate + 0.5, "\(text) \(theme): drawn \(drawn), estimate \(estimate)")
+                // The drawn width leaves out the first glyph's side bearing
+                // (pulled into the column edge) and is whole points; units
+                // come out a little wide. Within 5 pt it costs a size at most.
+                #expect(estimate - drawn <= 5, "\(text) \(theme): drawn \(drawn), estimate \(estimate)")
+            }
+        }
+    }
+
+    /// The hover over 活跃 starts 44 pt left of the column; near the card's
+    /// text edge, or too long, its right edge sits on that edge, so it never
+    /// leaves the card or leaves a sliver of the peak label beside it.
+    @Test @MainActor func theActiveHoverStaysInsideTheCard() {
+        let step = RecentUsageStrip.columnStep
+        #expect(RecentUsageActiveHover.x(width: 140) == -44)
+        #expect(RecentUsageActiveHover.x(width: 150) == step - 150)
+        #expect(RecentUsageActiveHover.x(width: 200) == step - 200)
+        for width in stride(from: CGFloat(80), through: 400, by: 10) {
+            let right = RecentUsageActiveHover.x(width: width) + width
+            #expect(right <= step)
+            #expect(right == step || right <= step - RecentUsageActiveHover.edgeSnap, "\(width)")
+        }
     }
 
     @Test func tokensUseThreeSignificantDigitsAndDurationHoverPreservesMinutes() {
@@ -108,8 +233,8 @@ struct RecentUsageDisplayTests {
                                                   series: [], firstBucketStart: "2026-01-01T00:00:00Z"),
                                     rangeStart: date("2026-11-27T00:00:00Z"), hourly: true)
         // The new panel's hover leaves AI 工时 to its row; the classic one keeps it.
-        #expect(report.panelHelp == "平均同时 1.4 个")
-        #expect(report.summaryHelp == "AI 工时 4h 28m · 平均同时 1.4 个")
+        #expect(report.panelHelp == "平均并行 1.4 个 AI")
+        #expect(report.summaryHelp == "AI 工时 4h 28m · 平均并行 1.4 个 AI")
     }
 
     // MARK: Activity requests and the style
@@ -205,25 +330,25 @@ struct RecentUsageDisplayTests {
             [URLQueryItem(name: "source", value: source), URLQueryItem(name: "hostname", value: "mac")]
         }
         await state.fetchUsageData()
-        try await waitForDashboard { activeNumber(state) == "9m" }
+        try await waitForDashboard { activeNumber(state) == "0.2h" }
         #expect(queries == [query("claude-code")])
 
         state.modernPanel.selectedSubscription = .codex
         #expect(state.activity == nil)
-        try await waitForDashboard { activeNumber(state) == "17m" }
+        try await waitForDashboard { activeNumber(state) == "0.3h" }
         state.modernPanel.selectedSubscription = .codex
         state.filters.models = ["other"]
         state.filters.sources = []
         state.filters.sources = ["claude-code"]
-        #expect(activeNumber(state) == "17m")
+        #expect(activeNumber(state) == "0.3h")
         await Task.yield()
         #expect(queries == [query("claude-code"), query("codex")])
 
         state.modernPanel.selectedSubscription = nil
-        #expect(activeNumber(state) == "9m")
+        #expect(activeNumber(state) == "0.2h")
         state.modernPanel.selectedSubscription = .claudeCode
         await state.panelWillOpen().value
-        #expect(activeNumber(state) == "9m")
+        #expect(activeNumber(state) == "0.2h")
         #expect(queries == [query("claude-code"), query("codex")] + Array(repeating: query("claude-code"), count: 4))
         #expect(usageReads == 5)
     }
@@ -240,16 +365,16 @@ struct RecentUsageDisplayTests {
         }, usageReads: { usageReads += 1 })
         state.modernPanel.selectedSubscription = .codex
         await state.fetchUsageData()
-        try await waitForDashboard { activeNumber(state) == "17m" }
+        try await waitForDashboard { activeNumber(state) == "0.3h" }
         state.timeRange = .sevenDays
         await state.fetchUsageData()
         try await waitForDashboard { state.activity != nil && sources.count == 2 }
         await state.panelWillOpen().value
-        try await waitForDashboard { activeNumber(state) == "42m" }
+        try await waitForDashboard { activeNumber(state) == "0.7h" }
         state.modernPanel.selectedSubscription = .codex
-        try await waitForDashboard { activeNumber(state) == "17m" }
+        try await waitForDashboard { activeNumber(state) == "0.3h" }
         await state.setQuotaProductSelected(.claudeCode, selected: false)
-        try await waitForDashboard { activeNumber(state) == "42m" }
+        try await waitForDashboard { activeNumber(state) == "0.7h" }
         #expect(sources == [["codex"], ["codex"], [], [], [], [], []])
         #expect(usageReads == 5)
     }
@@ -269,15 +394,15 @@ struct RecentUsageDisplayTests {
             return recordedMinutes(42)
         })
         await state.fetchUsageData()
-        try await waitForDashboard { activeNumber(state) == "42m" }
+        try await waitForDashboard { activeNumber(state) == "0.7h" }
         state.modernPanel.selectedSubscription = .codex
         try await waitForDashboard { detail != nil }
         state.modernPanel.selectedSubscription = nil
-        try await waitForDashboard { activeNumber(state) == "42m" }
+        try await waitForDashboard { activeNumber(state) == "0.7h" }
         detail?.resume()
         try await waitForDashboard { returned }
         await Task.yield()
-        #expect(activeNumber(state) == "42m")
+        #expect(activeNumber(state) == "0.7h")
     }
 
     @Test @MainActor
@@ -293,7 +418,7 @@ struct RecentUsageDisplayTests {
         let manual = FilterState(sources: ["claude-code"], projects: ["classic"], hostnames: ["mac"])
         state.filters = manual
         await state.fetchUsageData()
-        try await waitForDashboard { activeNumber(state) == "9m" }
+        try await waitForDashboard { activeNumber(state) == "0.2h" }
         state.selectQuotaTab(.codex)
         state.modernPanel.selectedSubscription = .codex
         await state.panelWillOpen().value
@@ -764,7 +889,7 @@ struct RecentUsageDisplayTests {
         #expect(chart.peakLabel == "50m")
         #expect(chart.tooltips[0] == .line(period: "9:00–10:00", value: "—"))
         #expect(chart.tooltips[2] == .table(period: "11:00–12:00", rows: [
-            .init(label: "活跃", value: "20m"), .init(label: "AI 工时", value: "30m"), .init(label: "平均同时", value: "1.5 个"),
+            .init(label: "活跃", value: "20m"), .init(label: "AI 工时", value: "30m"), .init(label: "平均并行", value: "1.5 个"),
         ]))
         // The unknown 9:00 is not drawn as idle: the curve starts at the
         // first known slot (10:00), and the known idle 12:00 stays on zero.

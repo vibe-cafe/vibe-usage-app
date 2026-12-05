@@ -140,24 +140,37 @@ struct RecentUsageStrip: View {
     static let dividerInset: (top: CGFloat, bottom: CGFloat) = (2, 8)
 
     /// 四个数字同一个字号：30 pt 放得下就 30 pt，哪一个太长（六位数的钱）就四个一起小一号，最小 20 pt。
+    /// 符号的缝和单位字号的取整不随字号等比，按比例算出的字号放不下时再往下减 1 pt。
     static func size(_ numbers: RecentUsageStripValues) -> CGFloat {
-        let widest = RecentUsageStripMetric.four
-            .compactMap { metric in numbers.value(metric).map { RecentUsageStripNumber.width(parts(metric, $0), size: fullSize) } }
-            .max() ?? 0
-        guard widest > columnWidth else { return fullSize }
-        return max(20, (fullSize * columnWidth / widest).rounded(.down))
+        let parts = RecentUsageStripMetric.four.compactMap { numbers.value($0).map { RecentUsageNumber.parts($0) } }
+        func widest(_ size: CGFloat) -> CGFloat { parts.map { RecentUsageStripNumber.width($0, size: size) }.max() ?? 0 }
+        guard widest(fullSize) > columnWidth else { return fullSize }
+        var size = max(20, (fullSize * columnWidth / widest(fullSize)).rounded(.down))
+        while size > 20, widest(size) > columnWidth { size -= 1 }
+        return size
+    }
+}
+
+/// 指着「活跃」的浮层：左边比格子早 44 pt 起头；右边到了卡片文字边（28 pt）附近就贴住文字边，
+/// 长到放不下时往左挪，不伸出卡片，也不让曲线右上角的峰值标签从它右边露出一截。
+struct RecentUsageActiveHover: View {
+    let primary: String?
+    let secondary: String?
+    @State private var width: CGFloat = 0
+
+    /// Within this of the text edge the block's right edge snaps to it.
+    static let edgeSnap: CGFloat = 12
+
+    static func x(width: CGFloat) -> CGFloat {
+        let step = RecentUsageStrip.columnStep
+        return width - 44 > step - edgeSnap ? step - width : -44
     }
 
-    /// 一百块以上不写分（和大数字同一条规矩；带千分位逗号的也算）。
-    static func parts(_ metric: RecentUsageStripMetric, _ text: String) -> [RecentUsageNumberPart] {
-        var parts = RecentUsageNumber.parts(text, dropsCentsFromHundred: metric == .cost)
-        if metric == .cost,
-           let index = parts.firstIndex(where: { $0.role == .integer }), parts[index].text.contains(","),
-           let whole = Int(parts[index].text.filter { $0 != "," }), whole >= 100,
-           index + 1 < parts.count, parts[index + 1].role == .fraction {
-            parts.remove(at: index + 1)
-        }
-        return parts
+    var body: some View {
+        RecentUsageHoverBlock(primary: primary, secondary: secondary)
+            .fixedSize()
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            .offset(x: Self.x(width: width), y: RecentUsageStripLayout.stripHeight + 4)
     }
 }
 
@@ -201,9 +214,7 @@ struct RecentUsageStripCell: View {
         .overlay(alignment: .topLeading) {
             if metric == .active, hovered || preview.activityHovered,
                numbers.exactActive != nil || numbers.activityHelp != nil {
-                RecentUsageHoverBlock(primary: numbers.exactActive, secondary: numbers.activityHelp)
-                    .fixedSize()
-                    .offset(x: -44, y: RecentUsageStripLayout.stripHeight + 4)
+                RecentUsageActiveHover(primary: numbers.exactActive, secondary: numbers.activityHelp)
                     .allowsHitTesting(false)
             } else if isCurve, metric != .active, clickable, hovered || preview.heroHovered,
                       let exact = numbers.exactHero {
@@ -234,7 +245,7 @@ struct RecentUsageStripCell: View {
                     let roll = numbers.selection.animates && previousSelection != numbers.selection &&
                         previousSelection?.presentation == numbers.selection.presentation &&
                         previousText != nil && previousText != text && !numbers.faded
-                    RecentUsageStripNumber(parts: RecentUsageStrip.parts(metric, text), size: size, isMuted: muted,
+                    RecentUsageStripNumber(parts: RecentUsageNumber.parts(text), size: size, isMuted: muted,
                                            row: metric.chartMode.map(RecentUsageRow.metric))
                         .recentUsageRoll(amount: amount, trigger: metric == .cost ? String(numbers.costRoll) : text,
                                          animated: metric == .cost || roll)
@@ -267,8 +278,9 @@ struct RecentUsageStripCell: View {
     }
 }
 
-/// 12-01 大数字的写法，按字号等比缩小：整数细体、字距收紧 6 %；货币符号、小数、单位半个字号，
-/// 符号 50 %、小数和单位 62 %。没有用量时全部 30 %。
+/// 大数字的写法（#257，维护者 2026-12-05），按字号等比缩小：整数和小数同一个字号、同一个颜色，
+/// 细体、字距收紧 6 %，等宽字的小数点两边各收 0.1 em；货币符号和单位是数字的六成大、字重高一级
+/// （`figureUnitFace`），笔画和数字一样粗，贴着数字的底线。没有用量时全部 30 %。
 struct RecentUsageStripNumber: View {
     @Environment(\.modernTheme) private var theme
     let parts: [RecentUsageNumberPart]
@@ -277,15 +289,18 @@ struct RecentUsageStripNumber: View {
     var row: RecentUsageRow?
 
     private var k: CGFloat { size / 44 }
-    private var small: Font { theme.figure(Self.smallSize(size)) }
+    private var unitFont: Font { .custom(theme.figureUnitFace, fixedSize: Self.unitSize(size)) }
 
-    static func smallSize(_ size: CGFloat) -> CGFloat { max(11, (size / 2).rounded()) }
+    static func unitSize(_ size: CGFloat) -> CGFloat { max(11, (size * 0.6).rounded()) }
+    /// 小数点两边各收的量（em）。
+    static let pointTightening: CGFloat = 0.1
+    /// 货币符号和数字之间的缝。
+    static let symbolGap: CGFloat = 2.5
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
-                piece(part, previous: index > 0 ? parts[index - 1] : nil,
-                      next: index + 1 < parts.count ? parts[index + 1] : nil)
+                piece(part, next: index + 1 < parts.count ? parts[index + 1] : nil)
             }
         }
         // 没读到的「—」一律退后，不和读到的数字抢。
@@ -300,10 +315,10 @@ struct RecentUsageStripNumber: View {
     private var isDash: Bool { !parts.contains { $0.text.contains(where: \.isNumber) } }
 
     private var leadingInk: CGFloat {
-        guard let first = parts.first else { return 0 }
-        guard let char = first.text.first else { return 0 }
-        let fontSize = first.role == .integer ? size : Self.smallSize(size)
-        let font = CTFontCreateWithName(theme.figureFace as CFString, fontSize, nil)
+        guard let first = parts.first, let char = first.text.first else { return 0 }
+        let isDigit = first.role == .integer || first.role == .fraction
+        let font = CTFontCreateWithName((isDigit ? theme.figureFace : theme.figureUnitFace) as CFString,
+                                        isDigit ? size : Self.unitSize(size), nil)
         var units = Array(String(char).utf16)
         var glyphs = [CGGlyph](repeating: 0, count: units.count)
         guard CTFontGetGlyphsForCharacters(font, &units, &glyphs, units.count) else { return 0 }
@@ -311,55 +326,58 @@ struct RecentUsageStripNumber: View {
     }
 
     @ViewBuilder
-    private func piece(_ part: RecentUsageNumberPart, previous: RecentUsageNumberPart?,
-                       next: RecentUsageNumberPart?) -> some View {
-        let secondary = isMuted ? theme.mutedFigure : theme.secondaryText
+    private func piece(_ part: RecentUsageNumberPart, next: RecentUsageNumberPart?) -> some View {
         switch part.role {
         case .symbol:
             Text(part.text)
-                .font(small)
+                .font(unitFont)
                 .foregroundStyle(isMuted ? theme.mutedFigure : theme.tertiaryText)
-                .padding(.trailing, 1)
+                .padding(.trailing, Self.symbolGap)
         case .integer:
-            Group {
-                if let row {
-                    RecentUsageNumberText(text: Text(part.text), row: row)
-                } else {
-                    Text(part.text)
-                }
-            }
+            digits(part.text)
                 .font(theme.figure(size))
                 .tracking(ModernTheme.figureTracking * size)
         case .fraction:
             HStack(alignment: .firstTextBaseline, spacing: 0) {
-                Text(".").padding(.leading, -3 * k).padding(.trailing, -4 * k)
-                Text(part.text).tracking(-1.1 * k)
+                Text(".")
+                    .padding(.horizontal, -Self.pointTightening * size)
+                digits(part.text).tracking(ModernTheme.figureTracking * size)
             }
-            .font(small)
-            .foregroundStyle(secondary)
+            .font(theme.figure(size))
         case .unit:
             Text(part.text)
-                .font(small)
-                .foregroundStyle(secondary)
-                // 跟在小数后面的单位和小数同一个字号，贴着写；跟在整数后面的留一点缝。
-                .padding(.leading, previous?.role == .fraction ? -1.5 * k : 2 * k)
+                .font(unitFont)
+                .foregroundStyle(isMuted ? theme.mutedFigure : theme.secondaryText)
+                .padding(.leading, 2 * k)
                 .padding(.trailing, next?.role == .integer ? 7 * k : 0)
         }
     }
 
-    /// 这个数字按 `size` 写出来有多宽（等宽字，一个字 0.6 em；汉字单位 1 em）。
+    /// The digits of either run, reported to view tests (a change in the
+    /// decimal alone rolls too: 0.2h → 0.3h).
+    @ViewBuilder
+    private func digits(_ text: String) -> some View {
+        if let row {
+            RecentUsageNumberText(text: Text(text), row: row)
+        } else {
+            Text(text)
+        }
+    }
+
+    /// 这个数字按 `size` 写出来有多宽（等宽字，一个字 0.6 em；汉字单位 1 em）。字距收紧不作用在
+    /// 一段字的最后一个字后面，所以整数和小数每段补回 0.06 em（两段在 30 pt 下共 3.6 pt；不补，
+    /// 最长的数会顶到格子的竖线）。
     static func width(_ parts: [RecentUsageNumberPart], size: CGFloat) -> CGFloat {
-        let k = size / 44, small = smallSize(size)
+        let k = size / 44, unit = unitSize(size), tracking = -ModernTheme.figureTracking
+        func run(_ count: Int) -> CGFloat { CGFloat(count) * (0.6 - tracking) * size + tracking * size }
         var width: CGFloat = 0
         for (index, part) in parts.enumerated() {
-            let count = CGFloat(part.text.count)
             switch part.role {
-            case .symbol: width += count * 0.6 * small + 1
-            case .integer: width += count * (0.6 - 0.06) * size
-            case .fraction: width += 0.6 * small - 7 * k + count * (0.6 * small - 1.1 * k)
+            case .symbol: width += CGFloat(part.text.count) * 0.6 * unit + symbolGap
+            case .integer: width += run(part.text.count)
+            case .fraction: width += (0.6 - 2 * pointTightening) * size + run(part.text.count)
             case .unit:
-                width += part.text.reduce(0) { $0 + ($1.isASCII ? 0.6 : 1) * small }
-                width += index > 0 && parts[index - 1].role == .fraction ? -1.5 * k : 2 * k
+                width += part.text.reduce(0) { $0 + ($1.isASCII ? 0.6 : 1) * unit } + 2 * k
                 if index + 1 < parts.count, parts[index + 1].role == .integer { width += 7 * k }
             }
         }

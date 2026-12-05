@@ -523,6 +523,13 @@ struct PanelScene {
                    recent: .init(), quotas: .foldedWeekly, quotaPreview: .init(hoveredOverviewBadge: .cursor)),
         PanelScene(id: "50-8 个订阅收起时指着其余 5 个", subscriptions: eight, recent: .init(),
                    quotaPreview: .init(hoveredOverviewBadge: .kimiCode)),
+        // #257: the big numbers' one decimal and the 平均并行 hovers.
+        PanelScene(id: "51-曲线是活跃-指着某个小时",
+                   recent: .init(hero: .activeTime, preview: .init(hoveredSlot: 19))),
+        PanelScene(id: "52-90 天-指着活跃-时长较长",
+                   recent: .init(range: .ninetyDays, preview: .init(activityHovered: true))),
+        PanelScene(id: "53-30 天-Token 换成万、亿",
+                   recent: .init(range: .thirtyDays, hero: .token, chineseTokens: true)),
     ]
 }
 
