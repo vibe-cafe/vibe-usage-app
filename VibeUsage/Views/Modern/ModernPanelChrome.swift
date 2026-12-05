@@ -103,68 +103,82 @@ struct ModernFooterBar: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            Spacer(minLength: 12)
-
             if appState.isConfigured {
-                ModernSyncButton()
+                ModernSyncStatus()
+            }
+            Spacer(minLength: 12)
+            if appState.isConfigured {
+                Button {
+                    Task { await appState.updatePanelData() }
+                } label: {
+                    actionLabel(updateTitle, icon: "arrow.clockwise")
+                }
+                .disabled(appState.syncStatus == .syncing)
+                .opacity(appState.syncStatus == .syncing ? 0.48 : 1)
                 Rectangle()
                     .fill(theme.separator)
                     .frame(width: 1, height: 12)
                     .padding(.horizontal, 10)
+                    .accessibilityHidden(true)
             }
 
             Button {
                 NSApplication.shared.terminate(nil)
             } label: {
-                Image(systemName: "power")
-                    .font(.system(size: 9.5, weight: .medium))
-                    .frame(width: 12, height: 12)
-                    .modernHitArea()
+                actionLabel("退出", icon: "power")
             }
-            .buttonStyle(ModernIconButtonStyle(color: theme.secondaryText))
             .help("退出 \(AppConfig.displayName)")
             .accessibilityLabel("退出 \(AppConfig.displayName)")
         }
+        .buttonStyle(ModernTextButtonStyle(color: theme.strongText))
         .font(ModernTheme.text(11))
         .foregroundStyle(theme.secondaryText)
         .frame(height: 18)
         .padding(.vertical, 10)
         .padding(.horizontal, ModernTheme.textInset)
     }
+
+    private var updateTitle: String {
+        if case .error = appState.syncStatus { return "重试更新" }
+        return "更新数据"
+    }
+
+    private func actionLabel(_ title: String, icon: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 10, weight: .medium))
+                .frame(width: 12)
+                .accessibilityHidden(true)
+            Text(title)
+        }
+        .fixedSize()
+        .modernHitArea()
+    }
 }
 
-/// What 「同步用量」 says (136c, 136e–136g).
 enum ModernSyncLabel: Equatable {
-    case syncing
-    /// 「同步出错」 + a one-line reason + 「重试」; `detail` is the full message.
+    case syncing(lastSuccess: String?)
     case failed(reason: String, detail: String)
-    /// 「26 分钟前同步」: the number is set in the mono face.
-    case synced(number: String?, text: String)
+    case synced(String)
     case never
 
     static func make(status: SyncStatus, lastSuccess: Date?, now: Date) -> Self {
+        let relative = lastSuccess.map { Formatters.formatRelativeTime($0, relativeTo: now) }
         switch status {
         case .syncing:
-            return .syncing
+            return .syncing(lastSuccess: relative)
         case .error(let message):
             var reason = message
             if reason.hasPrefix("同步失败: ") { reason.removeFirst("同步失败: ".count) }
             reason = reason.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
             return .failed(reason: reason.trimmingCharacters(in: .whitespaces), detail: message)
         case .idle, .success:
-            guard let lastSuccess else { return .never }
-            let relative = Formatters.formatRelativeTime(lastSuccess, relativeTo: now)
-            let digits = relative.prefix(while: \.isNumber)
-            return digits.isEmpty
-                ? .synced(number: nil, text: relative + "同步")
-                : .synced(number: String(digits), text: String(relative.dropFirst(digits.count)) + "同步")
+            return relative.map(Self.synced) ?? .never
         }
     }
 }
 
-/// 「同步用量」: runs the usage sync only. Quotas have their own button on
-/// the 订阅配额 card.
-struct ModernSyncButton: View {
+struct ModernSyncStatus: View {
     @Environment(\.modernTheme) private var theme
     @Environment(AppState.self) private var appState
 
@@ -176,14 +190,9 @@ struct ModernSyncButton: View {
             let label = ModernSyncLabel.make(
                 status: appState.syncStatus, lastSuccess: appState.lastSuccessfulSyncAt, now: context.date
             )
-            Button {
-                Task { await appState.triggerSync() }
-            } label: {
-                content(label).modernHitArea()
-            }
-            .buttonStyle(ModernTextButtonStyle(color: theme.secondaryText))
-            .disabled(label == .syncing)
-            .help(help(label))
+            content(label)
+                .lineLimit(1)
+                .accessibilityElement(children: .combine)
         }
     }
 
@@ -191,47 +200,39 @@ struct ModernSyncButton: View {
     private func content(_ label: ModernSyncLabel) -> some View {
         HStack(spacing: 6) {
             switch label {
-            case .syncing:
-                ModernSpinner(size: 12)
-                Text("同步中")
-            case .failed(let reason, _):
-                Image(systemName: "exclamationmark.circle")
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(theme.red)
-                    .frame(width: 12, height: 12)
-                Text("同步出错").foregroundStyle(theme.strongText).fixedSize()
-                // Only the reason gives way when it is long; the full message
-                // is the tooltip.
-                if !reason.isEmpty {
-                    Text(reason).lineLimit(1).truncationMode(.tail)
+            case .syncing(let lastSuccess):
+                ModernSpinner(size: 12).accessibilityHidden(true)
+                Text(lastSuccess.map { "同步中 · 上次同步 \($0)" } ?? "同步中")
+            case .failed(let reason, let detail):
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(
+                            theme == .light ? .white : Color(settingsHex: 0x413A2C),
+                            theme == .light ? theme.attention : Color(settingsHex: 0xD9C28B)
+                        )
+                        .font(.system(size: 11))
+                        .frame(width: 12)
+                        .accessibilityHidden(true)
+                    Text("同步出错").foregroundStyle(theme.strongText).fixedSize()
+                    if !reason.isEmpty { Text(reason) }
                 }
-                Text("重试")
-                    .font(ModernTheme.text(11, .medium))
-                    .foregroundStyle(theme.text)
-                    .padding(.leading, 2)
-                    .fixedSize()
-            case .synced(let number, let text):
-                syncIcon
-                HStack(spacing: 0) {
-                    if let number { Text(number).font(ModernTheme.mono(11)) }
-                    Text(text)
-                }
+                .help(detail)
+            case .synced(let relative):
+                clockIcon
+                Text("上次同步 \(relative)")
             case .never:
-                syncIcon
+                clockIcon
                 Text("还没同步过")
             }
         }
     }
 
-    private var syncIcon: some View {
-        Image(systemName: "arrow.up.arrow.down")
-            .font(.system(size: 9, weight: .semibold))
+    private var clockIcon: some View {
+        Image(systemName: "clock")
+            .font(.system(size: 10, weight: .medium))
             .frame(width: 12, height: 12)
-    }
-
-    private func help(_ label: ModernSyncLabel) -> String {
-        if case .failed(_, let detail) = label { return detail }
-        return "同步用量"
+            .accessibilityHidden(true)
     }
 }
 

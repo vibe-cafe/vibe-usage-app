@@ -4,8 +4,8 @@ import SwiftUI
 import Testing
 @testable import VibeUsage
 
-/// The new panel's shell: navigation reset, the split between 「同步用量」 and
-/// 「刷新额度」, the height rule, the footer's sync label and the bundled fonts.
+/// The new panel's shell: navigation reset, usage and quota updates,
+/// the height rule, the footer's sync label and the bundled fonts.
 /// Isolated preferences, fake quota readers and a fake sync: nothing here reads
 /// a real account, config or Keychain item, or starts the CLI.
 struct ModernPanelTests {
@@ -183,15 +183,19 @@ struct ModernPanelTests {
 
     @Test func syncLabelStates() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
-        #expect(ModernSyncLabel.make(status: .syncing, lastSuccess: nil, now: now) == .syncing)
+        #expect(ModernSyncLabel.make(status: .syncing, lastSuccess: nil, now: now) == .syncing(lastSuccess: nil))
+        #expect(
+            ModernSyncLabel.make(status: .syncing, lastSuccess: now.addingTimeInterval(-26 * 60), now: now)
+                == .syncing(lastSuccess: "26 分钟前")
+        )
         #expect(ModernSyncLabel.make(status: .idle, lastSuccess: nil, now: now) == .never)
         #expect(
             ModernSyncLabel.make(status: .idle, lastSuccess: now.addingTimeInterval(-26 * 60), now: now)
-                == .synced(number: "26", text: " 分钟前同步")
+                == .synced("26 分钟前")
         )
         #expect(
             ModernSyncLabel.make(status: .success, lastSuccess: now.addingTimeInterval(-10), now: now)
-                == .synced(number: nil, text: "刚刚同步")
+                == .synced("刚刚")
         )
         let failure = "同步失败: 连不上服务器\nat fetch (node:internal)"
         #expect(
@@ -202,6 +206,53 @@ struct ModernPanelTests {
             ModernSyncLabel.make(status: .error("同步超时"), lastSuccess: nil, now: now)
                 == .failed(reason: "同步超时", detail: "同步超时")
         )
+    }
+
+    @Test @MainActor
+    func footerAccessibilityFollowsSyncAndLinkState() async throws {
+        _ = NSApplication.shared
+        let fixture = PanelFixture(PanelScene(id: "footer-accessibility"))
+        defer { fixture.tearDown() }
+        let host = NSHostingView(rootView: ModernFooterBar()
+            .environment(fixture.state)
+            .environment(\.accessibilityEnabled, true)
+            .frame(width: 520))
+        let window = NSWindow(contentRect: CGRect(x: -2000, y: -2000, width: 520, height: 38),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        func elements(_ node: AnyObject) -> [AnyObject] {
+            [node] + (node.accessibilityChildren?() ?? []).flatMap { elements($0 as AnyObject) }
+        }
+        func check(_ status: String?, buttons: [String], updateEnabled: Bool = true) async throws {
+            host.layoutSubtreeIfNeeded()
+            _ = host.accessibilityChildren()
+            try await Task.sleep(for: .milliseconds(50))
+            host.displayIfNeeded()
+            let nodes = elements(host)
+            let actions = nodes.filter { $0.accessibilityRole?() == .button }
+            func name(_ node: AnyObject) -> String {
+                node.accessibilityLabel?() ?? node.accessibilityTitle?() ?? ""
+            }
+            #expect(actions.map(name) == buttons)
+            if buttons.count == 2 { #expect(actions.first?.isAccessibilityEnabled?() == updateEnabled) }
+            let descriptions = nodes.filter { $0.accessibilityRole?() != .button }.map { node in
+                let value: String? = node.accessibilityValue?()
+                return [name(node), value ?? ""].joined(separator: " ")
+            }
+            if let status {
+                #expect(descriptions.contains { $0.contains(status) })
+            } else {
+                #expect(descriptions.allSatisfy { !$0.contains("同步") })
+            }
+        }
+        let quit = "退出 \(AppConfig.displayName)"
+        try await check("上次同步 26 分钟前", buttons: ["更新数据", quit])
+        fixture.state.syncStatus = .syncing
+        try await check("同步中 · 上次同步 26 分钟前", buttons: ["更新数据", quit], updateEnabled: false)
+        fixture.state.syncStatus = .error("同步失败: 连不上服务器")
+        try await check("连不上服务器", buttons: ["重试更新", quit])
+        fixture.state.applyConfig(nil)
+        try await check(nil, buttons: [quit])
     }
 
     // MARK: Last successful sync
@@ -362,7 +413,24 @@ struct ModernPanelTests {
         #expect(state.syncHistory.records().count == 1)
     }
 
-    // MARK: 「同步用量」 and 「刷新额度」 are separate
+    // MARK: Footer update and quota-only refresh
+
+    @Test @MainActor
+    func updatingPanelDataSyncsAndRefreshesAllEnabledQuotas() async {
+        let fixture = QuotaFixture(
+            [.codex, .kimiCode, .grok], config: VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test")
+        )
+        defer { fixture.tearDown() }
+        var syncs = 0
+        fixture.state.runSync = {
+            syncs += 1
+            return (.failure(.timeout), nil)
+        }
+        await fixture.state.updatePanelData()
+        #expect(syncs == 1)
+        #expect(fixture.codexReads == 1)
+        #expect(fixture.cliReads == [[.kimiCode, .grok]])
+    }
 
     @Test @MainActor
     func syncUsageDoesNotReadQuotas() async {
@@ -469,6 +537,39 @@ struct ModernPanelTests {
         await fixture.state.refreshQuotas(.all)
         #expect(fixture.codexReads == 3)
         #expect(fixture.cliReads.count == 2)
+    }
+
+    @Test @MainActor
+    func footerUpdateSyncsAndJoinsTheQuotaCardsFullRefresh() async {
+        let fixture = QuotaFixture(
+            [.codex, .kimiCode], config: VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test")
+        )
+        defer { fixture.tearDown() }
+        fixture.holdCLI = true
+        var syncs = 0
+        fixture.state.runSync = {
+            syncs += 1
+            return (.failure(.timeout), nil)
+        }
+
+        let card = Task { await fixture.state.refreshQuotas(.all) }
+        await waitUntil { fixture.hasHeldCLIRead && fixture.codexReads == 1 && !fixture.state.isCodexRateLimitRefreshing }
+
+        var footerFinished = false
+        let footer = Task {
+            await fixture.state.updatePanelData()
+            footerFinished = true
+        }
+        await waitUntil { syncs == 1 }
+        for _ in 0..<1_000 { await Task.yield() }
+        #expect(!footerFinished)
+
+        fixture.releaseCLI()
+        await card.value
+        await footer.value
+        #expect(syncs == 1)
+        #expect(fixture.codexReads == 1)
+        #expect(fixture.cliReads == [[.kimiCode]])
     }
 
     // MARK: Fonts

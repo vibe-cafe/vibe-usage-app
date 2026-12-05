@@ -27,6 +27,7 @@ final class RateLimitCoordinator {
     private var lastClaudeLiveModels: (account: ClaudeQuotaAccountScope, meters: [RateLimitMeter], observedAt: Date)?
     private var lastOpenCodeGoFetchAt: Date?
     private var isPanelVisible = false
+    private var fullRefreshTask: Task<Void, Never>?
     private var codexRefreshTask: Task<Void, Never>?
     private var codexRefreshID: UUID?
     private var claudeRefreshTask: Task<Void, Never>?
@@ -704,13 +705,24 @@ final class RateLimitCoordinator {
     /// OpenCode Go legs each include a network round-trip, so serializing would
     /// add up the waits.
     func refreshAll() async {
-        async let codex: Void = refreshCodex()
-        async let claude: Void = refreshClaude()
-        async let openCodeGo: Void = refreshOpenCodeGo()
-        async let cli: Void = refreshCLIProviders(
-            appState?.selectedQuotaProviders.filter(\.usesQuotaCLI) ?? []
-        )
-        _ = await (codex, claude, openCodeGo, cli)
+        // The footer can join the quota card after its faster providers have answered.
+        if let fullRefreshTask {
+            await fullRefreshTask.value
+            return
+        }
+        let task = Task {
+            guard !Task.isCancelled else { return }
+            async let codex: Void = refreshCodex()
+            async let claude: Void = refreshClaude()
+            async let openCodeGo: Void = refreshOpenCodeGo()
+            async let cli: Void = refreshCLIProviders(
+                appState?.selectedQuotaProviders.filter(\.usesQuotaCLI) ?? []
+            )
+            _ = await (codex, claude, openCodeGo, cli)
+            if !Task.isCancelled { fullRefreshTask = nil }
+        }
+        fullRefreshTask = task
+        await task.value
     }
 
     /// Popover-open refresh for the selected products only. Keeping the fan-out
@@ -752,6 +764,8 @@ final class RateLimitCoordinator {
     func panelVisibilityChanged(visible: Bool) {
         isPanelVisible = visible
         if !visible {
+            fullRefreshTask?.cancel()
+            fullRefreshTask = nil
             cancelCodexRefresh()
             cancelClaudeRefresh()
             cancelOpenCodeGoRefresh()

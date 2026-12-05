@@ -10,8 +10,7 @@ import XCTest
 ///
 /// The panel is a real `PopoverPanel` hosting `PanelRootView` the way
 /// `MenuBarController` builds it, placed off screen and never shown; clicks go
-/// through `NSApp.sendEvent` (`sendMouseClick`). Fixture data only: the sync
-/// is a stand-in, no quota coordinator exists (「刷新额度」 reads nothing).
+/// through the target panel's AppKit mouse event dispatch. All reads use fixtures.
 @MainActor
 final class PanelInteractionTests: XCTestCase {
     // MARK: - Clicks (issue 2)
@@ -55,14 +54,9 @@ final class PanelInteractionTests: XCTestCase {
 
         // 刷新额度: the press lands (the icon dims while held). No coordinator
         // exists in the fixture, so the release reads nothing.
-        let refresh = try XCTUnwrap(rig.controls { $0.width.near(14) && $0.height.near(14) }.first, context)
+        let refresh = try XCTUnwrap(rig.controls { rig.isInScroll($0.view) && $0.width.near(14) && $0.height.near(14) }.first, context)
         let pressed = try await rig.pressChangesPixels(refresh)
         XCTAssertTrue(pressed, "刷新额度, \(context)")
-
-        // The footer's sync status runs a sync (a stand-in here).
-        let sync = try XCTUnwrap(rig.controls { $0.height.near(14) && $0.width > 50 }.first, context)
-        try await rig.click(sync) { rig.syncs == 1 }
-        XCTAssertEqual(rig.syncs, 1, "页脚同步, \(context)")
 
         // 「› 详情」, then its Token / 费用 switch once the window has followed.
         let details = try XCTUnwrap(rig.controls { $0.height.near(16) && $0.width > 200 }.first, context)
@@ -91,6 +85,79 @@ final class PanelInteractionTests: XCTestCase {
             .first { rig.isInScroll($0.view) }, context)
         try await rig.click(clear) { state.modernPanel.selectedSubscription == nil }
         XCTAssertNil(state.modernPanel.selectedSubscription, "订阅标签的 ×, \(context)")
+    }
+
+    func testFooterUpdateRetryAndQuotaCardInBothPalettes() async throws {
+        let previousDelegate = NSApplication.shared.delegate
+        let quit = QuitRecorder()
+        NSApp.delegate = quit
+        defer { NSApp.delegate = previousDelegate }
+        for mode in [AppearanceMode.light, .dark] {
+            let enabled: [ProviderRateLimit.Provider] = [.kimiCode, .grok]
+            let scene = PanelScene(id: "linked-footer", subscriptions: enabled, recent: .init())
+            let rig = try await PanelRig(scene, appearance: mode)
+            defer { rig.close() }
+            var reads: [[ProviderRateLimit.Provider]] = []
+            rig.state.makeRateLimitCoordinator = { state in
+                RateLimitCoordinator(appState: state, fetchCLIQuotas: { providers, _, _ in
+                    reads.append(providers)
+                    return providers.map { ProviderRateLimit(provider: $0, status: .noData, fetchedAt: nil) }
+                })
+            }
+            rig.state.startRateLimitCoordinator()
+            try await rig.settle()
+            let card = try XCTUnwrap(rig.controls { rig.isInScroll($0.view) && $0.width.near(14) && $0.height.near(14) }.first)
+            try await rig.click(card) { reads.count == 1 && !rig.state.isRefreshingQuotas(.all) }
+            XCTAssertEqual(reads, [enabled], "刷新额度, \(mode)")
+            XCTAssertEqual(rig.syncs, 0)
+
+            XCTAssertEqual(rig.footerControls.count, 2)
+            let update = try XCTUnwrap(rig.footerControls.first)
+            // Keep the first sync pending to prove the quota read starts independently,
+            // and click the same position while the update button is disabled.
+            var pending: CheckedContinuation<Void, Never>?
+            defer { pending?.resume() }
+            var syncs = 0
+            rig.state.runSync = {
+                syncs += 1
+                if syncs == 1 { await withCheckedContinuation { pending = $0 } }
+                return (.failure(.timeout), nil)
+            }
+            let point = rig.center(update)
+            try await rig.click(at: point) { pending != nil && reads.count == 2 && !rig.state.isRefreshingQuotas(.all) }
+            XCTAssertEqual(syncs, 1)
+            XCTAssertEqual(rig.state.syncStatus, .syncing)
+            XCTAssertEqual(reads, [enabled, enabled], "更新数据, \(mode)")
+            try await rig.click(at: point)
+            XCTAssertEqual(syncs, 1)
+            XCTAssertEqual(reads.count, 2, "同步中禁止再次更新额度, \(mode)")
+            pending?.resume()
+            pending = nil
+            try await rig.waitUntil { rig.state.syncStatus == .error("同步超时") }
+            XCTAssertEqual(rig.state.syncStatus, .error("同步超时"))
+            rig.host.layoutSubtreeIfNeeded()
+            try await rig.click(at: point) { syncs == 2 && reads.count == 3 }
+            XCTAssertEqual(syncs, 2)
+            XCTAssertEqual(reads, [enabled, enabled, enabled], "重试更新, \(mode)")
+            XCTAssertEqual(quit.requests, 0)
+        }
+    }
+
+    func testUnlinkedFooterHasOnlyQuitInBothPalettes() async throws {
+        let previousDelegate = NSApplication.shared.delegate
+        let delegate = QuitRecorder()
+        NSApp.delegate = delegate
+        defer { NSApp.delegate = previousDelegate }
+        for mode in [AppearanceMode.light, .dark] {
+            let rig = try await PanelRig(PanelScene(id: "unlinked-footer", linked: false), appearance: mode)
+            defer { rig.close() }
+            XCTAssertEqual(rig.footerControls.count, 1)
+            let quit = try XCTUnwrap(rig.footerControls.last)
+            let before = delegate.requests
+            try await rig.click(quit) { delegate.requests == before + 1 }
+            XCTAssertEqual(delegate.requests, before + 1, "退出, \(mode)")
+            XCTAssertEqual(rig.syncs, 0)
+        }
     }
 
     // MARK: - 「其余 N 个」's popover (issue 1)
@@ -387,6 +454,16 @@ private extension CGFloat {
     func near(_ value: CGFloat) -> Bool { abs(self - value) < 0.6 }
 }
 
+@MainActor
+private final class QuitRecorder: NSObject, NSApplicationDelegate {
+    var requests = 0
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        requests += 1
+        return .terminateCancel
+    }
+}
+
 /// A real panel window around `PanelRootView`, as `MenuBarController` builds
 /// it, with the controller's resizing done by hand.
 @MainActor
@@ -513,12 +590,18 @@ private final class PanelRig {
         return false
     }
 
-    private func center(_ control: Control) -> NSPoint {
+    func center(_ control: Control) -> NSPoint {
         control.view.convert(NSPoint(x: control.view.bounds.midX, y: control.view.bounds.midY), to: nil)
     }
 
-    func click(_ control: Control, until effect: () -> Bool = { true }) async throws {
-        sendMouseClick(at: center(control), in: panel)
+    func click(_ control: Control, until effect: () -> Bool) async throws {
+        try await click(at: center(control), until: effect)
+    }
+
+    /// Target the window directly. In a background login its window number
+    /// can be zero, so NSApp cannot look up the destination for a synthetic event.
+    func click(at point: NSPoint, until effect: () -> Bool = { true }) async throws {
+        try sendClick(at: point)
         try await settle()
         try await waitUntil(effect)
     }
@@ -527,11 +610,23 @@ private final class PanelRig {
     /// reported for it, in the same turn: no wall-clock time enters what the
     /// tests then do with the window.
     func clickDisclosure(_ control: Control) throws -> (start: CFTimeInterval, target: CGFloat) {
-        sendMouseClick(at: center(control), in: panel)
+        try sendClick(at: center(control))
         host.layoutSubtreeIfNeeded()
         let start = try XCTUnwrap(state.modernPanel.disclosureStartedAt, "The disclosure noted its start")
         XCTAssertEqual(state.modernPanel.takeDisclosureStart(now: start), start)
         return (start, try XCTUnwrap(report.height))
+    }
+
+    private func sendClick(at point: NSPoint) throws {
+        try send(.leftMouseDown, at: point)
+        try send(.leftMouseUp, at: point)
+    }
+
+    private func send(_ type: NSEvent.EventType, at point: NSPoint) throws {
+        panel.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                                         timestamp: ProcessInfo.processInfo.systemUptime,
+                                                         windowNumber: panel.windowNumber, context: nil, eventNumber: 0,
+                                                         clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)))
     }
 
     /// Mouse down, compare the control's pixels, mouse up.
@@ -544,13 +639,7 @@ private final class PanelRig {
         }
         let before = try pixels()
         let point = center(control)
-        func send(_ type: NSEvent.EventType) {
-            NSApp.sendEvent(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
-                                               timestamp: ProcessInfo.processInfo.systemUptime,
-                                               windowNumber: panel.windowNumber, context: nil, eventNumber: 0,
-                                               clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)!)
-        }
-        send(.leftMouseDown)
+        try send(.leftMouseDown, at: point)
         try await settle()
         var pressed = try pixels()
         let end = ContinuousClock.now + .seconds(10)
@@ -558,15 +647,19 @@ private final class PanelRig {
             try await Task.sleep(for: .milliseconds(20))
             pressed = try pixels()
         }
-        send(.leftMouseUp)
+        try send(.leftMouseUp, at: point)
         try await settle()
         return before != pressed
     }
 
+    var footerControls: [Control] {
+        controls { !isInScroll($0.view) && $0.frame.midY > host.bounds.height - 38 }
+            .sorted { $0.frame.minX < $1.frame.minX }
+    }
+
     /// The footer's distance from the window's bottom edge.
     func footerGap() -> CGFloat? {
-        guard let sync = controls({ $0.height.near(14) && $0.width > 50 }).first else { return nil }
-        return host.bounds.height - sync.frame.maxY
+        footerControls.last.map { host.bounds.height - $0.frame.maxY }
     }
 
     /// Click a disclosure, then step the window as the controller would on
