@@ -129,6 +129,11 @@ struct ModernCardBackground: View {
                         .frame(height: 260)
                 }
                 .clipShape(shape)
+                // The 260 pt gradient hangs below a shorter card; the clip
+                // hides it but clicks still landed on it. 订阅配额 sits above
+                // 近期消耗 (zIndex 1), so in light every control in 近期消耗's
+                // title row was dead (#255). Clicks stop at the card's edge.
+                .contentShape(shape)
                 .shadow(color: theme.text.opacity(0.1), radius: 1, y: 1)
         } else {
             darkCard(shape)

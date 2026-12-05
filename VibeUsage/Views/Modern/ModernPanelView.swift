@@ -49,7 +49,8 @@ struct PanelRootView: View {
                 case .classic:
                     PopoverView()
                 case .modern:
-                    ModernPanelView(maxHeight: layout.maxHeight, onPreferredHeightChange: onModernHeightChange)
+                    ModernPanelView(maxHeight: layout.maxHeight, followsWindow: true,
+                                    onPreferredHeightChange: onModernHeightChange)
                         .environment(\.modernTheme, appState.appearance.windowOverride(for: .modernPanel) == .light ? .light : .dark)
                 }
             }
@@ -65,6 +66,12 @@ struct ModernPanelView: View {
     @Environment(\.skinPanel) private var skinPanel
     @Environment(\.modernQuotaPreview) private var quotaPreview
     var maxHeight: CGFloat = .infinity
+    /// In the menu-bar window the scrolling middle takes whatever height the
+    /// window leaves between header and footer, so the footer stays on the
+    /// window's bottom edge while `PanelHeightAnimator` moves it (#255). At
+    /// rest the window is exactly the reported height, so this draws the same
+    /// as the fixed middle that off-screen renders and thumbnails keep.
+    var followsWindow = false
     var onPreferredHeightChange: (CGFloat) -> Void = { _ in }
 
     @State private var headerHeight: CGFloat?
@@ -94,7 +101,8 @@ struct ModernPanelView: View {
             // the cards stay put whether or not the middle scrolls.
             .scrollIndicators(.never)
             .scrollBounceBehavior(.basedOnSize)
-            .frame(height: middleHeight)
+            .frame(height: followsWindow ? nil : middleHeight)
+            .frame(maxHeight: followsWindow ? .infinity : nil)
 
             ModernFooterBar()
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footerHeight = $0 }

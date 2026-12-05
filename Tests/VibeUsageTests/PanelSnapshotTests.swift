@@ -517,6 +517,12 @@ struct PanelScene {
                    quotaPreview: .init(hoveredOverviewRow: .opencodeGo, hoveredOverviewBadge: .opencodeGo)),
         PanelScene(id: "48-指着 Cursor-额度拆分", recent: .init(), quotas: .cursorBreakdown,
                    quotaPreview: .init(hoveredOverviewRow: .cursor, hoveredOverviewBadge: .cursor)),
+        // Collapsed, pointing at 「其余 N 个」: the popover belongs to the first
+        // hidden row's anchor (#255; `PanelInteractionTests` checks the ids).
+        PanelScene(id: "49-收起时指着其余 2 个-都只有 7d", subscriptions: [.claudeCode, .codex, .antigravity, .cursor, .grok],
+                   recent: .init(), quotas: .foldedWeekly, quotaPreview: .init(hoveredOverviewBadge: .cursor)),
+        PanelScene(id: "50-8 个订阅收起时指着其余 5 个", subscriptions: eight, recent: .init(),
+                   quotaPreview: .init(hoveredOverviewBadge: .kimiCode)),
     ]
 }
 
