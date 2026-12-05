@@ -212,6 +212,23 @@ struct ModernQuotaFormatTests {
         #expect(label.hasSuffix("来源：缓存"))
     }
 
+    @Test @MainActor func foldedBadgeAndVoiceOverReflectAlertsAfterAPausedRow() throws {
+        let paused = ProviderRateLimit(provider: .codex, status: .noData, liveFailure: .egressUnconfirmed)
+        let order: [ProviderRateLimit.Provider] = [.cursor, .grok, .kimiCode, .codex, .claudeCode]
+
+        for exhausted in [true, false] {
+            let claude = ProviderRateLimit(provider: .claudeCode, fiveHour: .init(utilization: exhausted ? 100 : 0),
+                                          status: .ok)
+            let panel = QuotaPanelDisplay(snapshots: [paused, claude], enabled: order, selected: nil, now: now)
+            let remainder = try #require(panel.overview.remainder)
+            #expect(remainder.providers == [.codex, .claudeCode])
+            #expect(ModernQuotaRemainder(remainder: remainder).badgeAttention == (exhausted ? .alert : .paused))
+            let label = ModernQuotaRemainder.accessibilityLabel(for: remainder)
+            #expect(label.contains("其中有读取已暂停的"))
+            #expect(label.contains("其中有需要留意的") == exhausted)
+        }
+    }
+
     @Test func popoversSeparateFailureDetailsAndSources() throws {
         let examples: [(PanelQuotas, ProviderRateLimit.Provider, String, String?, String?)] = [
             (.codexPausedKept, .codex, "网络出口在中国大陆，已暂停读取", nil, "来源：缓存"),
@@ -276,10 +293,11 @@ struct ModernQuotaFormatTests {
         let gauge = try #require(ModernGaugeValue(detail.inner, mode: mode))
         #expect(gauge.fraction == percent / 100)
         #expect(gauge.expected == (mode == .used ? 0.4 : 0.6))
-        let first = try #require(panel.overview.rows.first)
-        #expect(first.provider == .claudeCode && first.tone == .red)
-        #expect(first.buttonStatus == "已用完" && first.comment == "已用完")
-        #expect(first.buttonPercent == (mode == .used ? 100 : 0))
+        #expect(panel.overview.rows.map(\.provider) == [.codex, .claudeCode])
+        let exhaustedRow = try #require(panel.overview.rows.last)
+        #expect(exhaustedRow.tone == .red)
+        #expect(exhaustedRow.buttonStatus == "已用完" && exhaustedRow.comment == "已用完")
+        #expect(exhaustedRow.buttonPercent == (mode == .used ? 100 : 0))
         #expect(mode.classicPercentText(used: 23) == (mode == .used ? "23%" : "77%"))
         #expect(mode.classicPercentText(used: 100) == (mode == .used ? "100%" : "0%"))
         // Not used up: never 「100%」 used or 「0%」 left; breakdowns keep one decimal.
