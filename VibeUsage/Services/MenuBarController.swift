@@ -128,7 +128,9 @@ enum PopoverPanelResize {
 /// (`PopoverPanelResize.resize`). A new height while moving continues from the
 /// current height and speed, as SwiftUI's spring does. Other height changes
 /// (a reading arriving, a banner closed, a skin, the open itself) are not
-/// animated by SwiftUI either, and still apply at once.
+/// animated by SwiftUI either, and still apply at once. Closing freezes the
+/// window at the frame on screen while it fades; the next open lays the panel
+/// out at the latest reported size.
 @MainActor
 final class PanelHeightAnimator: NSObject {
     let spring: Spring
@@ -140,8 +142,17 @@ final class PanelHeightAnimator: NSObject {
     private var start: CFTimeInterval = 0
     private var cap: CGFloat = .infinity
     private var link: CADisplayLink?
+    /// The timestamp of the frame last set. The display link stamps a frame
+    /// ahead of `CACurrentMediaTime()`, so a new target continues from here,
+    /// not from the earlier instant, which would pull the window back a frame.
+    private var lastStepTime: CFTimeInterval = -.infinity
     /// The height being moved to; nil while still.
     private(set) var target: CGFloat?
+    /// Between the close's start and the window being ordered out: height
+    /// changes are not applied (the controller keeps the latest report).
+    private(set) var isClosing = false
+    /// A display link is driving the window.
+    var isTicking: Bool { link != nil }
 
     init(spring: Spring = ModernPanelMotion.disclosure) {
         self.spring = spring
@@ -155,6 +166,7 @@ final class PanelHeightAnimator: NSObject {
     /// or opening or closing; a width change never animates.
     func apply(_ panel: NSWindow, size: NSSize, disclosureStart: CFTimeInterval?, canAnimate: Bool,
                cap: CGFloat, now: CFTimeInterval = CACurrentMediaTime(), drivesItself: Bool = true) {
+        guard !isClosing else { return }
         let animates = canAnimate && abs(panel.frame.width - size.width) < 0.5
             && (disclosureStart != nil || isRunning)
         guard animates else {
@@ -164,15 +176,21 @@ final class PanelHeightAnimator: NSObject {
         }
         if let target, self.panel === panel, abs(target - size.height) < 0.5 { return }
         if isRunning, self.panel === panel {
-            // Carry the current height and speed into the new target.
-            let elapsed = max(0, now - start)
-            from += CGFloat(spring.value(target: Double(delta), initialVelocity: velocity, time: elapsed))
+            // Carry the height on screen and its speed into the new target,
+            // from the last frame set (it may be stamped ahead of `now`).
+            let time = max(now, lastStepTime)
+            let elapsed = max(0, time - start)
+            let unclamped = from + CGFloat(spring.value(target: Double(delta), initialVelocity: velocity, time: elapsed))
             velocity = spring.velocity(target: Double(delta), initialVelocity: velocity, time: elapsed)
-            start = now
+            from = min(self.cap, max(1, unclamped))
+            // Held at the screen's limit, the window was not moving.
+            if from != unclamped { velocity = 0 }
+            start = time
         } else {
             from = panel.frame.height
             velocity = 0
             start = min(disclosureStart ?? now, now)
+            lastStepTime = -.infinity
         }
         self.panel = panel
         width = size.width
@@ -185,7 +203,7 @@ final class PanelHeightAnimator: NSObject {
             link.add(to: .main, forMode: .common)
             self.link = link
         }
-        step(at: now)
+        step(at: max(now, start))
     }
 
     /// The window's height for a display frame at `time`.
@@ -208,6 +226,7 @@ final class PanelHeightAnimator: NSObject {
             return false
         }
         PopoverPanelResize.resize(panel, width: width, height: height)
+        lastStepTime = time
         if hasArrived(at: time) {
             stop()
             return false
@@ -215,10 +234,25 @@ final class PanelHeightAnimator: NSObject {
         return true
     }
 
-    /// Puts the window at the height it is moving to and stops.
-    func finish() {
-        if let panel, let target { PopoverPanelResize.resize(panel, width: width, height: target) }
+    /// The close starts: the window stays at the frame on screen while it
+    /// fades (jumping to the target there moved the bottom edge by up to the
+    /// whole disclosure, #262), and height changes wait for the next open.
+    func panelWillClose() {
         stop()
+        isClosing = true
+    }
+
+    /// The window is ordered out: height changes apply again (to the hidden
+    /// window, as before; the next open sizes the panel anyway).
+    func panelDidClose() {
+        isClosing = false
+    }
+
+    /// An open: the panel takes `size` at once, whatever happened before.
+    func panelWillOpen(_ panel: NSWindow, size: NSSize) {
+        isClosing = false
+        stop()
+        PopoverPanelResize.resize(panel, width: size.width, height: size.height)
     }
 
     func stop() {
@@ -892,9 +926,11 @@ final class MenuBarController: NSObject {
         appState.rateLimitPanelVisibilityChanged(visible: false)
         let closingSkin = skinPanel
         closingSkin?.panelWillClose()
-        heightAnimator.finish()
+        // Freeze mid-disclosure; reports while fading are only recorded.
+        heightAnimator.panelWillClose()
         animateClose(panel) { [weak self] in
             panel.orderOut(nil)
+            self?.heightAnimator.panelDidClose()
             closingSkin?.panelDidClose()
             ActivationCoordinator.shared.popupDidClose()
             self?.removeEventMonitors()
@@ -999,8 +1035,7 @@ final class MenuBarController: NSObject {
             topGap: Self.panelTopGap,
             edgeInset: Self.panelEdgeInset
         )
-        heightAnimator.stop()
-        PopoverPanelResize.resize(panel, width: size.width, height: size.height)
+        heightAnimator.panelWillOpen(panel, size: size)
         panel.setFrameTopLeftPoint(topLeft)
     }
 

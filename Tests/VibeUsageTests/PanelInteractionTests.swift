@@ -234,6 +234,95 @@ final class PanelInteractionTests: XCTestCase {
         XCTAssertEqual(panel.frame.maxY, top)
     }
 
+    /// A new target while moving continues from the frame on screen. The
+    /// display link stamps frames ahead of `CACurrentMediaTime()`, so the
+    /// click that retargets reads an earlier clock than the frame just set;
+    /// continuing from that earlier instant pulled the window back a frame
+    /// (4–26 pt for a quick second click on 详情). Held at the screen's limit,
+    /// it continues from the limit.
+    func testRetargetContinuesFromTheLastFrameEvenWhenTheClockIsBehind() throws {
+        _ = NSApplication.shared
+        let frame = 1.0 / 60
+        for cap in [CGFloat.infinity, 1_000] {
+            let panel = PopoverPanel(contentRect: NSRect(x: 800, y: 300, width: 520, height: 605),
+                                     styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            let animator = PanelHeightAnimator()
+            let start: CFTimeInterval = 100
+            animator.apply(panel, size: NSSize(width: 520, height: 1_141), disclosureStart: start, canAnimate: true,
+                           cap: cap, now: start, drivesItself: false)
+            // The link's frame for start + 0.1, set while the clock reads a frame earlier.
+            XCTAssertTrue(animator.step(at: start + 0.1))
+            let shown = panel.frame.height
+            if cap < .infinity { XCTAssertEqual(shown, cap) }
+            animator.apply(panel, size: NSSize(width: 520, height: 605), disclosureStart: start + 0.1 - frame,
+                           canAnimate: true, cap: cap, now: start + 0.1 - frame, drivesItself: false)
+            XCTAssertEqual(try XCTUnwrap(animator.height(at: start + 0.1)), shown, accuracy: 1, "cap \(cap)")
+            XCTAssertEqual(panel.frame.height, shown, accuracy: 1, "cap \(cap)")
+            // From there on: the spring from the height on screen with the
+            // speed it had at that frame (none when held at the limit).
+            let spring = animator.spring
+            let speed = cap < .infinity ? 0 : spring.velocity(target: 536.0, time: 0.1)
+            var previous = shown
+            for step in 1...6 {
+                let time = Double(step) * frame
+                animator.step(at: start + 0.1 + time)
+                let expected = Double(shown) + spring.value(target: Double(605 - shown), initialVelocity: speed, time: time)
+                XCTAssertEqual(Double(panel.frame.height), expected, accuracy: 1, "Frame \(step), cap \(cap)")
+                if cap < .infinity {
+                    XCTAssertLessThan(panel.frame.height, previous, "From the limit it moves down at once, frame \(step)")
+                }
+                previous = panel.frame.height
+            }
+        }
+    }
+
+    /// Esc or a click outside 80 ms into 详情 (605 → 1141 pt): the window stays
+    /// at the frame on screen while it fades, the display link stops, a
+    /// height reported while fading moves nothing, and the next open takes
+    /// the reported size. Before #262 the close first put the window at the
+    /// target, moving the bottom edge about 115 pt in one frame.
+    func testClosingMidDisclosureFreezesTheWindowAndReopensAtTheReportedSize() async throws {
+        let rig = try await PanelRig(PanelScene(id: "close", recent: .init()), appearance: .dark)
+        defer { rig.close() }
+        let restingGap = try XCTUnwrap(rig.footerGap())
+        let details = try XCTUnwrap(rig.controls { $0.height.near(16) && $0.width > 200 }.first)
+        try await rig.click(details)
+        let target = try XCTUnwrap(rig.reportedHeight)
+        XCTAssertGreaterThan(target, 1_000)
+        let now = CACurrentMediaTime()
+        let start = try XCTUnwrap(rig.state.modernPanel.takeDisclosureStart(now: now))
+        let animator = rig.animator
+        animator.apply(rig.panel, size: NSSize(width: 520, height: target), disclosureStart: start, canAnimate: true,
+                       cap: .infinity, now: now)
+        XCTAssertTrue(animator.isTicking)
+        animator.step(at: start + 0.08)
+        let shown = rig.panel.frame.height
+        XCTAssertLessThan(shown, target - 50)
+
+        animator.panelWillClose()
+        XCTAssertEqual(rig.panel.frame.height, shown, "The fade starts from the frame on screen")
+        XCTAssertFalse(animator.isTicking)
+        XCTAssertFalse(animator.isRunning)
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(rig.panel.frame.height, shown)
+        // A height reported while fading (here: something collapsed) is only recorded.
+        animator.apply(rig.panel, size: NSSize(width: 520, height: 700), disclosureStart: nil, canAnimate: false,
+                       cap: .infinity)
+        XCTAssertEqual(rig.panel.frame.height, shown)
+        animator.panelDidClose()
+
+        // The next real open collapses 详情 and lays the panel out at the report.
+        rig.state.modernPanel.panelDidOpen()
+        rig.host.layoutSubtreeIfNeeded()
+        let reopened = try XCTUnwrap(rig.reportedHeight)
+        XCTAssertLessThan(reopened, target)
+        animator.panelWillOpen(rig.panel, size: NSSize(width: 520, height: reopened))
+        try await rig.settle()
+        XCTAssertEqual(rig.panel.frame.height, reopened)
+        XCTAssertFalse(animator.isClosing)
+        XCTAssertEqual(try XCTUnwrap(rig.footerGap()), restingGap, accuracy: 0.5)
+    }
+
     /// Disclosure starts are taken once and only while fresh.
     func testDisclosureStartIsTakenOnceWhileFresh() {
         let state = ModernPanelState()
@@ -311,6 +400,7 @@ private final class PanelRig {
     private let report = Report()
     private(set) var syncs = 0
     var state: AppState { fixture.state }
+    var reportedHeight: CGFloat? { report.height }
 
     private final class Report { var height: CGFloat? }
 
