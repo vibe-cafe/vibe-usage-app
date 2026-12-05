@@ -229,6 +229,39 @@ struct ModernQuotaFormatTests {
         }
     }
 
+    @Test(arguments: [true, false])
+    func foldedAlertTakesPriorityOverPausedRedFigures(pausedFirst: Bool) throws {
+        let paused = try #require(PanelQuotas.codexPausedKept.snapshots(now: now).first { $0.provider == .codex })
+        let hidden: [ProviderRateLimit.Provider] = pausedFirst ? [.codex, .claudeCode] : [.claudeCode, .codex]
+        let readings: [(RateLimitWindow, QuotaPaceTone)] = [
+            (.init(utilization: 0), .neutral),
+            (window(45, 168 * hours, due: 60), .amber),
+            (.init(utilization: 100), .red),
+        ]
+        for (allowance, tone) in readings {
+            let live = ProviderRateLimit(provider: .claudeCode, sevenDay: allowance, status: .ok, source: .live)
+            let panel = QuotaPanelDisplay(snapshots: [paused, live], enabled: [.cursor, .grok, .kimiCode] + hidden,
+                                          selected: nil, now: now)
+            let remainder = try #require(panel.overview.remainder)
+            #expect(remainder.hiddenRows.map(\.tone) == (pausedFirst ? [.red, tone] : [tone, .red]))
+            #expect(ModernQuotaRemainder(remainder: remainder).badgeAttention == (tone == .neutral ? .paused : .alert))
+            let label = ModernQuotaRemainder.accessibilityLabel(for: remainder)
+            #expect(label.contains("其中有读取已暂停的"))
+            #expect(label.contains("其中有需要留意的") == (tone != .neutral))
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func foldedBadgeUsesSettingsOrderForPausedAndStaleReadings(pausedFirst: Bool) throws {
+        let paused = try #require(PanelQuotas.codexPausedKept.snapshots(now: now).first { $0.provider == .codex })
+        let stale = try #require(PanelQuotas.claudePolicyKept.snapshots(now: now).first { $0.provider == .claudeCode })
+        let hidden: [ProviderRateLimit.Provider] = pausedFirst ? [.codex, .claudeCode] : [.claudeCode, .codex]
+        let panel = QuotaPanelDisplay(snapshots: [paused, stale], enabled: [.cursor, .grok, .kimiCode] + hidden,
+                                      selected: nil, now: now)
+        let remainder = try #require(panel.overview.remainder)
+        #expect(ModernQuotaRemainder(remainder: remainder).badgeAttention == (pausedFirst ? .paused : .stale))
+    }
+
     @Test func popoversSeparateFailureDetailsAndSources() throws {
         let examples: [(PanelQuotas, ProviderRateLimit.Provider, String, String?, String?)] = [
             (.codexPausedKept, .codex, "网络出口在中国大陆，已暂停读取", nil, "来源：缓存"),

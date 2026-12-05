@@ -64,6 +64,14 @@ struct QuotaPanelDisplayTests {
         #expect(panel.overview.remainder?.tone == .red)
     }
 
+    @Test func foldedToneIncludesAnAmberRowAfterANeutralRow() throws {
+        let order: [Provider] = [.cursor, .codex, .kimiCode, .grok, .claudeCode]
+        let panel = QuotaPanelDisplay(snapshots: fixtures, enabled: order, selected: nil, now: now)
+        let remainder = try #require(panel.overview.remainder)
+        #expect(remainder.hiddenRows.map(\.tone) == [.neutral, .amber])
+        #expect(remainder.tone == .amber)
+    }
+
     private func panel(_ snapshot: ProviderRateLimit, models: [RateLimitMeter] = []) -> QuotaPanelDisplay {
         QuotaPanelDisplay(snapshots: [snapshot], enabled: [snapshot.provider], selected: nil, now: now,
                          modelMeters: [snapshot.provider: models])

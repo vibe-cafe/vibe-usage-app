@@ -479,10 +479,10 @@ struct ModernQuotaRemainder: View {
         return parts.joined(separator: "，")
     }
 
-    /// Only the folded badge prioritizes urgent readings. Rows with equal urgency keep Settings order.
+    /// Any alert takes priority. Otherwise show the first badge in Settings order.
     var badgeAttention: ModernQuotaRow.Attention? {
-        remainder.hiddenRows.sorted { $0.tone.rawValue > $1.tone.rawValue }
-            .lazy.compactMap(ModernQuotaRow.attention(for:)).first
+        let attentions = remainder.hiddenRows.compactMap(ModernQuotaRow.attention(for:))
+        return attentions.contains(.alert) ? .alert : attentions.first
     }
 
     var expanded = false
