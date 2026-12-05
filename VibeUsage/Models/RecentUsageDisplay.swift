@@ -97,7 +97,10 @@ enum RecentUsageNumber {
         let sign = units.usesCNY ? "¥" : "$"
         let value = units.usesCNY ? usd * Formatters.cnyPerUsd : usd
         guard value > 0 else { return "\(sign)0.0" }
-        let tenths = Int((value * 10).rounded())
+        let scaled = value * 10
+        // Conversion or addition can leave a decimal midpoint one ULP below the half.
+        // Only nudge while a step is smaller than half a tenth, so whole tenths stay whole.
+        let tenths = Int((scaled.ulp < 0.5 ? scaled.nextUp : scaled).rounded())
         return tenths == 0 ? "<\(sign)0.1" : sign + tenthsText(tenths)
     }
 

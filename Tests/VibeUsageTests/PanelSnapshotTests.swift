@@ -530,6 +530,9 @@ struct PanelScene {
                    recent: .init(range: .ninetyDays, preview: .init(activityHovered: true))),
         PanelScene(id: "53-30 天-Token 换成万、亿",
                    recent: .init(range: .thirtyDays, hero: .token, chineseTokens: true)),
+        PanelScene(id: "54-指着活跃-浮层盖住峰值标签",
+                   recent: .init(range: .today, hero: .token, chineseTokens: true, onlyActiveHour: 10,
+                                 preview: .init(activityHovered: true))),
     ]
 }
 
@@ -546,6 +549,8 @@ struct RecentUsageScene {
     var singleCustomDay = false
     /// The active-time read fails.
     var activityFails = false
+    /// Limit today's activity to one hourly slot (10:00 has 48m at 1.4×).
+    var onlyActiveHour: Int?
     /// Today peaks at its first hour (`RecentUsageFixtures`).
     var peakAtMidnight = false
     var thirtyDaySpend: Double?
@@ -614,11 +619,11 @@ final class PanelFixture {
                 return usage.response(for: range, now: now)
             },
             activityFetcher: { _, _, range, _, hourly in
-                guard recent != nil else { throw URLError(.notConnectedToInternet) }
+                guard let recent else { throw URLError(.notConnectedToInternet) }
                 try await reads.waitIfHanging()
                 if await reads.activityFails { throw URLError(.timedOut) }
                 return RecentUsageFixtures.activity(for: range, hourly: hourly, empty: reads.empty,
-                                                    peakAtMidnight: reads.peakAtMidnight)
+                                                    peakAtMidnight: reads.peakAtMidnight, onlyActiveHour: recent.onlyActiveHour)
             },
             quotaDefaults: defaults,
             zCodeAPIKeyStore: FixtureZCodeKeys(),

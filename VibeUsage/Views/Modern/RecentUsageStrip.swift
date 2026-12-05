@@ -158,12 +158,12 @@ struct RecentUsageActiveHover: View {
     let secondary: String?
     @State private var width: CGFloat = 0
 
-    /// Within this of the text edge the block's right edge snaps to it.
-    static let edgeSnap: CGFloat = 12
+    /// Leave the rightmost 48 pt clear for the curve's peak label, or cover it completely.
+    private static let peakLabelWidth: CGFloat = 48
 
     static func x(width: CGFloat) -> CGFloat {
         let step = RecentUsageStrip.columnStep
-        return width - 44 > step - edgeSnap ? step - width : -44
+        return width - 44 > step - peakLabelWidth ? step - width : -44
     }
 
     var body: some View {

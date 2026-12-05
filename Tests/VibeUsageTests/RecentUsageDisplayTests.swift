@@ -134,6 +134,31 @@ struct RecentUsageDisplayTests {
         #expect(RecentUsageFigures(total: nil, activity: nil, units: UsagePanelState()).cachedText == "—")
     }
 
+    @Test func bigCostRoundsHalfUpAfterAddingBucketsAndConvertingCurrency() {
+        let cases: [(costs: [Double], cny: Bool, big: String, hover: String)] = [
+            ([0.35], true, "¥2.5", "¥2.4500"),
+            ([1.15], true, "¥8.1", "¥8.0500"),
+            ([0.35, 0.35, 0.35], false, "$1.1", "$1.0500"),
+            ([0.005, 0.045], false, "$0.1", "$0.0500"),
+        ]
+        for sample in cases {
+            var units = UsagePanelState()
+            if sample.cny { units.toggleHeroUnit() }
+            let buckets = sample.costs.map { bucket("2026-11-27T02:00:00Z", cost: $0) }
+            let snapshot = UsageDisplaySnapshot(buckets: buckets, dataRange: .days(7),
+                                               now: date("2026-11-27T07:42:00Z"), calendar: calendar)
+            let figures = RecentUsageFigures(total: snapshot.total, activity: nil, units: units)
+            #expect(figures.text(.cost) == sample.big)
+            #expect(figures.exactText(.cost) == sample.hover)
+        }
+
+        var units = UsagePanelState()
+        #expect(RecentUsageNumber.bigCost(0.04999, units: units) == "<$0.1")
+        #expect(RecentUsageNumber.bigCost(1.04999, units: units) == "$1.0")
+        units.toggleHeroUnit()
+        #expect(RecentUsageNumber.bigCost(2.44999 / Formatters.cnyPerUsd, units: units) == "¥2.4")
+    }
+
     @Test func bigNumberPartsKeepTheDecimalAndTheLessThanSign() {
         typealias Part = RecentUsageNumberPart
         #expect(RecentUsageNumber.parts("$1027.0")
@@ -195,13 +220,14 @@ struct RecentUsageDisplayTests {
     /// leaves the card or leaves a sliver of the peak label beside it.
     @Test @MainActor func theActiveHoverStaysInsideTheCard() {
         let step = RecentUsageStrip.columnStep
-        #expect(RecentUsageActiveHover.x(width: 140) == -44)
-        #expect(RecentUsageActiveHover.x(width: 150) == step - 150)
-        #expect(RecentUsageActiveHover.x(width: 200) == step - 200)
+        #expect(RecentUsageActiveHover.x(width: 100) == -44)
+        for width in 123...148 {
+            #expect(RecentUsageActiveHover.x(width: CGFloat(width)) + CGFloat(width) == step, "\(width) pt")
+        }
         for width in stride(from: CGFloat(80), through: 400, by: 10) {
             let right = RecentUsageActiveHover.x(width: width) + width
             #expect(right <= step)
-            #expect(right == step || right <= step - RecentUsageActiveHover.edgeSnap, "\(width)")
+            #expect(right == step || right <= step - 48, "\(width)")
         }
     }
 
