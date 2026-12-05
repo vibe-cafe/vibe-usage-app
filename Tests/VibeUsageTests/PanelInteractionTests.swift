@@ -299,9 +299,10 @@ final class PanelInteractionTests: XCTestCase {
         // Driving itself, as in the app; no frame can arrive before the close
         // below, which runs in the same turn.
         animator.apply(rig.panel, size: NSSize(width: 520, height: target), disclosureStart: start, canAnimate: true,
-                       cap: .infinity, now: start)
+                       cap: .infinity, now: start + 0.02)
         XCTAssertTrue(animator.isTicking)
-        XCTAssertEqual(rig.panel.frame.height, resting, "Nothing moves at the click's instant")
+        let firstHeight = resting + ModernPanelMotion.disclosure.value(target: Double(target - resting), time: 0.02)
+        XCTAssertEqual(rig.panel.frame.height, firstHeight, accuracy: 1)
         animator.step(at: start + 0.08)
         let shown = rig.panel.frame.height
         XCTAssertLessThan(shown, target - 50)
@@ -576,8 +577,9 @@ private final class PanelRig {
         let before = panel.frame.height
         let (start, target) = try clickDisclosure(control)
         XCTAssertNotEqual(target, before, "The disclosure changes the reported height")
+        // The controller applies the reported height on a later turn. Frames are timed from the click.
         animator.apply(panel, size: NSSize(width: 520, height: target), disclosureStart: start, canAnimate: true,
-                       cap: .infinity, now: start, drivesItself: false)
+                       cap: .infinity, now: start + 0.02, drivesItself: false)
         XCTAssertTrue(animator.isRunning)
         let spring = ModernPanelMotion.disclosure
         for time in [0.03, 0.08] {
