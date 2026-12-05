@@ -56,15 +56,13 @@ struct QuotaOverviewDisplay {
         total = subscriptions.count
         nearlyEmpty = subscriptions.filter { $0.tone == .red }.count
         fast = subscriptions.filter { $0.tone == .amber }.count
-        // Swift's stable sort preserves Settings order within each tone.
-        let ordered = subscriptions.sorted { $0.tone.rawValue > $1.tone.rawValue }
         guard total >= 5 else {
-            rows = ordered
+            rows = subscriptions
             remainder = nil
             return
         }
-        rows = Array(ordered.prefix(3))
-        let hidden = ordered.dropFirst(3)
+        rows = Array(subscriptions.prefix(3))
+        let hidden = subscriptions.dropFirst(3)
         let red = hidden.filter { $0.tone == .red }.count
         let amber = hidden.filter { $0.tone == .amber }.count
         var labels: [String] = []
@@ -75,7 +73,7 @@ struct QuotaOverviewDisplay {
         }
         remainder = Remainder(hiddenRows: Array(hidden),
                               summary: labels.isEmpty ? nil : labels.joined(separator: " · "),
-                              tone: hidden.first?.tone ?? .neutral)
+                              tone: red > 0 ? .red : (amber > 0 ? .amber : .neutral))
     }
 }
 

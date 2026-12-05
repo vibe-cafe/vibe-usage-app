@@ -370,7 +370,7 @@ struct ModernCornerBadge: View {
     var body: some View {
         let dot = QuotaRowLayout.appDot
         ZStack {
-            Circle().fill(ring ?? Color(settingsHex: theme == .light ? 0xFCFCFD : 0x1C1F24))
+            Circle().fill(ring ?? theme.badgeRing)
                 .frame(width: dot + 3, height: dot + 3)
             Circle()
                 .fill(attention == .alert ? theme.attention : Color(settingsHex: theme == .light ? 0x7B8188 : 0x8E9296))
@@ -478,6 +478,13 @@ struct ModernQuotaRemainder: View {
         if attentions.contains(.stale) { parts.append("其中有显示上次读取额度的") }
         return parts.joined(separator: "，")
     }
+
+    /// Any alert takes priority. Otherwise show the first badge in Settings order.
+    var badgeAttention: ModernQuotaRow.Attention? {
+        let attentions = remainder.hiddenRows.compactMap(ModernQuotaRow.attention(for:))
+        return attentions.contains(.alert) ? .alert : attentions.first
+    }
+
     var expanded = false
     var badgeHover: (Bool) -> Void = { _ in }
     var tap: () -> Void = {}
@@ -498,7 +505,7 @@ struct ModernQuotaRemainder: View {
                 HStack(spacing: 6) {
                     ModernDisclosureChevron(expanded: expanded)
                     countText
-                    if !expanded, let attention = remainder.hiddenRows.compactMap(ModernQuotaRow.attention(for:)).first {
+                    if !expanded, let attention = badgeAttention {
                         ModernCornerBadge(attention: attention, ring: .clear)
                     }
                     Spacer(minLength: 0)
@@ -725,7 +732,7 @@ struct ModernInsetWell: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         let light = theme == .light
-        let stops = light ? [Color(settingsHex: 0xF0F2F4), Color(settingsHex: 0xF4F5F7)]
+        let stops = light ? [Color(settingsHex: 0xE7E9EB), Color(settingsHex: 0xEBEDEF)]
                           : [Color.black.opacity(0.26), Color.black.opacity(0.15)]
         return shape
             .fill(LinearGradient(colors: stops,
@@ -743,7 +750,7 @@ struct ModernInsetWell: View {
             .overlay {
                 // 下沿：接住光的一道亮线，往上很快淡掉。
                 shape
-                    .strokeBorder(Color.white.opacity(light ? 1 : 0.07), lineWidth: 1)
+                    .strokeBorder(Color.white.opacity(light ? 0.65 : 0.07), lineWidth: 1)
                     .mask(alignment: .bottom) {
                         LinearGradient(colors: [.clear, .white], startPoint: .top, endPoint: .bottom)
                             .frame(height: radius)
