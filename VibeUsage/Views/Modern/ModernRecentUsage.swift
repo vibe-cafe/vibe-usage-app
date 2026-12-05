@@ -182,10 +182,8 @@ struct ModernRecentUsageBody: View {
         guard costRollPending, let oldCost = visibleCost(in: figures), let newCost = visibleCost(in: next),
               oldCost != newCost else { return false }
         let units = appState.modernPanel.usage
-        let oldText = RecentUsageNumber.cost(oldCost, units: units)
-        let newText = RecentUsageNumber.cost(newCost, units: units)
-        guard RecentUsageNumber.parts(oldText, dropsCentsFromHundred: true) !=
-              RecentUsageNumber.parts(newText, dropsCentsFromHundred: true) else { return false }
+        guard RecentUsageNumber.bigCost(oldCost, units: units) !=
+              RecentUsageNumber.bigCost(newCost, units: units) else { return false }
         costRoll &+= 1
         return true
     }
@@ -222,7 +220,7 @@ struct ModernRecentUsageBody: View {
         numbers.amounts[.active] = figures.activity.map { Double($0.activeSeconds) }
         numbers.cost = figures.text(.cost)
         numbers.token = figures.text(.token)
-        numbers.cached = figures.total.map { figures.units.formatTokens($0.cached) } ?? "—"
+        numbers.cached = figures.cachedText
         if !activityRead.loading {
             numbers.active = figures.text(.activeTime)
             numbers.work = figures.text(RecentUsageRow.workTime)

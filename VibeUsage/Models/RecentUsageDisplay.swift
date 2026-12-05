@@ -5,8 +5,8 @@ import Foundation
 // values: the card only lays them out. The totals, slots and units come from
 // the usage rules (#105); this file only turns them into labels and positions.
 
-/// One piece of the big number (134a, 134l–134o): the currency sign, the
-/// decimals and the units are set small, the integer large.
+/// One piece of a big number: the integer and its decimal are set large, the
+/// currency sign and the unit small (#257, the maintainer on 2026-12-05).
 struct RecentUsageNumberPart: Equatable {
     enum Role: Equatable { case symbol, integer, fraction, unit }
     let text: String
@@ -14,9 +14,9 @@ struct RecentUsageNumberPart: Equatable {
 }
 
 enum RecentUsageNumber {
-    /// Splits a formatted figure ("$41.20", "65.5M", "6550万", "3h 12m",
-    /// "1,234") for the big number. A cost of 100 or more is drawn without
-    /// its cents (134d, 134i), rounded; the exact value is in the hover.
+    /// Splits a formatted figure ("$44.5", "70.8M", "6551.2万", "<0.1K",
+    /// "3h 12m", "1,234") into its pieces. With `dropsCentsFromHundred` (the
+    /// details rings' center) a cost of 100 or more loses its cents, rounded.
     static func parts(_ formatted: String, dropsCentsFromHundred: Bool = false) -> [RecentUsageNumberPart] {
         // ASCII digits only: 万 and 亿 count as numbers to `Character.isNumber`.
         func isDigit(_ character: Character) -> Bool { character.isASCII && character.isNumber }
@@ -85,6 +85,54 @@ enum RecentUsageNumber {
     static func cost(_ usd: Double, units: UsagePanelState) -> String {
         units.formatCost(usd).replacingOccurrences(of: "￥", with: "¥")
     }
+
+    // MARK: The four big numbers (#257)
+
+    // 近期消耗的四个大数字（费用、Token、缓存、活跃）一律写到一位小数，四舍五入，
+    // 整数也补 .0（维护者 2026-12-05：都要小数，精确到 1 位）。只用在这四个数字上：
+    // 曲线峰值、悬停、详情的 AI 工时和分布环仍用上面的写法；精确值在浮层里。
+
+    /// 「$44.5」「$1027.0」「¥288.4」；没花钱「$0.0」，花了但不到 0.05「<$0.1」。
+    static func bigCost(_ usd: Double, units: UsagePanelState) -> String {
+        let sign = units.usesCNY ? "¥" : "$"
+        let value = units.usesCNY ? usd * Formatters.cnyPerUsd : usd
+        guard value > 0 else { return "\(sign)0.0" }
+        let scaled = value * 10
+        // Conversion or addition can leave a decimal midpoint one ULP below the half.
+        // Only nudge while a step is smaller than half a tenth, so whole tenths stay whole.
+        let tenths = Int((scaled.ulp < 0.5 ? scaled.nextUp : scaled).rounded())
+        return tenths == 0 ? "<\(sign)0.1" : sign + tenthsText(tenths)
+    }
+
+    /// K、M、B（或万、亿）一位小数：「70.8M」「421.3M」「1.6B」「6551.2万」。不到一个
+    /// K（万）也用它（850 →「0.9K」），不到 0.05 个「<0.1K」，0 写「0.0」。进到
+    /// 1000.0 K 换成 M（999,950 →「1.0M」），9999.95 万换成亿。
+    static func bigTokens(_ tokens: Int, units: UsagePanelState) -> String {
+        guard tokens > 0 else { return "0.0" }
+        let steps: [(factor: Int, suffix: String)] = units.usesChineseTokens
+            ? [(10_000, "万"), (100_000_000, "亿")]
+            : [(1_000, "K"), (1_000_000, "M"), (1_000_000_000, "B")]
+        func tenths(_ step: Int) -> Int { (tokens * 10 + steps[step].factor / 2) / steps[step].factor }
+        var step = steps.lastIndex { tokens >= $0.factor } ?? 0
+        while step + 1 < steps.count, tenths(step) >= 10 * steps[step + 1].factor / steps[step].factor {
+            step += 1
+        }
+        let value = tenths(step)
+        return value == 0 ? "<0.1" + steps[step].suffix : tenthsText(value) + steps[step].suffix
+    }
+
+    /// 一律按小时：「3.7h」「73.0h」，不满 1 小时也是（48 分钟「0.8h」），不到 3 分钟
+    /// 「<0.1h」，0 写「0.0h」。精确时长在浮层（`exactDuration`）。
+    static func bigDuration(_ seconds: Int) -> String {
+        guard seconds > 0 else { return "0.0h" }
+        let tenths = (seconds * 10 + 1_800) / 3_600
+        return tenths == 0 ? "<0.1h" : tenthsText(tenths) + "h"
+    }
+
+    /// 717113 →「71711.3」. Whole tenths, so no binary rounding (0.85 stays 0.9).
+    private static func tenthsText(_ tenths: Int) -> String {
+        "\(tenths / 10).\(tenths % 10)"
+    }
 }
 
 /// Metrics shown in the strip or its work-time disclosure.
@@ -103,13 +151,18 @@ struct RecentUsageFigures {
     let activity: ActivityTime?
     let units: UsagePanelState
 
-    /// The big number or a small row's value.
+    /// The big number (one decimal, #257).
     func text(_ metric: ChartMode) -> String {
         switch metric {
-        case .cost: total.map { RecentUsageNumber.cost($0.cost, units: units) } ?? "—"
-        case .token: total.map { units.formatTokens($0.totalTokens) } ?? "—"
-        case .activeTime: activity.map { RecentUsageNumber.duration($0.activeSeconds) } ?? "—"
+        case .cost: total.map { RecentUsageNumber.bigCost($0.cost, units: units) } ?? "—"
+        case .token: total.map { RecentUsageNumber.bigTokens($0.totalTokens, units: units) } ?? "—"
+        case .activeTime: activity.map { RecentUsageNumber.bigDuration($0.activeSeconds) } ?? "—"
         }
+    }
+
+    /// The 缓存 big number, on Token's rule.
+    var cachedText: String {
+        total.map { RecentUsageNumber.bigTokens($0.cached, units: units) } ?? "—"
     }
 
     /// A small row's value; AI 工时 follows 活跃's rule (「—」 without a
@@ -245,9 +298,8 @@ struct RecentUsageChart {
                     if time.workSeconds > 0 {
                         rows.append(.init(label: "AI 工时", value: RecentUsageNumber.duration(time.workSeconds)))
                     }
-                    if let parallel = time.parallelText {
-                        rows.append(.init(label: "平均同时",
-                                          value: String(parallel.dropFirst("平均同时 ".count))))
+                    if let parallel = time.parallelValue {
+                        rows.append(.init(label: "平均并行", value: parallel))
                     }
                     tooltips.append(.table(period: period, rows: rows))
                 } else {

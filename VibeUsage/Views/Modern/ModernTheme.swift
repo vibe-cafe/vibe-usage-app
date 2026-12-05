@@ -77,6 +77,9 @@ enum ModernTheme {
     func figure(_ size: CGFloat) -> Font { .custom(figureFace, fixedSize: size) }
     static let figureTracking: CGFloat = -0.06
     var figureFace: String { self == .light ? "JetBrainsMono-Regular" : "JetBrainsMono-Light" }
+    /// A big number's unit and currency sign (#257): one weight above the
+    /// digits, so at six tenths of their size the strokes match.
+    var figureUnitFace: String { self == .light ? "JetBrainsMono-Medium" : "JetBrainsMono-Regular" }
 
     /// JetBrains Mono, for every number.
     static func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
