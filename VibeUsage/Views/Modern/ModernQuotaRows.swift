@@ -711,7 +711,7 @@ struct ModernInsetWell: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         let light = theme == .light
-        let stops = light ? [Color(settingsHex: 0xF0F2F4), Color(settingsHex: 0xF4F5F7)]
+        let stops = light ? [Color(settingsHex: 0xE7E9EB), Color(settingsHex: 0xEBEDEF)]
                           : [Color.black.opacity(0.26), Color.black.opacity(0.15)]
         return shape
             .fill(LinearGradient(colors: stops,
