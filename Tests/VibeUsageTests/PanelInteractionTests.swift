@@ -32,10 +32,11 @@ final class PanelInteractionTests: XCTestCase {
         let state = rig.state
         let context = "\(mode)"
 
-        // The four figures: 费用, Token and 活跃 choose the curve; 缓存 is not a button.
+        // Click each figure in the real panel, including the third column for cached Token.
         let figures = rig.controls { $0.height.near(54) }
-        XCTAssertEqual(figures.count, 3, context)
-        for (index, metric) in [(1, ChartMode.token), (2, .activeTime), (0, .cost)] {
+        XCTAssertEqual(figures.count, 4, context)
+        guard figures.count == 4 else { return }
+        for (index, metric) in [(1, RecentUsageMetric.token), (2, .cached), (3, .activeTime), (0, .cost)] {
             try await rig.click(figures[index]) { state.modernPanel.hero == metric }
             XCTAssertEqual(state.modernPanel.hero, metric, "Figure \(index), \(context)")
         }

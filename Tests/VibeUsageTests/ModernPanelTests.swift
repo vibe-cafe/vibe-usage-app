@@ -37,13 +37,30 @@ struct ModernPanelTests {
         let state = makeAppState()
         #expect(state.modernPanel.hero == .cost)
 
-        for metric in [ChartMode.token, .activeTime, .cost] {
-            state.modernPanel.hero = metric
+        for metric in [RecentUsageMetric.token, .cached, .activeTime, .cost] {
+            state.modernPanel.clickFigure(metric)
             await state.panelWillOpen().value
             #expect(state.modernPanel.hero == metric)
             let relaunched = makeAppState()
             await relaunched.panelWillOpen().value
             #expect(relaunched.modernPanel.hero == metric)
+        }
+    }
+
+    @Test @MainActor
+    func clickingCacheAfterRestoringAnOldMetricPreservesTheTokenUnit() {
+        let domain = TestPreferences.makeDomain("LegacyRecentUsageMetric")
+        defer { TestPreferences.remove(domain) }
+        let defaults = UserDefaults(suiteName: domain)!
+        for (saved, metric) in [("费用", RecentUsageMetric.cost), ("Token", .token), ("活跃", .activeTime)] {
+            defaults.set(saved, forKey: "recentUsageMetric")
+            let panel = ModernPanelState(defaults: defaults)
+            #expect(panel.hero == metric)
+            panel.clickFigure(.cached)
+            #expect(panel.hero == .cached)
+            panel.clickFigure(.cached)
+            #expect(!panel.usage.usesChineseTokens)
+            #expect(ModernPanelState(defaults: defaults).hero == .cached)
         }
     }
 

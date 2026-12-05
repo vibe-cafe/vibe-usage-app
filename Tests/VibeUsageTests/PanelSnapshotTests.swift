@@ -537,13 +537,14 @@ struct PanelScene {
         PanelScene(id: "56-页脚-同步出错长原因", syncStatus: .error(
             "同步失败: 本地同步工具读取历史记录时崩溃（RangeError: Invalid string length）。请更新 @vibe-cafe/vibe-usage 后重试；订阅配额监控可在设置中单独开启或关闭。"
         ), recent: .init()),
+        PanelScene(id: "57-曲线是缓存", recent: .init(hero: .cached, preview: .init(hoveredSlot: 18))),
     ]
 }
 
 /// What 近期消耗 shows in a scene.
 struct RecentUsageScene {
     var range: TimeRange = .oneDay  // 12-04 起默认 24H
-    var hero: ChartMode = .cost
+    var hero: RecentUsageMetric = .cost
     var cny = false
     var chineseTokens = false
     var filters = FilterState()

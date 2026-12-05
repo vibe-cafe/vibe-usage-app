@@ -61,6 +61,8 @@ struct RecentUsageDisplayTests {
         #expect(figures.unitHint(.cost) == "点一下换成人民币")
         #expect(figures.text(.token) == "65.5M")
         #expect(figures.exactText(.token) == "65,500,000")
+        #expect(figures.exactText(.cached) == "52,400,000")
+        #expect(figures.unitHint(.cached) == nil)
         #expect(figures.text(.activeTime) == "—")
         #expect(figures.text(.workTime) == "—")
 
@@ -72,8 +74,7 @@ struct RecentUsageDisplayTests {
         #expect(figures.unitHint(.cost) == "点一下换成美元")
         #expect(figures.text(.activeTime) == "3.2h")
         #expect(figures.text(.workTime) == "4.5h")
-        #expect(RecentUsageStripMetric.four.map(\.shortName) == ["费用", "Token", "缓存", "活跃"])
-        #expect(RecentUsageStripMetric.four.map(\.chartMode) == [.cost, .token, nil, .activeTime])
+        #expect(RecentUsageMetric.allCases.map(\.rawValue) == ["费用", "Token", "缓存", "活跃"])
 
         // A recorded period without any: the big number 「0.0h」 (#257), AI 工时 「0m」.
         let idle = RecentUsageFigures(total: total, activity: ActivityTime(activeSeconds: 0, workSeconds: 0, parallel: nil),
@@ -129,9 +130,9 @@ struct RecentUsageDisplayTests {
         let total = UsageDisplaySnapshot(buckets: [bucket("2026-11-27T02:00:00Z", cost: 1, tokens: 1_000)],
                                          dataRange: .days(7), now: date("2026-11-27T07:42:00Z"),
                                          calendar: calendar).total
-        #expect(RecentUsageFigures(total: total, activity: nil, units: UsagePanelState()).cachedText
+        #expect(RecentUsageFigures(total: total, activity: nil, units: UsagePanelState()).text(.cached)
             == RecentUsageNumber.bigTokens(total.cached, units: UsagePanelState()))
-        #expect(RecentUsageFigures(total: nil, activity: nil, units: UsagePanelState()).cachedText == "—")
+        #expect(RecentUsageFigures(total: nil, activity: nil, units: UsagePanelState()).text(.cached) == "—")
     }
 
     @Test func bigCostRoundsHalfUpAfterAddingBucketsAndConvertingCurrency() {
@@ -878,6 +879,7 @@ struct RecentUsageDisplayTests {
 
         units.toggleHeroUnit()
         #expect(RecentUsageChart.axisLabel(15_100_000, metric: .token, units: units) == "1510万")
+        #expect(RecentUsageChart.axisLabel(12_080_000, metric: .cached, units: units) == "1210万")
         let plain = UsagePanelState()
         #expect(RecentUsageChart.axisLabel(1_510_000, metric: .token, units: plain) == "1.5M")
         #expect(RecentUsageChart.axisLabel(1_000_000_000, metric: .token, units: plain) == "1B")
@@ -886,6 +888,44 @@ struct RecentUsageDisplayTests {
         #expect(RecentUsageChart.axisLabel(5.17, metric: .cost, units: plain) == "$5.2")
         #expect(RecentUsageChart.axisLabel(0.5, metric: .cost, units: plain) == "$0.5")
         #expect(RecentUsageChart.axisLabel(2_880, metric: .activeTime, units: plain) == "48m")
+    }
+
+    @Test func cacheCurveCountsOnlyMatchingCacheReadsOnTheTokenGrid() {
+        let now = date("2026-11-27T07:42:00Z")
+        func row(_ hour: String, _ cached: Int, source: String = "codex", model: String = "m",
+                 host: String = "mac") -> UsageBucket {
+            UsageBucket(source: source, model: model, project: "p", hostname: host,
+                        bucketStart: "2026-11-27T\(hour):00:00Z", inputTokens: 400, outputTokens: 100,
+                        cacheCreation5mTokens: 25, cacheCreation1hTokens: 50, cachedInputTokens: cached,
+                        reasoningOutputTokens: 5, totalTokens: cached + 580, estimatedCost: nil)
+        }
+        let buckets = [row("05", 10_000), row("05", 2_100), row("06", 0), row("07", 300),
+                       row("07", 900, source: "other"), row("07", 800, model: "other"), row("07", 700, host: "other")]
+        let filters = UsagePanelFilters(sources: ["codex"], models: ["m"], hostnames: ["mac"])
+        let today = UsageQueryRange.from(calendar.startOfDay(for: now))
+        let uncached = UsageDisplaySnapshot(buckets: [row("06", 0)], dataRange: today, now: now, calendar: calendar)
+        #expect(!RecentUsageChart.isEmpty(.cached, snapshot: uncached, activity: nil))
+        for range in [today, .days(1), .days(7), .days(30), .days(90)] {
+            let snapshot = UsageDisplaySnapshot(buckets: buckets, dataRange: range, filters: filters,
+                                                now: now, calendar: calendar)
+            func chart(_ metric: RecentUsageMetric) -> RecentUsageChart {
+                RecentUsageChart(snapshot: snapshot, metric: metric, activity: [], units: .init(),
+                                 rolling: range == .days(1), now: now, calendar: calendar)
+            }
+            let cache = chart(.cached)
+            let values = cache.hoverPoints.map(\.value)
+            #expect(cache.hoverPoints.map(\.x) == chart(.token).hoverPoints.map(\.x))
+            #expect(values.reduce(0, +) == 12_400)
+            #expect(snapshot.total.cached == 12_400)
+            if range == today || range == .days(1) {
+                #expect(Array(values.suffix(3)) == [12_100, 0, 300])
+                #expect(cache.peakLabel == "12K")
+                #expect(cache.tooltips.suffix(3).first == .line(period: "13:00–14:00", value: "12.1K"))
+            } else {
+                #expect(values.last == 12_400)
+                #expect(cache.peak == 12_400)
+            }
+        }
     }
 
     // MARK: Activity
@@ -951,6 +991,7 @@ struct RecentUsageDisplayTests {
                                     timeZone: calendar.timeZone)
         #expect(RecentUsageChart.isEmpty(.cost, snapshot: snapshot, activity: report))
         #expect(RecentUsageChart.isEmpty(.token, snapshot: snapshot, activity: report))
+        #expect(RecentUsageChart.isEmpty(.cached, snapshot: snapshot, activity: report))
         #expect(!RecentUsageChart.isEmpty(.activeTime, snapshot: snapshot, activity: report))
         // Active time that has not arrived is not 「暂无数据」; none recorded is.
         #expect(!RecentUsageChart.isEmpty(.activeTime, snapshot: snapshot, activity: nil))

@@ -35,7 +35,7 @@ final class ModernPanelState {
     init(defaults: UserDefaults? = nil) {
         self.defaults = defaults
         if let savedMetric = defaults?.string(forKey: Self.recentUsageMetricKey),
-           let metric = ChartMode(rawValue: savedMetric) {
+           let metric = RecentUsageMetric(rawValue: savedMetric) {
             usage.hero = metric
         }
     }
@@ -56,12 +56,20 @@ final class ModernPanelState {
     }
 
     /// The selected curve in 近期消耗.
-    var hero: ChartMode {
+    var hero: RecentUsageMetric {
         get { usage.hero }
         set {
             guard newValue != usage.hero else { return }
             usage.hero = newValue
             defaults?.set(newValue.rawValue, forKey: Self.recentUsageMetricKey)
+        }
+    }
+
+    func clickFigure(_ metric: RecentUsageMetric) {
+        if metric == hero {
+            usage.toggleHeroUnit()
+        } else {
+            hero = metric
         }
     }
 

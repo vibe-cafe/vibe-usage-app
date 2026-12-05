@@ -197,7 +197,7 @@ struct ModernRecentUsageBody: View {
     /// The curve of the big number's metric. Active time is drawn over the
     /// slots of the usage it is filtered like (period, terminal and tool),
     /// so a model filter neither cuts its start nor hides it.
-    private func makeChart(_ snapshot: UsageDisplaySnapshot, hero: ChartMode, units: UsagePanelState) -> RecentUsageChart {
+    private func makeChart(_ snapshot: UsageDisplaySnapshot, hero: RecentUsageMetric, units: UsagePanelState) -> RecentUsageChart {
         if hero == .activeTime {
             let grid = activityGrid ?? snapshot.grid
             return RecentUsageChart(activityGrid: grid, activity: RecentUsageChart.activity(activity, grid: grid),
@@ -208,7 +208,7 @@ struct ModernRecentUsageBody: View {
                                 units: units, rolling: builtRange == .oneDay, now: builtAt)
     }
 
-    private func stripValues(_ figures: RecentUsageFigures?, hero: ChartMode, isEmpty: Bool = false,
+    private func stripValues(_ figures: RecentUsageFigures?, hero: RecentUsageMetric, isEmpty: Bool = false,
                               faded: Bool = false) -> RecentUsageStripValues {
         var numbers = RecentUsageStripValues(hero: hero, isEmpty: isEmpty, faded: faded)
         guard let figures else { return numbers }
@@ -217,10 +217,10 @@ struct ModernRecentUsageBody: View {
         numbers.amounts[.cost] = figures.total?.cost
         numbers.amounts[.token] = figures.total.map { Double($0.totalTokens) }
         numbers.amounts[.cached] = figures.total.map { Double($0.cached) }
-        numbers.amounts[.active] = figures.activity.map { Double($0.activeSeconds) }
+        numbers.amounts[.activeTime] = figures.activity.map { Double($0.activeSeconds) }
         numbers.cost = figures.text(.cost)
         numbers.token = figures.text(.token)
-        numbers.cached = figures.cachedText
+        numbers.cached = figures.text(.cached)
         if !activityRead.loading {
             numbers.active = figures.text(.activeTime)
             numbers.work = figures.text(RecentUsageRow.workTime)
