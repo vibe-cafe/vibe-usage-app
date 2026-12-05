@@ -29,6 +29,9 @@ enum ModernTheme {
     var panel: Color { Color(settingsHex: self == .light ? 0xE4E6E9 : 0x131619) }
     var cardTop: Color { Color(settingsHex: self == .light ? 0xF4F5F7 : 0x1E2227) }
     var cardBottom: Color { Color(settingsHex: self == .light ? 0xEFF1F3 : 0x181B1F) }
+    /// The card's middle tone, the ring that cuts a corner badge out of its icon tile.
+    /// Keep it between `cardTop` and `cardBottom`.
+    var badgeRing: Color { Color(settingsHex: self == .light ? 0xF2F3F5 : 0x1C1F24) }
     /// The filter menu's selection lamp.
     var well: Color { Color(settingsHex: self == .light ? 0xD5D8DD : 0x0D1013) }
     var lampOn: Color { Color(settingsHex: self == .light ? 0x171B1E : 0xEEF0F2) }
