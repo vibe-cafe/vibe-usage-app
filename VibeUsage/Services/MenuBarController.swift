@@ -117,6 +117,121 @@ enum PopoverPanelResize {
     }
 }
 
+/// Moves the new panel's window to a new height on the spring the cards use
+/// for 「› 其余 N 个」 and 「› 详情」 (`ModernPanelMotion.disclosure`), from the
+/// instant the disclosure was clicked. SwiftUI animates the cards; the window
+/// used to take the final height on the next run-loop turn, so it jumped
+/// while they moved (#255). Each display frame sets the window to the
+/// spring's value for that frame's timestamp, which is the curve and the clock
+/// SwiftUI uses, so the bottom edge and the cards stay together. The window
+/// keeps its top edge and the content layer its anchor
+/// (`PopoverPanelResize.resize`). A new height while moving continues from the
+/// current height and speed, as SwiftUI's spring does. Other height changes
+/// (a reading arriving, a banner closed, a skin, the open itself) are not
+/// animated by SwiftUI either, and still apply at once.
+@MainActor
+final class PanelHeightAnimator: NSObject {
+    let spring: Spring
+    private weak var panel: NSWindow?
+    private var width: CGFloat = 0
+    private var from: CGFloat = 0
+    private var delta: CGFloat = 0
+    private var velocity: Double = 0
+    private var start: CFTimeInterval = 0
+    private var cap: CGFloat = .infinity
+    private var link: CADisplayLink?
+    /// The height being moved to; nil while still.
+    private(set) var target: CGFloat?
+
+    init(spring: Spring = ModernPanelMotion.disclosure) {
+        self.spring = spring
+    }
+
+    var isRunning: Bool { target != nil }
+
+    /// Gives `panel` the size it should have now: moving on the spring when a
+    /// disclosure started it (or it is already moving), at once otherwise.
+    /// `canAnimate` is false while a skin owns the panel, the panel is hidden
+    /// or opening or closing; a width change never animates.
+    func apply(_ panel: NSWindow, size: NSSize, disclosureStart: CFTimeInterval?, canAnimate: Bool,
+               cap: CGFloat, now: CFTimeInterval = CACurrentMediaTime(), drivesItself: Bool = true) {
+        let animates = canAnimate && abs(panel.frame.width - size.width) < 0.5
+            && (disclosureStart != nil || isRunning)
+        guard animates else {
+            stop()
+            PopoverPanelResize.resize(panel, width: size.width, height: size.height)
+            return
+        }
+        if let target, self.panel === panel, abs(target - size.height) < 0.5 { return }
+        if isRunning, self.panel === panel {
+            // Carry the current height and speed into the new target.
+            let elapsed = max(0, now - start)
+            from += CGFloat(spring.value(target: Double(delta), initialVelocity: velocity, time: elapsed))
+            velocity = spring.velocity(target: Double(delta), initialVelocity: velocity, time: elapsed)
+            start = now
+        } else {
+            from = panel.frame.height
+            velocity = 0
+            start = min(disclosureStart ?? now, now)
+        }
+        self.panel = panel
+        width = size.width
+        delta = size.height - from
+        target = size.height
+        self.cap = cap
+        guard drivesItself else { return }
+        if link == nil, let view = panel.contentView {
+            let link = view.displayLink(target: self, selector: #selector(tick(_:)))
+            link.add(to: .main, forMode: .common)
+            self.link = link
+        }
+        step(at: now)
+    }
+
+    /// The window's height for a display frame at `time`.
+    func height(at time: CFTimeInterval) -> CGFloat? {
+        guard let target else { return nil }
+        if hasArrived(at: time) { return target }
+        let moved = CGFloat(spring.value(target: Double(delta), initialVelocity: velocity, time: max(0, time - start)))
+        return min(cap, max(1, from + moved))
+    }
+
+    private func hasArrived(at time: CFTimeInterval) -> Bool {
+        time - start >= spring.settlingDuration - 0.000_1
+    }
+
+    /// Sets the window for a frame at `time`; false once it has arrived.
+    @discardableResult
+    func step(at time: CFTimeInterval) -> Bool {
+        guard let panel, let height = height(at: time) else {
+            stop()
+            return false
+        }
+        PopoverPanelResize.resize(panel, width: width, height: height)
+        if hasArrived(at: time) {
+            stop()
+            return false
+        }
+        return true
+    }
+
+    /// Puts the window at the height it is moving to and stops.
+    func finish() {
+        if let panel, let target { PopoverPanelResize.resize(panel, width: width, height: target) }
+        stop()
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+        target = nil
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        step(at: link.targetTimestamp)
+    }
+}
+
 /// The status item's layout: the icon, then nothing, one line or two stacked
 /// lines of figures. The status item shows it as a template image drawn from
 /// this view (`MenuBarStatusImage`); SwiftUI lays the lines out, which keeps
@@ -450,6 +565,8 @@ final class MenuBarController: NSObject {
     /// the new panel appears at its final height.
     private var panelHost: NSView?
     private var modernResizeScheduled = false
+    /// Moves the window with the cards when 「其余 N 个」 or 「详情」 opens or closes.
+    private let heightAnimator = PanelHeightAnimator()
     /// The skin branch; nil while web skins are switched off (`SkinFeature`).
     private let skins: SkinFeature
     private var skinPanel: SkinPanel? { skins.panel }
@@ -775,6 +892,7 @@ final class MenuBarController: NSObject {
         appState.rateLimitPanelVisibilityChanged(visible: false)
         let closingSkin = skinPanel
         closingSkin?.panelWillClose()
+        heightAnimator.finish()
         animateClose(panel) { [weak self] in
             panel.orderOut(nil)
             closingSkin?.panelDidClose()
@@ -881,6 +999,7 @@ final class MenuBarController: NSObject {
             topGap: Self.panelTopGap,
             edgeInset: Self.panelEdgeInset
         )
+        heightAnimator.stop()
         PopoverPanelResize.resize(panel, width: size.width, height: size.height)
         panel.setFrameTopLeftPoint(topLeft)
     }
@@ -899,7 +1018,8 @@ final class MenuBarController: NSObject {
             // A skin owns the panel: its size, not this report, decides.
             guard self.skinPanel?.size == nil, self.appState.interfaceStyle.current == .modern,
                   self.modernPreferredHeight != nil else { return }
-            self.resizePanel()
+            // A disclosure's height change moves on the cards' spring, from the click.
+            self.resizePanel(disclosureStart: self.appState.modernPanel.takeDisclosureStart(now: CACurrentMediaTime()))
         }
     }
 
@@ -911,11 +1031,15 @@ final class MenuBarController: NSObject {
     }
 
     /// Gives the panel the size it should have now, keeping its top-right
-    /// corner where it is.
-    private func resizePanel() {
+    /// corner where it is: on the cards' spring after a disclosure in the
+    /// visible new panel (`PanelHeightAnimator`), at once otherwise.
+    private func resizePanel(disclosureStart: CFTimeInterval? = nil) {
         guard let panel else { return }
         let size = panelSize(for: panel)
-        PopoverPanelResize.resize(panel, width: size.width, height: size.height)
+        let canAnimate = panel.isVisible && !isAnimating && skinPanel?.size == nil
+            && appState.interfaceStyle.current == .modern
+        heightAnimator.apply(panel, size: size, disclosureStart: disclosureStart, canAnimate: canAnimate,
+                             cap: modernLayout.maxHeight)
     }
 
     private func statusItemButtonScreenFrame() -> NSRect? {

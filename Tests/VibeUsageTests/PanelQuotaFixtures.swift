@@ -59,6 +59,9 @@ enum PanelQuotas: Sendable {
     /// windows (the longest name with two three-digit numbers), Cursor and
     /// Grok folded.
     case agyCrowded
+    /// The external-test screenshot of 2026-12-05: Cursor and Grok folded
+    /// under 「其余 2 个」, each with a single 7d window.
+    case foldedWeekly
 
     func snapshots(now: Date) -> [ProviderRateLimit] {
         let b = Builder(now: now)
@@ -161,6 +164,9 @@ enum PanelQuotas: Sendable {
             set(b.snapshot(.codex, nil, b.window(53, 168, due: 64), plan: "Pro"))
             set(b.snapshot(.claudeCode, b.window(99, 5, due: 88), b.window(39, 168, due: 21), plan: "Max"))
             set(b.snapshot(.antigravity, .init(utilization: 0), b.window(100, 168, due: 91)))
+        case .foldedWeekly:
+            set(b.snapshot(.cursor, nil, b.window(63, 168, due: 48), plan: "Pro"))
+            set(b.snapshot(.grok, nil, b.window(88, 168, due: 71)))
         }
         return ProviderRateLimit.Provider.allCases.compactMap { byProvider[$0] }
     }

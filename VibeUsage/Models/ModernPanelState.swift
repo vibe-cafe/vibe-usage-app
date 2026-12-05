@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import QuartzCore
 
 /// Which quotas a 「刷新额度」 click reads again.
 enum QuotaRefreshScope: Equatable {
@@ -72,6 +73,26 @@ final class ModernPanelState {
 
     /// Shared by the three distributions; changing it reuses the snapshot.
     var distributionMetric: MetricMode = .tokens
+
+    /// When 「› 其余 N 个」 or 「› 详情」 last opened or closed, on the display
+    /// link's clock (`CACurrentMediaTime`). `MenuBarController` takes it with
+    /// the height change that follows and moves the window from that instant
+    /// on the same spring as the cards (`ModernPanelMotion.disclosure`), so
+    /// the window no longer jumps while the content animates (#255).
+    @ObservationIgnored private(set) var disclosureStartedAt: CFTimeInterval?
+    @ObservationIgnored var clock: () -> CFTimeInterval = { CACurrentMediaTime() }
+
+    func noteDisclosure() {
+        disclosureStartedAt = clock()
+    }
+
+    /// The disclosure's start, once, for the height change it caused. One
+    /// older than half a second belongs to no current change.
+    func takeDisclosureStart(now: CFTimeInterval) -> CFTimeInterval? {
+        defer { disclosureStartedAt = nil }
+        guard let start = disclosureStartedAt, now - start < 0.5 else { return nil }
+        return start
+    }
 
     /// What every usage number of the new panel counts (近期消耗 and the
     /// details cards): the manual terminal, tool and model filters, with the

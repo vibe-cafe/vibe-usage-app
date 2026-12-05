@@ -1,0 +1,484 @@
+import AppKit
+import SwiftUI
+import XCTest
+@testable import VibeUsage
+
+/// #255, from the external-test build: the panel's controls take real AppKit
+/// clicks in both palettes, 「其余 N 个」's popover keeps each row on one
+/// line, the window moves with the cards when a disclosure opens or closes,
+/// and the classic card row has no scroller on its dark window.
+///
+/// The panel is a real `PopoverPanel` hosting `PanelRootView` the way
+/// `MenuBarController` builds it, placed off screen and never shown; clicks go
+/// through `NSApp.sendEvent` (`sendMouseClick`). Fixture data only: the sync
+/// is a stand-in, no quota coordinator exists (「刷新额度」 reads nothing).
+@MainActor
+final class PanelInteractionTests: XCTestCase {
+    // MARK: - Clicks (issue 2)
+
+    /// Before the fix, in light only, every control in 近期消耗's title row
+    /// (the five periods, the filter icon, the subscription chip's ×) was dead:
+    /// the light card's 260 pt top gradient hung below the shorter 订阅配额
+    /// card, which sits above 近期消耗 (`zIndex(1)` for its hover popovers),
+    /// and `clipShape` hides that overflow but does not stop it taking clicks.
+    func testEveryControlTakesAClickInBothPalettes() async throws {
+        for mode in [AppearanceMode.light, .dark] {
+            try await checkControls(mode)
+        }
+    }
+
+    private func checkControls(_ mode: AppearanceMode) async throws {
+        let rig = try await PanelRig(PanelScene(id: "clicks", recent: .init()), appearance: mode)
+        defer { rig.close() }
+        let state = rig.state
+        let context = "\(mode)"
+
+        // The four figures: 费用, Token and 活跃 choose the curve; 缓存 is not a button.
+        let figures = rig.controls { $0.height.near(54) }
+        XCTAssertEqual(figures.count, 3, context)
+        for (index, metric) in [(1, ChartMode.token), (2, .activeTime), (0, .cost)] {
+            try await rig.click(figures[index])
+            XCTAssertEqual(state.modernPanel.hero, metric, "Figure \(index), \(context)")
+        }
+
+        // The quick periods and the filter icon share the title row.
+        let titleRow = rig.controls { $0.height.near(20) && $0.width < 45 }
+        XCTAssertEqual(titleRow.count, 6, context)
+        for (index, period) in [(4, TimeRange.ninetyDays), (3, .thirtyDays), (2, .sevenDays), (0, .today), (1, .oneDay)] {
+            try await rig.click(titleRow[index])
+            XCTAssertEqual(state.timeRange, period, "Period chip \(index), \(context)")
+        }
+        try await rig.click(titleRow[5])
+        XCTAssertTrue(state.modernPanel.filterMenu.isOpen, "Filter icon, \(context)")
+        state.modernPanel.filterMenu.close()
+        try await rig.settle()
+
+        // 刷新额度: the press lands (the icon dims while held). No coordinator
+        // exists in the fixture, so the release reads nothing.
+        let refresh = try XCTUnwrap(rig.controls { $0.width.near(14) && $0.height.near(14) }.first, context)
+        let pressed = try await rig.pressChangesPixels(refresh)
+        XCTAssertTrue(pressed, "刷新额度, \(context)")
+
+        // The footer's sync status runs a sync (a stand-in here).
+        let sync = try XCTUnwrap(rig.controls { $0.height.near(14) && $0.width > 50 }.first, context)
+        try await rig.click(sync)
+        try await rig.wait { rig.syncs == 1 }
+        XCTAssertEqual(rig.syncs, 1, "页脚同步, \(context)")
+
+        // 「› 详情」, then its Token / 费用 switch once the window has followed.
+        let details = try XCTUnwrap(rig.controls { $0.height.near(16) && $0.width > 200 }.first, context)
+        try await rig.click(details)
+        XCTAssertTrue(state.modernPanel.detailsExpanded, "详情, \(context)")
+        try await rig.followReportedHeight()
+        // Token and 费用 sit at the end of 「› 详情」's row once it is open.
+        let metricChips = rig.controls { $0.height.near(20) && $0.width < 60 && abs($0.frame.midY - details.frame.midY) < 4 }
+        XCTAssertEqual(metricChips.count, 2, context)
+        let cost = try XCTUnwrap(metricChips.last, context)
+        try await rig.click(cost)
+        XCTAssertEqual(state.modernPanel.distributionMetric, .cost, "详情里的费用, \(context)")
+        try await rig.click(try XCTUnwrap(rig.controls { $0.height.near(16) && $0.width > 100 }.first, context))
+        XCTAssertFalse(state.modernPanel.detailsExpanded, "收起详情, \(context)")
+        try await rig.followReportedHeight()
+
+        // A subscription row filters 近期消耗; the chip's × in the title row clears it.
+        let rows = rig.controls { $0.height.near(28) && $0.width > 400 }
+        XCTAssertEqual(rows.count, 4, context)
+        try await rig.click(rows[0])
+        let selected = try XCTUnwrap(state.modernPanel.selectedSubscription, "订阅行, \(context)")
+        XCTAssertEqual(selected, state.quotaPanelDisplay(now: rig.now).overview.rows[0].provider, context)
+        let clear = try XCTUnwrap(rig.controls { $0.width.near(12) && $0.height.near(12) && $0.minY < rows[0].frame.minY + 300 }
+            .first { rig.isInScroll($0.view) }, context)
+        try await rig.click(clear)
+        XCTAssertNil(state.modernPanel.selectedSubscription, "订阅标签的 ×, \(context)")
+    }
+
+    // MARK: - 「其余 N 个」's popover (issue 1)
+
+    /// Cursor and Grok folded, each with a single 7d window (the 12-05
+    /// screenshot). Before the fix the table always had a second column;
+    /// with nothing but blank cells in it, the window column was laid out too
+    /// narrow, 「7d」 and the percentages broke over two lines and were drawn
+    /// past the popover's own frame (its background ended above them).
+    func testRemainderPopoverKeepsSingleWindowRowsOnOneLine() async throws {
+        _ = NSApplication.shared
+        AppFonts.register(from: try XCTUnwrap(PanelTestResources.bundle))
+        let now = Date()
+        let enabled: [ProviderRateLimit.Provider] = [.claudeCode, .codex, .antigravity, .cursor, .grok]
+        let weekly = PanelQuotas.foldedWeekly.snapshots(now: now)
+        var twoWindows = weekly
+        let cursor = try XCTUnwrap(twoWindows.firstIndex { $0.provider == .cursor })
+        twoWindows[cursor].fiveHour = RateLimitWindow(utilization: 20, resetsAt: now.addingTimeInterval(9_000),
+                                                      windowDuration: 18_000)
+
+        /// The popover's frame and how far down its ink reaches, drawn light
+        /// on black with room to spare below.
+        func popover(_ snapshots: [ProviderRateLimit]) async throws -> (frame: CGRect, inkBottom: CGFloat, slots: Int) {
+            let display = QuotaPanelDisplay(snapshots: snapshots, enabled: enabled, selected: nil, now: now)
+            let remainder = try XCTUnwrap(display.overview.remainder)
+            XCTAssertEqual(remainder.providers, [.cursor, .grok])
+            let measured = SizeBox()
+            let content = ModernQuotaRemainderPopoverContent(remainder: remainder)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { measured.frame = $0 }
+                .frame(width: 400, height: 200, alignment: .topLeading)
+                .background(Color.black)
+                .environment(\.modernTheme, .dark)
+            let host = OffscreenHost(content, size: CGSize(width: 400, height: 200))
+            try await host.settle()
+            let frame = try XCTUnwrap(measured.frame)
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: host.png(scale: 1)))
+            var inkBottom: CGFloat = 0
+            for y in 0..<bitmap.pixelsHigh {
+                for x in stride(from: 0, to: bitmap.pixelsWide, by: 1) {
+                    if let color = bitmap.colorAt(x: x, y: y), color.redComponent > 0.3 {
+                        inkBottom = CGFloat(y + 1)
+                        break
+                    }
+                }
+            }
+            return (frame, inkBottom, ModernQuotaRemainderPopoverContent.slotCount(remainder))
+        }
+        let single = try await popover(weekly)
+        let double = try await popover(twoWindows)
+        XCTAssertEqual(single.slots, 1)
+        XCTAssertEqual(double.slots, 2)
+        for (name, result) in [("single", single), ("double", double)] {
+            XCTAssertLessThanOrEqual(result.inkBottom, result.frame.maxY + 1,
+                                     "\(name): drawn past its frame \(result.frame), ink to \(result.inkBottom)")
+        }
+        XCTAssertEqual(single.frame.height, double.frame.height, accuracy: 0.5)
+    }
+
+    /// Collapsed, pointing at 「其余 N 个」 shows the popover of the first
+    /// hidden row's anchor; the two scenes that draw it point there.
+    func testRemainderHoverScenesPointAtTheFirstHiddenRow() throws {
+        let scenes = PanelScene.scenes.filter { $0.id.hasPrefix("49-") || $0.id.hasPrefix("50-") }
+        XCTAssertEqual(scenes.count, 2)
+        for scene in scenes {
+            let fixture = PanelFixture(scene)
+            defer { fixture.tearDown() }
+            let overview = fixture.state.quotaPanelDisplay(now: Date()).overview
+            XCTAssertFalse(scene.quotaPreview.overviewExpanded, scene.id)
+            XCTAssertEqual(scene.quotaPreview.hoveredOverviewBadge, overview.remainder?.hiddenRows.first?.provider, scene.id)
+        }
+    }
+
+    // MARK: - The window follows a disclosure (issue 3)
+
+    /// 「› 详情」 and 「› 其余 N 个」 note when they started, and the window then
+    /// moves on the cards' spring from that instant, top edge fixed, footer on
+    /// the bottom edge all the way. Before the fix nothing was noted and the
+    /// window took the final height on the next run-loop turn.
+    func testDisclosuresMoveTheWindowWithTheCards() async throws {
+        let rig = try await PanelRig(PanelScene(id: "motion", recent: .init()), appearance: .dark)
+        defer { rig.close() }
+        let details = try XCTUnwrap(rig.controls { $0.height.near(16) && $0.width > 200 }.first)
+        try await rig.checkDisclosure(details, opens: true)
+        try await rig.checkDisclosure(try XCTUnwrap(rig.controls { $0.height.near(16) && $0.width > 100 }.first),
+                                      opens: false)
+
+        let eight: [ProviderRateLimit.Provider] = [.claudeCode, .codex, .antigravity, .kimiCode, .cursor, .grok,
+                                                   .opencodeGo, .zCode]
+        let folded = try await PanelRig(PanelScene(id: "fold", subscriptions: eight, recent: .init()), appearance: .light)
+        defer { folded.close() }
+        let remainder = try XCTUnwrap(folded.controls { $0.height.near(20) && $0.width > 400 }.first)
+        try await folded.checkDisclosure(remainder, opens: true)
+    }
+
+    /// The window side alone: the spring's value at each frame, the top edge
+    /// and the content layer's anchor kept, a new target mid-way continuing
+    /// from where the window is, and changes without a disclosure at once.
+    func testHeightAnimatorFollowsTheSpringAndRetargetsWithoutAJump() throws {
+        _ = NSApplication.shared
+        let panel = PopoverPanel(contentRect: NSRect(x: 800, y: 300, width: 520, height: 605),
+                                 styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let content = try XCTUnwrap(panel.contentView)
+        content.wantsLayer = true
+        let layer = try XCTUnwrap(content.layer)
+        PopoverPanelResize.setAnchorPoint(CGPoint(x: 1, y: 1), for: layer)
+        let top = panel.frame.maxY
+        let animator = PanelHeightAnimator()
+        let spring = ModernPanelMotion.disclosure
+        XCTAssertEqual(animator.spring, spring, "The window and the cards use one spring")
+
+        let start: CFTimeInterval = 100
+        animator.apply(panel, size: NSSize(width: 520, height: 1_141), disclosureStart: start, canAnimate: true,
+                       cap: .infinity, now: start, drivesItself: false)
+        XCTAssertEqual(panel.frame.height, 605, "Nothing moves before the first frame")
+        for time in [0.02, 0.05, 0.1] {
+            XCTAssertTrue(animator.step(at: start + time))
+            let expected = 605 + spring.value(target: 536.0, time: time)
+            // AppKit keeps window frames on whole points.
+            XCTAssertEqual(Double(panel.frame.height), expected, accuracy: 1, "At \(time) s")
+            XCTAssertEqual(panel.frame.maxY, top)
+            XCTAssertEqual(layer.anchorPoint, CGPoint(x: 1, y: 1))
+        }
+        // Closed again before arriving: from the current height and speed.
+        let atRetarget = panel.frame.height
+        animator.apply(panel, size: NSSize(width: 520, height: 605), disclosureStart: start + 0.1, canAnimate: true,
+                       cap: .infinity, now: start + 0.1, drivesItself: false)
+        XCTAssertEqual(try XCTUnwrap(animator.height(at: start + 0.1)), atRetarget, accuracy: 1)
+        XCTAssertGreaterThan(try XCTUnwrap(animator.height(at: start + 0.11)), atRetarget - 40)
+        XCTAssertFalse(animator.step(at: start + 0.1 + spring.settlingDuration))
+        XCTAssertEqual(panel.frame.height, 605)
+        XCTAssertFalse(animator.isRunning)
+
+        // A reading arriving (no disclosure): at once, as before.
+        animator.apply(panel, size: NSSize(width: 520, height: 700), disclosureStart: nil, canAnimate: true,
+                       cap: .infinity, now: start + 1, drivesItself: false)
+        XCTAssertEqual(panel.frame.height, 700)
+        XCTAssertFalse(animator.isRunning)
+        // Hidden, opening or a skin: at once too.
+        animator.apply(panel, size: NSSize(width: 520, height: 900), disclosureStart: start + 2, canAnimate: false,
+                       cap: .infinity, now: start + 2, drivesItself: false)
+        XCTAssertEqual(panel.frame.height, 900)
+        XCTAssertEqual(panel.frame.maxY, top)
+    }
+
+    /// Disclosure starts are taken once and only while fresh.
+    func testDisclosureStartIsTakenOnceWhileFresh() {
+        let state = ModernPanelState()
+        var clock: CFTimeInterval = 10
+        state.clock = { clock }
+        XCTAssertNil(state.takeDisclosureStart(now: 10))
+        state.noteDisclosure()
+        XCTAssertEqual(state.takeDisclosureStart(now: 10.1), 10)
+        XCTAssertNil(state.takeDisclosureStart(now: 10.1))
+        clock = 20
+        state.noteDisclosure()
+        XCTAssertNil(state.takeDisclosureStart(now: 20.6))
+    }
+
+    // MARK: - Classic card row (issue 4)
+
+    /// The classic window is dark since the appearance switch opened (#253);
+    /// in 0.9.4 it inherited the system appearance, so a light system drew
+    /// the row's scroller with a dark knob that disappeared on the dark panel.
+    /// The row has no scroller now, on any window.
+    func testClassicCardRowHasNoScroller() async throws {
+        XCTAssertEqual(AppearancePreference(appliesToWindows: true).windowOverride(for: .classicPanel), .dark)
+        XCTAssertNil(AppearancePreference(appliesToWindows: false).windowOverride(for: .classicPanel))
+
+        let five: [ProviderRateLimit.Provider] = [.claudeCode, .codex, .antigravity, .cursor, .grok]
+        for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+            let fixture = PanelFixture(PanelScene(id: "classic-row", subscriptions: five, recent: .init()),
+                                       appliesAppearance: true)
+            defer { fixture.tearDown() }
+            fixture.state.interfaceStyle.select(.classic)
+            try await fixture.prepare()
+            let host = OffscreenHost(PanelRootView(layout: ModernPanelLayout())
+                .environment(fixture.state).environmentObject(fixture.updater),
+                size: CGSize(width: 520, height: 620), appearance: appearance)
+            try await host.settle()
+            try await host.settle()
+            let window = try XCTUnwrap(NSApp.windows.last { $0.frame.origin.x == -20_000 })
+            func scrollViews(_ view: NSView) -> [NSScrollView] {
+                ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrollViews)
+            }
+            let row = try XCTUnwrap(scrollViews(try XCTUnwrap(window.contentView)).first {
+                ($0.documentView?.frame.width ?? 0) > $0.frame.width + 1
+            }, "The card row scrolls sideways with five cards")
+            XCTAssertFalse(row.hasHorizontalScroller, "\(appearance.rawValue)")
+            XCTAssertFalse(row.hasVerticalScroller)
+        }
+    }
+}
+
+@MainActor
+private final class SizeBox { var frame: CGRect? }
+
+private extension CGFloat {
+    func near(_ value: CGFloat) -> Bool { abs(self - value) < 0.6 }
+}
+
+/// A real panel window around `PanelRootView`, as `MenuBarController` builds
+/// it, with the controller's resizing done by hand.
+@MainActor
+private final class PanelRig {
+    struct Control {
+        let view: NSView
+        /// In the window, top-left origin.
+        let frame: CGRect
+        var width: CGFloat { frame.width }
+        var height: CGFloat { frame.height }
+        var minY: CGFloat { frame.minY }
+    }
+
+    let fixture: PanelFixture
+    let panel: PopoverPanel
+    let host: NSView
+    let animator = PanelHeightAnimator()
+    let now = Date()
+    private let report = Report()
+    private(set) var syncs = 0
+    var state: AppState { fixture.state }
+
+    private final class Report { var height: CGFloat? }
+
+    init(_ scene: PanelScene, appearance: AppearanceMode) async throws {
+        _ = NSApplication.shared
+        AppFonts.register(from: try XCTUnwrap(PanelTestResources.bundle))
+        fixture = PanelFixture(scene, appliesAppearance: true)
+        try await fixture.prepare()
+        fixture.state.appearance.select(appearance)
+        let report = report
+        let root = PanelRootView(layout: ModernPanelLayout()) { report.height = $0 }
+            .environment(fixture.state)
+            .environmentObject(fixture.updater)
+        let hosting = NSHostingView(rootView: root)
+        hosting.translatesAutoresizingMaskIntoConstraints = false
+        hosting.sizingOptions = [.minSize, .maxSize]
+        host = hosting
+        panel = PopoverPanel(contentRect: NSRect(x: -20_000, y: -20_000, width: 520, height: 620),
+                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.appearance = fixture.state.appearance.windowOverride(for: .modernPanel)?.appKit
+        let content = try XCTUnwrap(panel.contentView)
+        content.addSubview(hosting)
+        NSLayoutConstraint.activate([
+            hosting.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            hosting.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            hosting.topAnchor.constraint(equalTo: content.topAnchor),
+            hosting.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+        ])
+        content.wantsLayer = true
+        if let layer = content.layer { PopoverPanelResize.setAnchorPoint(CGPoint(x: 1, y: 1), for: layer) }
+        fixture.state.runSync = { [weak self] in
+            self?.syncs += 1
+            return (.failure(.timeout), nil)
+        }
+        hosting.layoutSubtreeIfNeeded()
+        // Ordered in far off every screen: events need a window on the
+        // window server's list; nothing is shown.
+        panel.orderFrontRegardless()
+        try await followReportedHeight()
+        // The controls are found by SwiftUI's key-view proxies (present with
+        // or without keyboard navigation on macOS 27); a system without them
+        // cannot run these checks.
+        if controls({ _ in true }).isEmpty {
+            close()
+            throw XCTSkip("SwiftUI exposes no key-view proxies for the panel's controls here")
+        }
+    }
+
+    func close() {
+        animator.stop()
+        panel.orderOut(nil)
+        fixture.tearDown()
+    }
+
+    func settle() async throws {
+        for _ in 0..<3 {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(30))
+        }
+    }
+
+    func wait(_ condition: () -> Bool) async throws {
+        for _ in 0..<60 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    /// What `MenuBarController` does with a height report when nothing animates.
+    func followReportedHeight() async throws {
+        try await settle()
+        let height = try XCTUnwrap(report.height)
+        animator.apply(panel, size: NSSize(width: 520, height: height), disclosureStart: nil, canAnimate: false,
+                       cap: .infinity)
+        try await settle()
+    }
+
+    /// SwiftUI's focusable controls each have an AppKit key-view proxy over
+    /// their frame; sorted top to bottom, then left to right.
+    func controls(_ matching: (Control) -> Bool) -> [Control] {
+        func proxies(_ view: NSView) -> [NSView] {
+            (String(describing: type(of: view)).contains("KeyViewProxy") ? [view] : []) + view.subviews.flatMap(proxies)
+        }
+        let height = host.bounds.height
+        return proxies(host).map { view in
+            let rect = view.convert(view.bounds, to: nil)
+            return Control(view: view, frame: CGRect(x: rect.minX, y: height - rect.maxY, width: rect.width, height: rect.height))
+        }
+        .filter(matching)
+        .sorted { $0.frame.minY.near($1.frame.minY) ? $0.frame.minX < $1.frame.minX : $0.frame.minY < $1.frame.minY }
+    }
+
+    func isInScroll(_ view: NSView) -> Bool {
+        var ancestor = view.superview
+        while let current = ancestor {
+            if current is NSScrollView || current is NSClipView { return true }
+            ancestor = current.superview
+        }
+        return false
+    }
+
+    private func center(_ control: Control) -> NSPoint {
+        control.view.convert(NSPoint(x: control.view.bounds.midX, y: control.view.bounds.midY), to: nil)
+    }
+
+    func click(_ control: Control) async throws {
+        sendMouseClick(at: center(control), in: panel)
+        try await settle()
+    }
+
+    /// Mouse down, compare the control's pixels, mouse up.
+    func pressChangesPixels(_ control: Control) async throws -> Bool {
+        let rect = control.view.convert(control.view.bounds, to: host).insetBy(dx: -2, dy: -2)
+        func pixels() throws -> Data? {
+            let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: rect))
+            host.cacheDisplay(in: rect, to: rep)
+            return rep.tiffRepresentation
+        }
+        let before = try pixels()
+        let point = center(control)
+        func send(_ type: NSEvent.EventType) {
+            NSApp.sendEvent(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                               timestamp: ProcessInfo.processInfo.systemUptime,
+                                               windowNumber: panel.windowNumber, context: nil, eventNumber: 0,
+                                               clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)!)
+        }
+        send(.leftMouseDown)
+        try await settle()
+        let pressed = try pixels()
+        send(.leftMouseUp)
+        try await settle()
+        return before != pressed
+    }
+
+    /// The footer's distance from the window's bottom edge.
+    func footerGap() -> CGFloat? {
+        guard let sync = controls({ $0.height.near(14) && $0.width > 50 }).first else { return nil }
+        return host.bounds.height - sync.frame.maxY
+    }
+
+    /// Click a disclosure, then step the window as the controller would on
+    /// each display frame.
+    func checkDisclosure(_ control: Control, opens: Bool) async throws {
+        let restingGap = try XCTUnwrap(footerGap())
+        let top = panel.frame.maxY
+        let before = panel.frame.height
+        sendMouseClick(at: center(control), in: panel)
+        host.layoutSubtreeIfNeeded()
+        let now = CACurrentMediaTime()
+        let target = try XCTUnwrap(report.height)
+        XCTAssertNotEqual(target, before, "The disclosure changes the reported height")
+        let start = try XCTUnwrap(state.modernPanel.takeDisclosureStart(now: now), "The disclosure noted its start")
+        animator.apply(panel, size: NSSize(width: 520, height: target), disclosureStart: start, canAnimate: true,
+                       cap: .infinity, now: now, drivesItself: false)
+        XCTAssertTrue(animator.isRunning)
+        let spring = ModernPanelMotion.disclosure
+        for time in [0.03, 0.08] {
+            animator.step(at: start + time)
+            host.layoutSubtreeIfNeeded()
+            let height = panel.frame.height
+            XCTAssertTrue(opens ? (before < height && height < target) : (target < height && height < before),
+                          "At \(time) s the window is between \(before) and \(target): \(height)")
+            XCTAssertEqual(Double(height), Double(before) + spring.value(target: Double(target - before), time: time),
+                           accuracy: 1)
+            XCTAssertEqual(panel.frame.maxY, top)
+            XCTAssertEqual(try XCTUnwrap(footerGap()), restingGap, accuracy: 0.5, "Footer on the bottom edge at \(time) s")
+        }
+        animator.step(at: start + spring.settlingDuration)
+        XCTAssertFalse(animator.isRunning)
+        XCTAssertEqual(panel.frame.height, target)
+        try await settle()
+        XCTAssertEqual(try XCTUnwrap(footerGap()), restingGap, accuracy: 0.5)
+    }
+}

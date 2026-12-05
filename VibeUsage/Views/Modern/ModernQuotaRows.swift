@@ -46,7 +46,7 @@ struct ModernQuotaRows: View {
                     hoveredBadge = on ? remainder.hiddenRows.first?.provider : nil
                 }, tap: {
                     hoveredBadge = nil
-                    withAnimation(.snappy(duration: 0.2)) { foldOpen.toggle() }
+                    appState.modernPanel.animateDisclosure { foldOpen.toggle() }
                 })
                 if isExpanded {
                     ModernDisclosureBox(vertical: 6) {
@@ -646,8 +646,22 @@ struct ModernQuotaRemainderPopoverContent: View {
     @Environment(\.modernTheme) private var theme
     let remainder: QuotaOverviewDisplay.Remainder
 
+    /// 每家画几个额度（5h、7d，或者它最紧的那一个）。
+    static func windows(_ row: QuotaSubscriptionDisplay) -> [QuotaPanelMeter] {
+        let split = ModernQuotaWindows.split(row)
+        return [split.short, split.long].compactMap { $0 }
+    }
+
+    /// 表格有几列额度：收起的几家里最多的那家有几个，至少一列。只放空白格子的一列不能有：
+    /// 每家都只有一个额度（Cursor、Grok 都只有 7d）时，空的第二列会把第一列挤窄，
+    /// 「7d」折成两行、数字叠在一起（外测 12-05）。
+    static func slotCount(_ remainder: QuotaOverviewDisplay.Remainder) -> Int {
+        max(1, remainder.hiddenRows.map { windows($0).count }.max() ?? 1)
+    }
+
     var body: some View {
         let alerts = remainder.hiddenRows.flatMap { ModernQuotaRow.popoverAlerts($0, named: true) }
+        let slots = Self.slotCount(remainder)
         VStack(alignment: .leading, spacing: 0) {
             if !alerts.isEmpty {
                 ModernQuotaPopoverAlerts(items: alerts)
@@ -655,15 +669,14 @@ struct ModernQuotaRemainderPopoverContent: View {
             }
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
                 ForEach(remainder.hiddenRows, id: \.provider) { row in
-                    let split = ModernQuotaWindows.split(row)
-                    let windows = [split.short, split.long].compactMap { $0 }
+                    let windows = Self.windows(row)
                     GridRow(alignment: .firstTextBaseline) {
                         Text(row.provider.displayName)
                             .font(ModernTheme.text(12, .medium))
                             .foregroundStyle(theme.text)
                             .lineLimit(1)
                             .fixedSize()
-                        ForEach(0..<2, id: \.self) { slot in
+                        ForEach(Array(0..<slots), id: \.self) { slot in
                             if slot < windows.count, let percent = windows[slot].percent(in: row.mode) {
                                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                                     Text(windows[slot].label)
@@ -671,6 +684,7 @@ struct ModernQuotaRemainderPopoverContent: View {
                                         .foregroundStyle(theme.secondaryText)
                                     ModernQuotaPopoverPercent(text: ModernQuotaFormat.percent(percent, mode: row.mode))
                                 }
+                                .fixedSize()
                             } else if slot == 0 {
                                 Text(row.comment ?? row.stateTitle ?? "")
                                     .font(ModernTheme.text(11))
@@ -737,6 +751,21 @@ struct ModernInsetWell: View {
             }
     }
 }
+/// How 「› 其余 N 个」 and 「› 详情」 open and close. The cards animate on this
+/// spring and `PanelHeightAnimator` moves the panel window on the same one,
+/// from the same instant (`ModernPanelState.noteDisclosure`), so the window's
+/// bottom edge and the cards move together (#255).
+enum ModernPanelMotion {
+    static let disclosure = Spring.snappy(duration: 0.2)
+}
+
+extension ModernPanelState {
+    func animateDisclosure(_ change: () -> Void) {
+        noteDisclosure()
+        withAnimation(.spring(ModernPanelMotion.disclosure), change)
+    }
+}
+
 struct ModernDisclosureChevron: View {
     @Environment(\.modernTheme) private var theme
     let expanded: Bool
@@ -761,7 +790,7 @@ struct ModernDetailsToggleRow: View {
         let metricSwitch = ModernMetricSwitch(metric: panel.distributionMetric) { panel.distributionMetric = $0 }
         HStack(spacing: 6) {
             Button {
-                withAnimation(.snappy(duration: 0.2)) { panel.detailsExpanded.toggle() }
+                panel.animateDisclosure { panel.detailsExpanded.toggle() }
             } label: {
                 HStack(spacing: 6) {
                     ModernDisclosureChevron(expanded: expanded)
