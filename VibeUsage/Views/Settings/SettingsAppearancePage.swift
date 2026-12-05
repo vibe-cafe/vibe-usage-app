@@ -256,8 +256,8 @@ struct AppearanceChoices: View {
 
     static let gap: CGFloat = 12
     static let height: CGFloat = 78
-    private static let lightField = Color(settingsHex: 0xECEEF0)
-    private static let darkField = Color(settingsHex: 0x131619)
+    private static let lightField = ModernTheme.light.panel
+    private static let darkField = ModernTheme.dark.panel
 
     var body: some View {
         HStack(alignment: .top, spacing: Self.gap) {
