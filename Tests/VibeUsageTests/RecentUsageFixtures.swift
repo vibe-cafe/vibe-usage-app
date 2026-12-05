@@ -124,7 +124,7 @@ enum RecentUsageFixtures {
     /// Server-side active time: explicit for today, about four minutes per
     /// dollar elsewhere, AI work time 1.4× that. Recorded since long before.
     static func activity(for range: UsageQueryRange, hourly: Bool, empty: Bool,
-                         peakAtMidnight: Bool = false) -> UsageActivity {
+                         peakAtMidnight: Bool = false, onlyActiveHour: Int? = nil) -> UsageActivity {
         let first = Calendar.current.date(byAdding: .day, value: -200, to: now)!.formatted(.iso8601)
         guard !empty else {
             return UsageActivity(activeSeconds: 0, workSeconds: 0, parallel: nil, series: [], firstBucketStart: first)
@@ -132,6 +132,7 @@ enum RecentUsageFixtures {
         let slots = costs(for: range, peakAtMidnight: peakAtMidnight)
         var series: [UsageActivity.Period] = []
         for (index, slot) in slots.enumerated() {
+            if let onlyActiveHour, Calendar.current.component(.hour, from: slot.start) != onlyActiveHour { continue }
             let active: Int
             if case .from = range, peakAtMidnight {
                 active = min(3_600, Int(slot.cost * 26))

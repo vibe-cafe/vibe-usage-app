@@ -36,7 +36,7 @@ final class PanelInteractionTests: XCTestCase {
         let figures = rig.controls { $0.height.near(54) }
         XCTAssertEqual(figures.count, 3, context)
         for (index, metric) in [(1, ChartMode.token), (2, .activeTime), (0, .cost)] {
-            try await rig.click(figures[index])
+            try await rig.click(figures[index]) { state.modernPanel.hero == metric }
             XCTAssertEqual(state.modernPanel.hero, metric, "Figure \(index), \(context)")
         }
 
@@ -44,38 +44,46 @@ final class PanelInteractionTests: XCTestCase {
         let titleRow = rig.controls { $0.height.near(20) && $0.width < 45 }
         XCTAssertEqual(titleRow.count, 6, context)
         for (index, period) in [(4, TimeRange.ninetyDays), (3, .thirtyDays), (2, .sevenDays), (0, .today), (1, .oneDay)] {
-            try await rig.click(titleRow[index])
+            try await rig.click(titleRow[index]) { state.timeRange == period }
             XCTAssertEqual(state.timeRange, period, "Period chip \(index), \(context)")
         }
-        try await rig.click(titleRow[5])
+        try await rig.click(titleRow[5]) { state.modernPanel.filterMenu.isOpen }
         XCTAssertTrue(state.modernPanel.filterMenu.isOpen, "Filter icon, \(context)")
         state.modernPanel.filterMenu.close()
         try await rig.settle()
 
+        // 刷新额度: the press lands (the icon dims while held). No coordinator
+        // exists in the fixture, so the release reads nothing.
+        let refresh = try XCTUnwrap(rig.controls { rig.isInScroll($0.view) && $0.width.near(14) && $0.height.near(14) }.first, context)
+        let pressed = try await rig.pressChangesPixels(refresh)
+        XCTAssertTrue(pressed, "刷新额度, \(context)")
+
         // 「› 详情」, then its Token / 费用 switch once the window has followed.
         let details = try XCTUnwrap(rig.controls { $0.height.near(16) && $0.width > 200 }.first, context)
-        try await rig.click(details)
+        try await rig.click(details) { state.modernPanel.detailsExpanded }
         XCTAssertTrue(state.modernPanel.detailsExpanded, "详情, \(context)")
         try await rig.followReportedHeight()
         // Token and 费用 sit at the end of 「› 详情」's row once it is open.
         let metricChips = rig.controls { $0.height.near(20) && $0.width < 60 && abs($0.frame.midY - details.frame.midY) < 4 }
         XCTAssertEqual(metricChips.count, 2, context)
         let cost = try XCTUnwrap(metricChips.last, context)
-        try await rig.click(cost)
+        try await rig.click(cost) { state.modernPanel.distributionMetric == .cost }
         XCTAssertEqual(state.modernPanel.distributionMetric, .cost, "详情里的费用, \(context)")
-        try await rig.click(try XCTUnwrap(rig.controls { $0.height.near(16) && $0.width > 100 }.first, context))
+        try await rig.click(try XCTUnwrap(rig.controls { $0.height.near(16) && $0.width > 100 }.first, context)) {
+            !state.modernPanel.detailsExpanded
+        }
         XCTAssertFalse(state.modernPanel.detailsExpanded, "收起详情, \(context)")
         try await rig.followReportedHeight()
 
         // A subscription row filters 近期消耗; the chip's × in the title row clears it.
         let rows = rig.controls { $0.height.near(28) && $0.width > 400 }
         XCTAssertEqual(rows.count, 4, context)
-        try await rig.click(rows[0])
+        try await rig.click(rows[0]) { state.modernPanel.selectedSubscription != nil }
         let selected = try XCTUnwrap(state.modernPanel.selectedSubscription, "订阅行, \(context)")
         XCTAssertEqual(selected, state.quotaPanelDisplay(now: rig.now).overview.rows[0].provider, context)
         let clear = try XCTUnwrap(rig.controls { $0.width.near(12) && $0.height.near(12) && $0.minY < rows[0].frame.minY + 300 }
             .first { rig.isInScroll($0.view) }, context)
-        try await rig.click(clear)
+        try await rig.click(clear) { state.modernPanel.selectedSubscription == nil }
         XCTAssertNil(state.modernPanel.selectedSubscription, "订阅标签的 ×, \(context)")
     }
 
@@ -99,7 +107,7 @@ final class PanelInteractionTests: XCTestCase {
             rig.state.startRateLimitCoordinator()
             try await rig.settle()
             let card = try XCTUnwrap(rig.controls { rig.isInScroll($0.view) && $0.width.near(14) && $0.height.near(14) }.first)
-            try await rig.click(card)
+            try await rig.click(card) { reads.count == 1 && !rig.state.isRefreshingQuotas(.all) }
             XCTAssertEqual(reads, [enabled], "刷新额度, \(mode)")
             XCTAssertEqual(rig.syncs, 0)
 
@@ -116,7 +124,7 @@ final class PanelInteractionTests: XCTestCase {
                 return (.failure(.timeout), nil)
             }
             let point = rig.center(update)
-            try await rig.click(at: point)
+            try await rig.click(at: point) { pending != nil && reads.count == 2 && !rig.state.isRefreshingQuotas(.all) }
             XCTAssertEqual(syncs, 1)
             XCTAssertEqual(rig.state.syncStatus, .syncing)
             XCTAssertEqual(reads, [enabled, enabled], "更新数据, \(mode)")
@@ -125,9 +133,10 @@ final class PanelInteractionTests: XCTestCase {
             XCTAssertEqual(reads.count, 2, "同步中禁止再次更新额度, \(mode)")
             pending?.resume()
             pending = nil
-            try await rig.settle()
+            try await rig.waitUntil { rig.state.syncStatus == .error("同步超时") }
             XCTAssertEqual(rig.state.syncStatus, .error("同步超时"))
-            try await rig.click(at: point)
+            rig.host.layoutSubtreeIfNeeded()
+            try await rig.click(at: point) { syncs == 2 && reads.count == 3 }
             XCTAssertEqual(syncs, 2)
             XCTAssertEqual(reads, [enabled, enabled, enabled], "重试更新, \(mode)")
             XCTAssertEqual(quit.requests, 0)
@@ -145,7 +154,7 @@ final class PanelInteractionTests: XCTestCase {
             XCTAssertEqual(rig.footerControls.count, 1)
             let quit = try XCTUnwrap(rig.footerControls.last)
             let before = delegate.requests
-            try await rig.click(quit)
+            try await rig.click(quit) { delegate.requests == before + 1 }
             XCTAssertEqual(delegate.requests, before + 1, "退出, \(mode)")
             XCTAssertEqual(rig.syncs, 0)
         }
@@ -340,20 +349,27 @@ final class PanelInteractionTests: XCTestCase {
     /// height reported while fading moves nothing, and the next open takes
     /// the reported size. Before #262 the close first put the window at the
     /// target, moving the bottom edge about 115 pt in one frame.
+    ///
+    /// Every frame is set at an instant counted from the click's own start,
+    /// never from the clock when the test gets there: on a busy machine the
+    /// click's settle took longer than the spring (0.38 s), so the first
+    /// frame was already the last one (the CI failure after #262 merged).
     func testClosingMidDisclosureFreezesTheWindowAndReopensAtTheReportedSize() async throws {
         let rig = try await PanelRig(PanelScene(id: "close", recent: .init()), appearance: .dark)
         defer { rig.close() }
         let restingGap = try XCTUnwrap(rig.footerGap())
         let details = try XCTUnwrap(rig.controls { $0.height.near(16) && $0.width > 200 }.first)
-        try await rig.click(details)
-        let target = try XCTUnwrap(rig.reportedHeight)
+        let resting = rig.panel.frame.height
+        let (start, target) = try rig.clickDisclosure(details)
         XCTAssertGreaterThan(target, 1_000)
-        let now = CACurrentMediaTime()
-        let start = try XCTUnwrap(rig.state.modernPanel.takeDisclosureStart(now: now))
         let animator = rig.animator
+        // Driving itself, as in the app; no frame can arrive before the close
+        // below, which runs in the same turn.
         animator.apply(rig.panel, size: NSSize(width: 520, height: target), disclosureStart: start, canAnimate: true,
-                       cap: .infinity, now: now)
+                       cap: .infinity, now: start + 0.02)
         XCTAssertTrue(animator.isTicking)
+        let firstHeight = resting + ModernPanelMotion.disclosure.value(target: Double(target - resting), time: 0.02)
+        XCTAssertEqual(rig.panel.frame.height, firstHeight, accuracy: 1)
         animator.step(at: start + 0.08)
         let shown = rig.panel.frame.height
         XCTAssertLessThan(shown, target - 50)
@@ -531,6 +547,16 @@ private final class PanelRig {
         }
     }
 
+    /// Lays out until `condition` holds or `deadline` passes (a busy machine
+    /// may take a while; the assertion that follows reports a miss).
+    func waitUntil(_ condition: () -> Bool, deadline: Duration = .seconds(10)) async throws {
+        let end = ContinuousClock.now + deadline
+        while !condition(), ContinuousClock.now < end {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
     /// What `MenuBarController` does with a height report when nothing animates.
     func followReportedHeight() async throws {
         try await settle()
@@ -568,24 +594,62 @@ private final class PanelRig {
         control.view.convert(NSPoint(x: control.view.bounds.midX, y: control.view.bounds.midY), to: nil)
     }
 
-    func click(_ control: Control) async throws {
-        try await click(at: center(control))
+    func click(_ control: Control, until effect: () -> Bool) async throws {
+        try await click(at: center(control), until: effect)
     }
 
     /// Target the window directly. In a background login its window number
     /// can be zero, so NSApp cannot look up the destination for a synthetic event.
-    func click(at point: NSPoint) async throws {
+    func click(at point: NSPoint, until effect: () -> Bool = { true }) async throws {
         try sendClick(at: point)
         try await settle()
+        try await waitUntil(effect)
+    }
+
+    /// Clicks a disclosure and returns the instant it noted and the height
+    /// reported for it, in the same turn: no wall-clock time enters what the
+    /// tests then do with the window.
+    func clickDisclosure(_ control: Control) throws -> (start: CFTimeInterval, target: CGFloat) {
+        try sendClick(at: center(control))
+        host.layoutSubtreeIfNeeded()
+        let start = try XCTUnwrap(state.modernPanel.disclosureStartedAt, "The disclosure noted its start")
+        XCTAssertEqual(state.modernPanel.takeDisclosureStart(now: start), start)
+        return (start, try XCTUnwrap(report.height))
     }
 
     private func sendClick(at point: NSPoint) throws {
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            panel.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
-                                                             timestamp: ProcessInfo.processInfo.systemUptime,
-                                                             windowNumber: panel.windowNumber, context: nil, eventNumber: 0,
-                                                             clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)))
+        try send(.leftMouseDown, at: point)
+        try send(.leftMouseUp, at: point)
+    }
+
+    private func send(_ type: NSEvent.EventType, at point: NSPoint) throws {
+        panel.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                                         timestamp: ProcessInfo.processInfo.systemUptime,
+                                                         windowNumber: panel.windowNumber, context: nil, eventNumber: 0,
+                                                         clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)))
+    }
+
+    /// Mouse down, compare the control's pixels, mouse up.
+    func pressChangesPixels(_ control: Control) async throws -> Bool {
+        let rect = control.view.convert(control.view.bounds, to: host).insetBy(dx: -2, dy: -2)
+        func pixels() throws -> Data? {
+            let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: rect))
+            host.cacheDisplay(in: rect, to: rep)
+            return rep.tiffRepresentation
         }
+        let before = try pixels()
+        let point = center(control)
+        try send(.leftMouseDown, at: point)
+        try await settle()
+        var pressed = try pixels()
+        let end = ContinuousClock.now + .seconds(10)
+        while pressed == before, ContinuousClock.now < end {
+            try await Task.sleep(for: .milliseconds(20))
+            pressed = try pixels()
+        }
+        try send(.leftMouseUp, at: point)
+        try await settle()
+        return before != pressed
     }
 
     var footerControls: [Control] {
@@ -604,14 +668,11 @@ private final class PanelRig {
         let restingGap = try XCTUnwrap(footerGap())
         let top = panel.frame.maxY
         let before = panel.frame.height
-        try sendClick(at: center(control))
-        host.layoutSubtreeIfNeeded()
-        let now = CACurrentMediaTime()
-        let target = try XCTUnwrap(report.height)
+        let (start, target) = try clickDisclosure(control)
         XCTAssertNotEqual(target, before, "The disclosure changes the reported height")
-        let start = try XCTUnwrap(state.modernPanel.takeDisclosureStart(now: now), "The disclosure noted its start")
+        // The controller applies the reported height on a later turn. Frames are timed from the click.
         animator.apply(panel, size: NSSize(width: 520, height: target), disclosureStart: start, canAnimate: true,
-                       cap: .infinity, now: now, drivesItself: false)
+                       cap: .infinity, now: start + 0.02, drivesItself: false)
         XCTAssertTrue(animator.isRunning)
         let spring = ModernPanelMotion.disclosure
         for time in [0.03, 0.08] {

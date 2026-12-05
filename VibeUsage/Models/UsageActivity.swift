@@ -24,10 +24,13 @@ struct ActivityTime: Equatable {
     var activeText: String { Self.duration(activeSeconds) }
     var workText: String { "AI 工时 \(Self.duration(workSeconds))" }
     var chartWorkText: String? { workSeconds > 0 ? "AI 工时: \(Self.duration(workSeconds))" : nil }
-    var parallelText: String? {
-        guard let parallel else { return nil }
-        let count = parallel.formatted(.number.locale(Locale(identifier: "en_US_POSIX")).precision(.fractionLength(0...1)))
-        return "平均同时 \(count) 个"
+    /// The hover over the new panel's 活跃 and the classic tooltips (#257):
+    /// 「平均并行 1.8 个 AI」.
+    var parallelText: String? { parallelCount.map { "平均并行 \($0) 个 AI" } }
+    /// The value beside 「平均并行」 in the curve's activity hover: 「1.8 个」.
+    var parallelValue: String? { parallelCount.map { "\($0) 个" } }
+    private var parallelCount: String? {
+        parallel?.formatted(.number.locale(Locale(identifier: "en_US_POSIX")).precision(.fractionLength(0...1)))
     }
 
     static func duration(_ seconds: Int) -> String {
