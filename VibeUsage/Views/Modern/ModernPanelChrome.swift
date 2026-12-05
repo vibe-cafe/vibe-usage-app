@@ -207,7 +207,10 @@ struct ModernSyncStatus: View {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.circle.fill")
                         .symbolRenderingMode(.palette)
-                        .foregroundStyle(Color(settingsHex: 0x413A2C), Color(settingsHex: 0xD9C28B))
+                        .foregroundStyle(
+                            theme == .light ? .white : Color(settingsHex: 0x413A2C),
+                            theme == .light ? theme.attention : Color(settingsHex: 0xD9C28B)
+                        )
                         .font(.system(size: 11))
                         .frame(width: 12)
                         .accessibilityHidden(true)

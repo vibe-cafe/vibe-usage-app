@@ -539,6 +539,39 @@ struct ModernPanelTests {
         #expect(fixture.cliReads.count == 2)
     }
 
+    @Test @MainActor
+    func footerUpdateSyncsAndJoinsTheQuotaCardsFullRefresh() async {
+        let fixture = QuotaFixture(
+            [.codex, .kimiCode], config: VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test")
+        )
+        defer { fixture.tearDown() }
+        fixture.holdCLI = true
+        var syncs = 0
+        fixture.state.runSync = {
+            syncs += 1
+            return (.failure(.timeout), nil)
+        }
+
+        let card = Task { await fixture.state.refreshQuotas(.all) }
+        await waitUntil { fixture.hasHeldCLIRead && fixture.codexReads == 1 && !fixture.state.isCodexRateLimitRefreshing }
+
+        var footerFinished = false
+        let footer = Task {
+            await fixture.state.updatePanelData()
+            footerFinished = true
+        }
+        await waitUntil { syncs == 1 }
+        for _ in 0..<1_000 { await Task.yield() }
+        #expect(!footerFinished)
+
+        fixture.releaseCLI()
+        await card.value
+        await footer.value
+        #expect(syncs == 1)
+        #expect(fixture.codexReads == 1)
+        #expect(fixture.cliReads == [[.kimiCode]])
+    }
+
     // MARK: Fonts
 
     @Test @MainActor
