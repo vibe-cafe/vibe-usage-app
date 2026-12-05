@@ -93,7 +93,7 @@ struct PanelSnapshotTests {
         let state = fixture.state
         state.rateLimitPanelVisibilityChanged(visible: true)
         let indicators = HStack {
-            ModernSyncButton()
+            ModernSyncStatus()
             ModernSpinner(size: 13)
         }.environment(state)
         let host = OffscreenHost(indicators, size: CGSize(width: 180, height: 40))
@@ -483,9 +483,9 @@ struct PanelScene {
         PanelScene(id: "29-顶栏-发现更新",
                    hasUpdate: true),
         PanelScene(id: "30-页脚-同步中",
-                   syncStatus: .syncing),
+                   syncStatus: .syncing, recent: .init()),
         PanelScene(id: "31-页脚-同步出错",
-                   syncStatus: .error("同步失败: 连不上服务器")),
+                   syncStatus: .error("同步失败: 连不上服务器"), recent: .init()),
         PanelScene(id: "32-放不下时-中间滚动",
                    expanded: true, maxHeight: 640, usage: .today),
         PanelScene(id: "33-放不下时-滚到底",
@@ -523,6 +523,10 @@ struct PanelScene {
                    recent: .init(), quotas: .foldedWeekly, quotaPreview: .init(hoveredOverviewBadge: .cursor)),
         PanelScene(id: "50-8 个订阅收起时指着其余 5 个", subscriptions: eight, recent: .init(),
                    quotaPreview: .init(hoveredOverviewBadge: .kimiCode)),
+        PanelScene(id: "51-页脚-未链接", linked: false, syncStatus: .error("同步超时")),
+        PanelScene(id: "52-页脚-同步出错长原因", syncStatus: .error(
+            "同步失败: 本地同步工具读取历史记录时崩溃（RangeError: Invalid string length）。请更新 @vibe-cafe/vibe-usage 后重试；订阅配额监控可在设置中单独开启或关闭。"
+        ), recent: .init()),
     ]
 }
 

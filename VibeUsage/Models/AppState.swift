@@ -857,6 +857,13 @@ final class AppState {
 
     // MARK: - Sync
 
+    /// Both native footers start the independent quota reads while the CLI sync runs.
+    func updatePanelData() async {
+        async let sync: Void = triggerSync()
+        async let quotas: Void = refreshAllRateLimits()
+        _ = await (sync, quotas)
+    }
+
     func triggerSync(_ trigger: SyncRecord.Trigger = .manual) async {
         guard isConfigured, syncStatus != .syncing else { return }
         syncStatus = .syncing

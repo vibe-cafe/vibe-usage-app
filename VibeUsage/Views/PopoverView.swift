@@ -379,14 +379,7 @@ struct PopoverView: View {
 
             // Refresh button
             Button {
-                // CLI sync upload + rate-limit fetch are independent (different
-                // data sources, different IO) — fire both at once instead of
-                // making the rate-limit request wait on the CLI subprocess.
-                Task {
-                    async let sync: Void = appState.triggerSync()
-                    async let limits: Void = appState.refreshAllRateLimits()
-                    _ = await (sync, limits)
-                }
+                Task { await appState.updatePanelData() }
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.clockwise")
