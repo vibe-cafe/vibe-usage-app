@@ -15,10 +15,11 @@ struct UsageAmount: Equatable {
     }
 
     /// Active time comes from the dedicated activity series, independently of token usage.
-    func value(for metric: ChartMode) -> Double? {
+    func value(for metric: RecentUsageMetric) -> Double? {
         switch metric {
         case .cost: cost
         case .token: Double(totalTokens)
+        case .cached: Double(cached)
         case .activeTime: nil
         }
     }

@@ -11,39 +11,15 @@ enum RecentUsageStripLayout {
     static let bodyHeight = stripTop + stripHeight + stripGap + stripCurveHeight + 20
 }
 
-enum RecentUsageStripMetric: Hashable {
-    case cost, token, cached, active
-
+private extension RecentUsageMetric {
     var name: String {
         switch self {
         case .cost: "预估费用"
         case .token: "总 Token"
         case .cached: "缓存 Token"
-        case .active: "活跃时长"
+        case .activeTime: "活跃时长"
         }
     }
-
-    /// Compact labels above the figures.
-    var shortName: String {
-        switch self {
-        case .cost: "费用"
-        case .token: "Token"
-        case .cached: "缓存"
-        case .active: "活跃"
-        }
-    }
-
-    /// The cache figure has no time series.
-    var chartMode: ChartMode? {
-        switch self {
-        case .cost: .cost
-        case .token: .token
-        case .active: .activeTime
-        case .cached: nil
-        }
-    }
-
-    static let four: [RecentUsageStripMetric] = [.cost, .token, .cached, .active]
 }
 
 /// 五个数字写出来的样子；nil 是还在读（画灰块）。
@@ -53,32 +29,24 @@ struct RecentUsageStripValues: Equatable {
     var cached: String?
     var active: String?
     var work: String?
-    var amounts: [RecentUsageStripMetric: Double] = [:]
+    var amounts: [RecentUsageMetric: Double] = [:]
     var costRoll = 0
     var selection = RecentUsageRowSelection()
-    var hero: ChartMode
+    var hero: RecentUsageMetric
     var isEmpty = false
     var faded = false
     var exactActive: String?
     var activityHelp: String?
-    /// 曲线画的那个数字（费用或 Token）的精确值，和点一下会怎样。
+    /// 选中费用、Token 或缓存时的精确值，以及可选的换单位提示。
     var exactHero: String?
     var heroHint: String?
 
-    func value(_ metric: RecentUsageStripMetric) -> String? {
+    func value(_ metric: RecentUsageMetric) -> String? {
         switch metric {
         case .cost: cost
         case .token: token
         case .cached: cached
-        case .active: active
-        }
-    }
-
-    var heroMetric: RecentUsageStripMetric {
-        switch hero {
-        case .cost: .cost
-        case .token: .token
-        case .activeTime: .active
+        case .activeTime: active
         }
     }
 }
@@ -117,7 +85,7 @@ struct RecentUsageStrip: View {
     var body: some View {
         let size = Self.size(numbers)
         HStack(alignment: .top, spacing: 0) {
-            ForEach(Array(RecentUsageStripMetric.four.enumerated()), id: \.element) { index, metric in
+            ForEach(Array(RecentUsageMetric.allCases.enumerated()), id: \.element) { index, metric in
                 if index > 0 {
                     Rectangle()
                         .fill(theme.hairline)
@@ -127,7 +95,7 @@ struct RecentUsageStrip: View {
                 }
                 RecentUsageStripCell(metric: metric, numbers: numbers, size: size)
                     .frame(width: index == 3 ? Self.columnStep : Self.columnWidth, alignment: .leading)
-                    .zIndex(metric == .active || metric == numbers.heroMetric ? 1 : 0)
+                    .zIndex(metric == .activeTime || metric == numbers.hero ? 1 : 0)
             }
         }
         .frame(height: RecentUsageStripLayout.stripHeight, alignment: .top)
@@ -142,7 +110,7 @@ struct RecentUsageStrip: View {
     /// 四个数字同一个字号：30 pt 放得下就 30 pt，哪一个太长（六位数的钱）就四个一起小一号，最小 20 pt。
     /// 符号的缝和单位字号的取整不随字号等比，按比例算出的字号放不下时再往下减 1 pt。
     static func size(_ numbers: RecentUsageStripValues) -> CGFloat {
-        let parts = RecentUsageStripMetric.four.compactMap { numbers.value($0).map { RecentUsageNumber.parts($0) } }
+        let parts = RecentUsageMetric.allCases.compactMap { numbers.value($0).map { RecentUsageNumber.parts($0) } }
         func widest(_ size: CGFloat) -> CGFloat { parts.map { RecentUsageStripNumber.width($0, size: size) }.max() ?? 0 }
         guard widest(fullSize) > columnWidth else { return fullSize }
         var size = max(20, (fullSize * columnWidth / widest(fullSize)).rounded(.down))
@@ -174,13 +142,12 @@ struct RecentUsageActiveHover: View {
     }
 }
 
-/// 一格：名字 11 pt 在上，数字在下。点费用、Token、活跃，曲线换成它（已经是它时，费用和 Token 换单位）；
-/// 缓存只是数字，不亮、不能点。
+/// 点任一格选中它的曲线。再次点已选中的费用或 Token 会切换单位。
 struct RecentUsageStripCell: View {
     @Environment(\.modernTheme) private var theme
     @Environment(AppState.self) private var appState
     @Environment(\.recentUsagePreview) private var preview
-    let metric: RecentUsageStripMetric
+    let metric: RecentUsageMetric
     let numbers: RecentUsageStripValues
     let size: CGFloat
 
@@ -188,37 +155,24 @@ struct RecentUsageStripCell: View {
     @State private var previousText: String?
     @State private var previousSelection: RecentUsageRowSelection?
 
-
-    private var isCurve: Bool { metric.chartMode == numbers.hero }
-    private var clickable: Bool { metric.chartMode != nil && !numbers.faded }
-    private var muted: Bool { numbers.isEmpty && metric != .active }
+    private var isCurve: Bool { metric == numbers.hero }
+    private var muted: Bool { numbers.isEmpty && metric != .activeTime }
 
     var body: some View {
-        Group {
-            if let mode = metric.chartMode {
-                Button {
-                    guard !numbers.faded else { return }
-                    if appState.modernPanel.hero == mode {
-                        if mode != .activeTime { appState.modernPanel.usage.toggleHeroUnit() }
-                    } else {
-                        appState.modernPanel.hero = mode
-                    }
-                } label: { label }
-                .buttonStyle(.plain)
-                .allowsHitTesting(!numbers.faded)
-            } else {
-                label
-            }
-        }
+        Button {
+            guard !numbers.faded else { return }
+            appState.modernPanel.clickFigure(metric)
+        } label: { label }
+        .buttonStyle(.plain)
+        .allowsHitTesting(!numbers.faded)
         .onHover { hovered = $0 }
         .overlay(alignment: .topLeading) {
-            if metric == .active, hovered || preview.activityHovered,
+            if metric == .activeTime, hovered || preview.activityHovered,
                numbers.exactActive != nil || numbers.activityHelp != nil {
                 RecentUsageActiveHover(primary: numbers.exactActive, secondary: numbers.activityHelp)
                     .allowsHitTesting(false)
-            } else if isCurve, metric != .active, clickable, hovered || preview.heroHovered,
+            } else if isCurve, metric != .activeTime, !numbers.faded, hovered || preview.heroHovered,
                       let exact = numbers.exactHero {
-                // 12-01 大数字的浮层：精确值，点一下换单位。
                 RecentUsageHoverBlock(primary: exact, secondary: numbers.heroHint)
                     .fixedSize()
                     .offset(x: -2, y: RecentUsageStripLayout.stripHeight + 4)
@@ -226,14 +180,15 @@ struct RecentUsageStripCell: View {
             }
         }
         .accessibilityLabel("\(metric.name) \(numbers.value(metric) ?? "加载中")")
+        .accessibilityAddTraits(isCurve ? .isSelected : [])
     }
 
     private var label: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(metric.shortName)
+            Text(metric.rawValue)
                 .font(ModernTheme.text(11))
                 // 比卡片标题（13 pt 半粗、62 %）弱一级：45 %；选中或指着的只亮到 72 %，选中靠底下那段亮线。
-                .foregroundStyle(theme.text.opacity(isCurve || hovered && clickable
+                .foregroundStyle(theme.text.opacity(isCurve || hovered && !numbers.faded
                                                           ? (theme == .light ? 0.8 : 0.72)
                                                           : (theme == .light ? 0.56 : 0.45)))
                 .lineLimit(1)
@@ -246,7 +201,7 @@ struct RecentUsageStripCell: View {
                         previousSelection?.presentation == numbers.selection.presentation &&
                         previousText != nil && previousText != text && !numbers.faded
                     RecentUsageStripNumber(parts: RecentUsageNumber.parts(text), size: size, isMuted: muted,
-                                           row: metric.chartMode.map(RecentUsageRow.metric))
+                                           row: .metric(metric))
                         .recentUsageRoll(amount: amount, trigger: metric == .cost ? String(numbers.costRoll) : text,
                                          animated: metric == .cost || roll)
                         .onChange(of: numbers, initial: true) { _, latest in

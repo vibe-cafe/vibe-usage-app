@@ -28,7 +28,7 @@ struct RecentUsageCardTests {
     @MainActor
     private final class Card {
         private let window: NSWindow
-        private let host: NSHostingView<AnyView>
+        let host: NSHostingView<AnyView>
         private let box: Box
 
         init(_ state: AppState, reduceMotion: Bool = false,
@@ -45,6 +45,7 @@ struct RecentUsageCardTests {
             host = NSHostingView(rootView: AnyView(
                 ModernRecentUsageBody()
                     .environment(state)
+                    .environment(\.accessibilityEnabled, true)
                     .environment(\.recentUsagePreview, preview)
                     .frame(width: 464, height: RecentUsageStripLayout.bodyHeight)
             ))
@@ -95,6 +96,32 @@ struct RecentUsageCardTests {
             quotaDefaults: UserDefaults(suiteName: domain)!,
             interfaceStyle: InterfaceStylePreference(domain: domain, rollout: .externalTest)
         )
+    }
+
+    @Test func cacheButtonReportsItsValueAndSelectionToAccessibility() async throws {
+        let domain = TestPreferences.makeDomain("CacheButton")
+        defer { TestPreferences.remove(domain) }
+        let state = makeState(Reads(), domain: domain)
+        await state.fetchUsageData()
+        let card = Card(state)
+        func cacheButton(in element: AnyObject) -> AnyObject? {
+            if element.accessibilityRole?() == .button,
+               (element.accessibilityLabel?() ?? element.accessibilityTitle?()) == "缓存 Token 0.0" {
+                return element
+            }
+            for child in element.accessibilityChildren?() ?? [] {
+                if let match = cacheButton(in: child as AnyObject) { return match }
+            }
+            return nil
+        }
+        _ = try await card.update()
+        let button = try #require(cacheButton(in: card.host))
+        #expect(button.isAccessibilitySelected?() != true)
+        #expect(button.accessibilityPerformPress?() == true)
+        _ = try await card.update()
+        #expect(state.modernPanel.hero == .cached)
+        let selected = try #require(cacheButton(in: card.host))
+        #expect(selected.isAccessibilitySelected?() == true)
     }
 
     @Test func aPeriodWhoseReadFailsAtOnceStopsFadingAndShowsDashes() async throws {
