@@ -37,6 +37,7 @@ struct ClassicPalette: Sendable {
         signInInstruction: Color(settingsHex: 0x2C2C30),
         signInWell: Color(settingsHex: 0xF1F1F5),
         nativeSignInLabel: nil,
+        inactiveSignInLabel: nil,
         loadingLabel: Color(settingsHex: 0x333338),
         emptyIcon: Color(settingsHex: 0x7E7E85),
         success: Color(settingsHex: 0x0B783B),
@@ -136,9 +137,15 @@ struct ClassicPalette: Sendable {
     var signInDetail = Color(white: 0.42)
     var signInInstruction = Color(white: 0.7)
     var signInWell = Color(white: 0.06)
-    // In light appearance AppKit changes a prominent button's fill when its
-    // window is inactive. Let it choose the corresponding label in that palette.
+    // 「登录并链接数据」 (`ClassicSignInButton`) is the system's prominent
+    // style, which draws the tint as its fill while the window is key or
+    // active and its own gray while it is inactive. nil leaves the label to
+    // the system; read them through `signInLabel(_:)`.
+    /// Key or active: black on the dark palette's white fill.
     var nativeSignInLabel: Color? = .black
+    /// Inactive: white on the system's dark gray, where black could not be
+    /// read (#273).
+    var inactiveSignInLabel: Color? = .white
     var loadingLabel = Color(white: 0.66)
     var emptyIcon = Color(white: 0.3)
     var success = Color(red: 0.2, green: 0.8, blue: 0.5)
@@ -220,4 +227,9 @@ struct ClassicPalette: Sendable {
     var quotaTooltipLabel = Color(white: 0.55)
     var quotaTooltipValue = Color(white: 0.82)
     var breakdownDot = Color(white: 0.3)
+
+    /// The sign-in button's label in the window state it is drawn in.
+    func signInLabel(_ state: ControlActiveState) -> Color? {
+        state == .inactive ? inactiveSignInLabel : nativeSignInLabel
+    }
 }
