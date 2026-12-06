@@ -502,9 +502,9 @@ struct QuotaDragPreview: View {
             } else {
                 // The classic preview's own switch: no knob shadow.
                 Capsule()
-                    .fill(isOn ? theme.ok : Color.white.opacity(0.17))
+                    .fill(isOn ? theme.switchOn : theme.switchOff)
                     .overlay(alignment: isOn ? .trailing : .leading) {
-                        Circle().fill(Color(settingsHex: 0xF4F4F4)).frame(width: 14, height: 14).padding(2)
+                        Circle().fill(theme.switchKnob).frame(width: 14, height: 14).padding(2)
                     }
                     .frame(width: 30, height: 18)
             }

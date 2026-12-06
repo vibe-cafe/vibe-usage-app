@@ -7,7 +7,10 @@ extension InterfaceStylePreference {
     }
 }
 
-/// Per-window colors, type and layout. Light Settings always uses the modern layout.
+/// Per-window colors, type and layout. Each base style has a dark and a light
+/// theme; the two of a style share every metric and font and differ only in
+/// color (classic light: the light classic panel's silver gray and system
+/// blue, #274).
 struct SettingsTheme: Sendable {
     let style: InterfaceStyle
     let appearance: ResolvedAppearance
@@ -16,9 +19,14 @@ struct SettingsTheme: Sendable {
     var colorScheme: ColorScheme { isLight ? .light : .dark }
     var hoverInk: Color { isLight ? text : .white }
 
+    /// The base style picks the layout, the appearance its colors.
     static func of(_ style: InterfaceStyle, appearance: ResolvedAppearance = .dark) -> SettingsTheme {
-        if appearance == .light { return .modernLight }
-        return style == .modern ? .modern : .classic
+        switch (style, appearance) {
+        case (.classic, .dark): .classic
+        case (.classic, .light): .classicLight
+        case (.modern, .dark): .modern
+        case (.modern, .light): .modernLight
+        }
     }
 
     // MARK: Window
@@ -66,7 +74,9 @@ struct SettingsTheme: Sendable {
     let tertiaryText: Color
 
     // MARK: Accents
-    // Classic: green is "on", red is error / expiry / reset, amber is "needs X".
+    // Classic: green is "on", red is error / expiry / reset, amber is "needs X"
+    // (classic light: switches and other controls are system blue; green
+    // stays for detected and done).
     // Modern: no green; "on" and "fine" are lit (uncolored), amber means
     // "needs you", red only an error.
 
@@ -99,6 +109,23 @@ struct SettingsTheme: Sendable {
     let fieldPrompt: Font
     /// Digits inside text (versions, counts, 「26 分钟前」); nil keeps the run's font.
     let numberFont: (@Sendable (Font.Weight) -> Font)?
+
+    // MARK: Classic controls
+    // The classic switch, buttons, segments and field clear button. The
+    // defaults are classic dark's own; modern draws its controls from its
+    // panel palette and never reads these.
+
+    var switchOn = Color(settingsHex: 0x3CCB7F)
+    var switchOff = Color.white.opacity(0.17)
+    var switchKnob = Color(settingsHex: 0xF4F4F4)
+    var buttonFill = Color.white.opacity(0.10)
+    var buttonBorder = Color.white.opacity(0.10)
+    /// 「链接」 while unlinked. Classic dark: its text color on its background.
+    var primaryFill = Color(settingsHex: 0xE9E9E9)
+    var primaryLabel = Color(settingsHex: 0x1E1E1E)
+    var segmentTrack = Color.white.opacity(0.07)
+    var segmentSelected = Color(settingsHex: 0x505050)
+    var clearButton = Color.white.opacity(0.17)
 
     var contentNSColor: NSColor { NSColor(background) }
 
@@ -151,6 +178,75 @@ struct SettingsTheme: Sendable {
         fieldPrompt: .system(size: 13),
         numberFont: nil
     )
+
+    /// Classic light (#274): classic's layout, type and controls, every metric
+    /// and font taken from `classic`; the colors are the light classic panel's
+    /// (`ClassicPalette.light`: silver gray surfaces, system blue controls,
+    /// its green, orange and red for state). The text colors hold 4.5:1 on
+    /// the page, the cards and the expanded block.
+    static let classicLight: SettingsTheme = {
+        let panel = ClassicPalette.light
+        let base = classic
+        return SettingsTheme(
+            style: .classic,
+            appearance: .light,
+            sidebarWidth: base.sidebarWidth,
+            windowButtonCenter: base.windowButtonCenter,
+            pageTopInset: base.pageTopInset,
+            pageHorizontalInset: base.pageHorizontalInset,
+            pageBottomInset: base.pageBottomInset,
+            cardGap: base.cardGap,
+            background: panel.panel,
+            // A step darker than the page, as classic dark's sidebar is.
+            sidebarBackground: panel.inset,
+            cardTop: panel.card,
+            cardBottom: panel.card,
+            cardPadding: base.cardPadding,
+            rowLeading: base.rowLeading,
+            rowTrailing: base.rowTrailing,
+            rowHeight: base.rowHeight,
+            tallRowHeight: base.tallRowHeight,
+            raised: panel.menu,
+            configBlock: panel.signInWell,
+            inset: panel.selectedSegment,
+            band: panel.elapsedTrack,
+            line: panel.rule,
+            strongLine: panel.insetBorder,
+            // Classic dark's white 11 %, in ink.
+            selection: Color.black.opacity(0.08),
+            text: panel.text,
+            secondaryText: panel.secondaryText,
+            tertiaryText: panel.emptyWindowLabel,
+            ok: panel.success,
+            success: panel.success,
+            amber: panel.resetCredit,
+            red: panel.error,
+            dropLine: panel.prominentFill,
+            tint: panel.prominentFill,
+            pageTitle: base.pageTitle,
+            pageTitleTracking: base.pageTitleTracking,
+            label: base.label,
+            body: base.body,
+            mono: base.mono,
+            caption: base.caption,
+            tag: base.tag,
+            sectionTitle: base.sectionTitle,
+            status: base.status,
+            fieldText: base.fieldText,
+            fieldPrompt: base.fieldPrompt,
+            numberFont: base.numberFont,
+            switchOn: panel.prominentFill,
+            switchOff: panel.rule,
+            switchKnob: panel.prominentLabel,
+            buttonFill: panel.headerButton,
+            buttonBorder: panel.headerButtonBorder,
+            primaryFill: panel.prominentFill,
+            primaryLabel: panel.prominentLabel,
+            segmentTrack: panel.chip,
+            segmentSelected: panel.selectedSegment,
+            clearButton: panel.inputBar
+        )
+    }()
 
     static let modern = modernPalette(.dark)
     static let modernLight = modernPalette(.light)
@@ -313,9 +409,11 @@ struct SettingsCardBackground: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        if theme.isLight {
+        if !theme.isModern {
+            shape.fill(theme.cardTop)
+        } else if theme.isLight {
             ModernCardBackground().environment(\.modernTheme, .light)
-        } else if theme.isModern {
+        } else {
             shape
                 .fill(LinearGradient(colors: [theme.cardTop, theme.cardBottom], startPoint: .top, endPoint: .bottom))
                 .overlay {
@@ -328,8 +426,6 @@ struct SettingsCardBackground: View {
                         ))
                 }
                 .shadow(color: .black.opacity(0.45), radius: 1, y: 1)
-        } else {
-            shape.fill(theme.cardTop)
         }
     }
 }
@@ -608,7 +704,8 @@ struct SettingsCheckMark: View {
 // MARK: - Switch
 
 /// 30 × 18 switch, drawn here rather than the system switch so its size and
-/// color match the design in every window state. Classic: the panel's green.
+/// color match the design in every window state. Classic: the panel's green
+/// (light: the light panel's system blue on a silver groove).
 /// Modern: no green — on is a lit groove and a glowing knob, off a dark
 /// groove and a dim knob.
 struct SettingsSwitchStyle: ToggleStyle {
@@ -639,7 +736,15 @@ struct SettingsSwitchTrack: View {
 
     var body: some View {
         ZStack(alignment: isOn ? .trailing : .leading) {
-            if theme.isLight {
+            if !theme.isModern {
+                Capsule()
+                    .fill(isOn ? theme.switchOn : theme.switchOff)
+                Circle()
+                    .fill(theme.switchKnob)
+                    .shadow(color: .black.opacity(0.3), radius: 0.75, y: 0.5)
+                    .frame(width: 14, height: 14)
+                    .padding(2)
+            } else if theme.isLight {
                 Capsule()
                     .fill(isOn
                         ? AnyShapeStyle(LinearGradient(
@@ -658,7 +763,7 @@ struct SettingsSwitchTrack: View {
                     .shadow(color: .black.opacity(0.28), radius: 1, y: 1)
                     .frame(width: 14, height: 14)
                     .padding(2)
-            } else if theme.isModern {
+            } else {
                 Capsule()
                     .fill(isOn
                         ? AnyShapeStyle(LinearGradient(
@@ -690,14 +795,6 @@ struct SettingsSwitchTrack: View {
                     }
                     .shadow(color: .black.opacity(isOn ? 0.45 : 0.6), radius: 1, y: 1)
                     .shadow(color: isOn ? theme.text.opacity(0.45) : .clear, radius: 2.5)
-                    .frame(width: 14, height: 14)
-                    .padding(2)
-            } else {
-                Capsule()
-                    .fill(isOn ? theme.ok : Color.white.opacity(0.17))
-                Circle()
-                    .fill(Color(settingsHex: 0xF4F4F4))
-                    .shadow(color: .black.opacity(0.3), radius: 0.75, y: 0.5)
                     .frame(width: 14, height: 14)
                     .padding(2)
             }
@@ -745,7 +842,7 @@ private struct SettingsButtonBody: View {
             .background(background, in: shape)
             .overlay {
                 if kind != .primary, !theme.isModern {
-                    shape.strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
+                    shape.strokeBorder(theme.buttonBorder, lineWidth: 1)
                 }
             }
             .opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1) : (theme.isModern ? 0.4 : 0.45))
@@ -761,13 +858,14 @@ private struct SettingsButtonBody: View {
         switch kind {
         case .normal: theme.text
         case .danger: theme.isModern ? theme.text : theme.red
-        case .primary: theme.isLight ? .white : theme.isModern ? Color(settingsHex: 0x16191C) : theme.background
+        case .primary:
+            if !theme.isModern { theme.primaryLabel } else { theme.isLight ? .white : Color(settingsHex: 0x16191C) }
         }
     }
 
     private var background: Color {
-        if kind == .primary { return theme.text }
-        return theme.isModern ? theme.text.opacity(0.10) : Color.white.opacity(0.10)
+        guard theme.isModern else { return kind == .primary ? theme.primaryFill : theme.buttonFill }
+        return kind == .primary ? theme.text : theme.text.opacity(0.10)
     }
 }
 
@@ -848,7 +946,7 @@ struct SettingsSegmented<Value: Hashable>: View {
                                     Capsule().fill(theme.text.opacity(0.10))
                                 } else {
                                     RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .fill(Color(settingsHex: 0x505050))
+                                        .fill(theme.segmentSelected)
                                         .shadow(color: .black.opacity(0.14), radius: 1, y: 1)
                                         .overlay(
                                             RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -866,7 +964,7 @@ struct SettingsSegmented<Value: Hashable>: View {
         .padding(theme.isModern ? 0 : 2)
         .background {
             if !theme.isModern {
-                RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.white.opacity(0.07))
+                RoundedRectangle(cornerRadius: 7, style: .continuous).fill(theme.segmentTrack)
             }
         }
         .opacity(isEnabled ? 1 : 0.6)
@@ -921,7 +1019,7 @@ struct SettingsTextField: View {
                     } else {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 13))
-                            .foregroundStyle(Color.white.opacity(0.17))
+                            .foregroundStyle(theme.clearButton)
                             .contentShape(Circle())
                     }
                 }

@@ -6,7 +6,7 @@ import XCTest
 @MainActor
 final class SettingsSkinRowTests: XCTestCase {
     func testSelectionLabelCoversTheRow() async throws {
-        for theme in [SettingsTheme.classic, .modern] {
+        for theme in [SettingsTheme.classic, .classicLight, .modern] {
             try await assertSelectionLabelCoversTheRow(in: theme, selected: false)
             try await assertSelectionLabelCoversTheRow(in: theme, selected: true)
         }
