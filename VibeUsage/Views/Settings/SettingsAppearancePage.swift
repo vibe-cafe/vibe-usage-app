@@ -40,13 +40,6 @@ struct SettingsAppearancePage: View {
                 .padding(.top, theme.isModern ? 8 : 14)
                 .padding(.bottom, theme.isModern ? 6 : 12)
                 .padding(.horizontal, theme.isModern ? 0 : 14)
-            if panelStyle == .classic {
-                Text("经典面板只有深色")
-                    .font(theme.caption)
-                    .foregroundStyle(theme.secondaryText)
-                    .frame(maxWidth: .infinity)
-                    .padding(.bottom, theme.isModern ? 6 : 12)
-            }
         }
     }
 
@@ -302,27 +295,31 @@ struct AppearanceChoices: View {
         }
     }
 
-    @ViewBuilder private func picture(_ option: AppearanceMode) -> some View {
-        if panelStyle == .classic {
-            ZStack(alignment: .top) {
-                field(option)
-                panel(thumbnails?.dark)
+    private func picture(_ option: AppearanceMode) -> some View {
+        ZStack(alignment: .top) {
+            field(option)
+            if panelStyle == .classic {
+                panels(option)
                     .clipShape(UnevenRoundedRectangle(topLeadingRadius: 5, topTrailingRadius: 5))
                     .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
                     .padding(.horizontal, 22)
                     .padding(.top, 10)
+            } else {
+                panels(option)
             }
-        } else {
+        }
+    }
+
+    @ViewBuilder private func panels(_ option: AppearanceMode) -> some View {
+        switch option {
+        case .light: panel(thumbnails?.light)
+        case .dark: panel(thumbnails?.dark)
+        case .system:
             GeometryReader { proxy in
                 ZStack {
-                    field(option)
-                    if option != .light { panel(thumbnails?.dark) }
-                    if option != .dark {
-                        panel(thumbnails?.light)
-                            .mask(alignment: .leading) {
-                                Rectangle().frame(width: option == .system ? proxy.size.width / 2 : proxy.size.width)
-                            }
-                    }
+                    panel(thumbnails?.dark)
+                    panel(thumbnails?.light)
+                        .mask(alignment: .leading) { Rectangle().frame(width: proxy.size.width / 2) }
                 }
             }
         }

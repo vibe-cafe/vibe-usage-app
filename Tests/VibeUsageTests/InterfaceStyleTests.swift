@@ -69,14 +69,17 @@ struct InterfaceStyleTests {
         }
     }
 
-    @Test func windowsPreserveTheirExistingAppearanceUntilTheReleaseGateOpens() {
-        for enabled in [false, true] {
-            let preference = AppearancePreference(appliesToWindows: enabled)
-            preference.select(.light)
-            #expect(preference.windowOverride(for: .classicPanel) == (enabled ? .dark : nil))
-            #expect(preference.windowOverride(for: .modernPanel) == (enabled ? .light : nil))
-            #expect(preference.windowOverride(for: .skin) == (enabled ? .light : nil))
-            #expect(preference.windowOverride(for: .settings) == (enabled ? .light : .dark))
+    @Test(arguments: [false, true], AppearanceMode.allCases)
+    func windowAppearanceTracksModeAndGate(enabled: Bool, mode: AppearanceMode) throws {
+        let preference = AppearancePreference(appliesToWindows: enabled)
+        preference.select(mode)
+        for system in [ResolvedAppearance.light, .dark] {
+            preference.updateSystem(try #require(system.appKit))
+            let expected = mode == .system ? system : (mode == .light ? .light : .dark)
+            #expect(preference.windowOverride(for: .classicPanel) == (enabled ? expected : nil))
+            #expect(preference.windowOverride(for: .modernPanel) == (enabled ? expected : nil))
+            #expect(preference.windowOverride(for: .skin) == (enabled ? expected : nil))
+            #expect(preference.windowOverride(for: .settings) == (enabled ? expected : .dark))
         }
     }
 
