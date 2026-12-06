@@ -21,6 +21,7 @@ import Testing
 struct SettingsRenderTests {
     nonisolated static let outputDirectory = ProcessInfo.processInfo.environment["VIBE_USAGE_RENDER_SETTINGS"]
     nonisolated static let lightDirectory = ProcessInfo.processInfo.environment["VIBE_USAGE_RENDER_SETTINGS_LIGHT"]
+    nonisolated static let classicLightDirectory = ProcessInfo.processInfo.environment["VIBE_USAGE_RENDER_SETTINGS_CLASSIC_LIGHT"]
 
     @Test
     func mountedSettingsViewsHaveIndependentPalettes() async throws {
@@ -96,6 +97,94 @@ struct SettingsRenderTests {
         let host = OffscreenHost(drag, size: CGSize(width: 500, height: 100), appearance: .aqua)
         try await host.settle()
         try host.png(scale: 2).write(to: directory.appending(path: "订阅配额-拖动预览.png"))
+    }
+
+    /// Classic light (#274): every page and state of the classic window with
+    /// the appearance picker shown and 浅色 chosen, both drag previews, and
+    /// the window beside the light classic panel (订阅配额 and 外观). The
+    /// classic egress menu and the skin ⋯ menu are native menus, which do
+    /// not draw off screen; they follow the window's aqua appearance.
+    @Test(.enabled(if: classicLightDirectory != nil))
+    func renderClassicLightSettings() async throws {
+        let directory = URL(fileURLWithPath: Self.classicLightDirectory!, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        _ = NSApplication.shared
+        NSApp.applicationIconImage = Self.appIcon
+        #expect(AppFonts.register(from: .appResources) == AppFonts.fileNames)
+
+        for (index, base) in SettingsRenderState.all.enumerated() {
+            var state = base
+            state.appearancePicker = true
+            // The picker adds its card above 面板.
+            let extra: CGFloat = base.page == .appearance && !base.appearancePicker ? 130 : 0
+            let fixture = try SettingsRenderFixture(style: .classic, state: state)
+            defer { fixture.cleanUp() }
+            fixture.appState.appearance.select(.light)
+            let theme = fixture.appState.interfaceStyle.settingsTheme
+            #expect(theme.style == .classic && theme.appearance == .light)
+            await fixture.prepare()
+            let captures = AppearancePanelThumbnails.captureCount
+            let host = OffscreenHost(fixture.window, size: CGSize(width: 700, height: state.height + extra), appearance: .aqua)
+            try await Self.settle(host, thumbnailsSince: state.page == .appearance ? captures : nil)
+            let name = String(format: "%02d", index + 1) + "-\(state.page.title)-\(state.name).png"
+            try host.png(scale: 2).write(to: directory.appending(path: name))
+        }
+
+        let theme = SettingsTheme.classicLight
+        let drags = VStack(spacing: 20) {
+            QuotaDragPreview(provider: .codex, isOn: true, status: (.ok, "已检测"), theme: theme)
+            QuotaDragPreview(provider: .grok, isOn: false, status: (.warning, "需登录"), theme: theme)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(theme.background)
+        let dragHost = OffscreenHost(drags, size: CGSize(width: 500, height: 160), appearance: .aqua)
+        try await dragHost.settle()
+        try dragHost.png(scale: 2).write(to: directory.appending(path: "订阅配额-拖动预览.png"))
+
+        for (page, fixtureName) in [(SettingsPage.quotas, "quotas"), (.appearance, "appearance-picker")] {
+            let panel = PanelFixture(PanelScene(id: "classic-light", lastSyncMinutesAgo: nil, recent: .init(), styleRollout: .released))
+            defer { panel.tearDown() }
+            try #require(panel.state.interfaceStyle.current == .classic)
+            try await panel.prepare()
+            panel.state.selectQuotaTab(panel.scene.subscriptions[0])
+            var state = try #require(SettingsRenderState.all.first { $0.name == fixtureName })
+            state.appearancePicker = true
+            let settings = try SettingsRenderFixture(style: .classic, state: state)
+            defer { settings.cleanUp() }
+            settings.appState.appearance.select(.light)
+            await settings.prepare()
+            let pair = HStack(alignment: .top, spacing: 40) {
+                PopoverView()
+                    .environment(\.classicPalette, .light)
+                    .environment(panel.state)
+                    .environmentObject(panel.updater)
+                    .frame(width: 520, height: 620)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                settings.window
+                    .frame(width: 700, height: 620)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .padding(40)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(white: 0.62))
+            let captures = AppearancePanelThumbnails.captureCount
+            let host = OffscreenHost(pair, size: CGSize(width: 1340, height: 700), appearance: .aqua)
+            try await Self.settle(host, thumbnailsSince: page == .appearance ? captures : nil)
+            try host.png(scale: 2).write(to: directory.appending(path: "并排-经典浅色面板与设置-\(page.title).png"))
+        }
+    }
+
+    /// Settles a render; on 外观 also waits (up to 5 s) for the picker's two
+    /// panel illustrations captured after `thumbnailsSince`.
+    private static func settle<V: View>(_ host: OffscreenHost<V>, thumbnailsSince captures: Int?) async throws {
+        try await host.settle()
+        if let captures {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while AppearancePanelThumbnails.captureCount - captures < 2, ContinuousClock.now < deadline {
+                try await host.settle()
+            }
+        }
+        try await host.settle()
     }
 
     @Test(arguments: [false, true])
