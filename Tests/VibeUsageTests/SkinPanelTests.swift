@@ -367,8 +367,48 @@ struct SkinPanelTests {
         let build = SkinFeature(updater: updater, released: false, preview: false,
                                 environment: ["VIBE_USAGE_SKINS": "1"]) { f.panel }
         #expect((build.panel != nil) == AppConfig.isDev)
+        // The shipped switch: an external test bundle (no feed) has skins too.
+        let shipped = SkinFeature(updater: updater, environment: [:]) { f.panel }
+        #expect(shipped.panel === f.panel)
     }
 
+    /// The shipped switch (released 2026-12-06): skins on the stable channel,
+    /// and a channel change in either direction keeps the panel, the saved
+    /// skin, its page and the diagnostic field.
+    @Test func theShippedSwitchKeepsTheSkinThroughChannelChanges() async throws {
+        #expect(AppConfig.skinsReleased)
+        let id = SkinPanelFixture.narrow
+        let f = SkinPanelFixture(savedSkin: id)
+        defer { f.clean() }
+        let updateHost = try UpdateTestHost(domain: f.domain)
+        let updater = UpdaterViewModel(defaults: f.defaults, updater: updateHost.makeUpdater())
+        #expect(updater.isAvailable && updater.updateChannel == .stable)
+        f.state.rateLimitPanelVisibilityChanged(visible: true)
+        var creations = 0
+        let feature = SkinFeature(updater: updater, environment: [:]) {
+            creations += 1
+            return f.panel
+        }
+        #expect(creations == 1 && feature.panel === f.panel && f.state.selectedSkinID == id)
+        try await waitForDashboard { f.host.surfaces.first?.shown != nil }
+        let page = try #require(f.host.surfaces.first)
+        page.onPageEvent?(.ready)
+        #expect(f.panel.phase == .ready && f.state.skinOwnsPanel)
+
+        updater.sessionDidChange(true)
+        for channel in [UpdateChannel.preview, .stable, .preview, .stable] {
+            updater.selectUpdateChannel(channel)
+            #expect(creations == 1 && feature.panel === f.panel)
+            #expect(f.state.selectedSkinID == id && f.state.skinOwnsPanel)
+            #expect(f.panel.phase == .ready && f.panel.surface === page)
+            #expect(feature.panel?.appearanceTab == .skins && feature.panel?.diagnosticSkinKind == .builtIn)
+        }
+        #expect(f.host.surfaces.count == 1)
+        #expect(f.reads.usage == 0 && f.reads.activity == 0)
+    }
+
+    /// Preview-only (the trial before 2026-12-06, and a withdrawal to preview
+    /// users with `skinsReleased` off): leaving preview hides the skin.
     @Test(arguments: [InterfaceStyle.classic, .modern])
     func changingChannelRestoresAndSuspendsTheVisibleSkin(style: InterfaceStyle) async throws {
         let id = SkinPanelFixture.narrow

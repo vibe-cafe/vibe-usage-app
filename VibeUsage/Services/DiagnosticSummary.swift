@@ -31,7 +31,8 @@ enum DiagnosticSummary {
         /// Only once the appearance picker ships.
         var appearance: AppearanceMode?
         var systemAppearance: ResolvedAppearance
-        /// Only with web skins switched on, so a release keeps today's report until then.
+        /// Only with web skins switched on (`SkinFeature`): every distribution
+        /// build since `AppConfig.skinsReleased`, none once they are withdrawn.
         var currentSkin: SkinKind?
         var osVersion: String
         var architecture: String
