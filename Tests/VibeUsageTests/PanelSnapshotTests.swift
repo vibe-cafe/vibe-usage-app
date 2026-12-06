@@ -22,6 +22,45 @@ import Testing
 /// Nothing real is read: isolated preferences, a fixture config that is never
 /// written, no quota coordinator, no sync.
 struct PanelSnapshotTests {
+    /// Read the actual ink bounds before hovering. The light hover's white top padding
+    /// must then span both ends of that label, including after sibling preferences reduce.
+    @Test @MainActor func activeHoverCoversTheRenderedThirtyDayPeak() async throws {
+        let usage = RecentUsageScene(range: .thirtyDays, hero: .token, chineseTokens: true)
+        let fixture = PanelFixture(.init(id: "peak-hover", recent: usage))
+        defer { fixture.tearDown() }
+        try await fixture.prepare()
+
+        let width = RecentUsageStrip.columnStep * 4
+        let size = CGSize(width: width, height: RecentUsageStripLayout.bodyHeight)
+        func render(hovering: Bool) async throws -> NSBitmapImageRep {
+            let body = ModernRecentUsageBody()
+                .environment(fixture.state)
+                .environment(\.modernTheme, .light)
+                .environment(\.recentUsagePreview, .init(now: RecentUsageFixtures.now, activityHovered: hovering))
+                .background(Color.gray)
+            let host = OffscreenHost(body, size: size, appearance: .aqua)
+            try await host.settle()
+            try await host.settle()
+            return try #require(NSBitmapImageRep(data: host.png(scale: 1)))
+        }
+        let bare = try await render(hovering: false)
+        let covered = try await render(hovering: true)
+        let plotY = RecentUsageStripLayout.stripTop + RecentUsageStripLayout.stripHeight + RecentUsageStripLayout.stripGap
+        let labelRows = Int(plotY + RecentUsagePlotLayout.labelTop)..<Int(plotY + RecentUsagePlotLayout.labelBottom)
+        let ink = (0..<bare.pixelsWide).filter { x in
+            labelRows.contains { y in
+                (bare.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)?.redComponent ?? 1) < 0.4
+            }
+        }
+        let left = try #require(ink.first)
+        let right = try #require(ink.last)
+        #expect(left > bare.pixelsWide / 2 && right > left)
+        for x in [left, right] {
+            let padding = try #require(covered.colorAt(x: x, y: Int(plotY))?.usingColorSpace(.sRGB))
+            #expect(padding.redComponent > 0.98)
+        }
+    }
+
     /// A live dashboard beside an independently themed panel in the same window.
     @Test(arguments: [false, true])
     @MainActor func panelPaletteTracksAppearanceInPlace(gate: Bool) async throws {
@@ -538,6 +577,11 @@ struct PanelScene {
             "同步失败: 本地同步工具读取历史记录时崩溃（RangeError: Invalid string length）。请更新 @vibe-cafe/vibe-usage 后重试；订阅配额监控可在设置中单独开启或关闭。"
         ), recent: .init()),
         PanelScene(id: "57-曲线是缓存", recent: .init(hero: .cached, preview: .init(hoveredSlot: 18))),
+        PanelScene(id: "58-30 天-峰在中间偏右时指着活跃",
+                   recent: .init(range: .thirtyDays, hero: .token, chineseTokens: true,
+                                 preview: .init(activityHovered: true))),
+        PanelScene(id: "59-今天-峰值标签贴左边",
+                   recent: .init(range: .today, peakAtMidnight: true)),
     ]
 }
 

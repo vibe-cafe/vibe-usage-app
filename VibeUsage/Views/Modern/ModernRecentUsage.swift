@@ -34,6 +34,15 @@ struct RecentUsageShown: Equatable {
 
 extension EnvironmentValues {
     @Entry var recentUsagePreview = RecentUsagePreview()
+    @Entry var recentUsagePeakLabel = CGRect.null
+}
+
+private struct PeakLabelPreference: PreferenceKey {
+    static let defaultValue = CGRect.null
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let next = nextValue()
+        if !next.isNull { value = next }
+    }
 }
 
 private extension ModernTheme {
@@ -68,6 +77,7 @@ struct ModernRecentUsageBody: View {
     @State private var builtRange = TimeRange.today
     /// The slots of the activity curve (period, terminal and tool; never the model).
     @State private var activityGrid: UsagePlotGrid?
+    @State private var peakLabel = CGRect.null
     /// The activity that goes with the figures on screen.
     private struct ActivityRead: Equatable {
         let report: ActivityReport?
@@ -255,11 +265,13 @@ struct ModernRecentUsageBody: View {
         let numbers = stripValues
         return VStack(alignment: .leading, spacing: RecentUsageStripLayout.stripGap) {
             RecentUsageStrip(numbers: numbers)
+                .environment(\.recentUsagePeakLabel, peakLabel)
                 .opacity(numbers.faded ? 0.38 : 1)
                 .zIndex(1)
             plot(numbers)
         }
         .padding(.top, RecentUsageStripLayout.stripTop)
+        .onPreferenceChange(PeakLabelPreference.self) { peakLabel = $0 }
         .onChange(of: RecentUsageActivityShown(active: numbers.active, work: numbers.work), initial: true) { _, shown in
             if case .loading = figures { return }
             preview.onActivityNumbers?(shown)
@@ -403,13 +415,7 @@ struct RecentUsageBlockBackground: View {
 
 // MARK: - Full-width curve
 
-/// The right column fills the card body: the curve, 2 pt, the axis labels,
-/// which sit level with the last small row on the left.
-///
-/// Inside the curve's area the peak's label has a band of its own at the top
-/// and the dashed peak line runs under it, across the whole width; the curve
-/// stays below that line, so a peak at the far left never runs through the
-/// label (outside-the-plot labels, as in Apple's Health and Stocks charts).
+/// The full-width curve reserves a band above its highest point for the label.
 enum RecentUsagePlotLayout {
     static let axisHeight: CGFloat = 18
     static let spacing: CGFloat = 2
@@ -422,17 +428,24 @@ enum RecentUsagePlotLayout {
     /// curve's points.
     static let markerRadius: CGFloat = 4
     static let endDotRadius: CGFloat = 3
-    /// The dashed line's middle, where the peak sits: one marker radius under
-    /// the label, so neither the curve, its end dot nor the hover marker
-    /// reaches the label. Half a point puts the 1 pt line on whole points.
+    /// Leave clearance between the peak's hover marker and the label above it.
     static let peakY = labelBottom + markerRadius + 0.5
+
+    static func peakLabelFrame(peakX: Double, width: CGFloat, labelWidth: CGFloat) -> CGRect {
+        let lastX = max(0, width - labelWidth)
+        let centered = peakX * width - labelWidth / 2
+        let x: CGFloat
+        if centered < 16 { x = 0 }
+        else if centered > lastX - 16 { x = lastX }
+        else { x = centered }
+        return CGRect(x: x, y: labelTop, width: labelWidth, height: labelHeight)
+    }
 
     static func endDot(at last: CGPoint) -> CGRect {
         CGRect(origin: last, size: .zero).insetBy(dx: -endDotRadius, dy: -endDotRadius)
     }
 
-    /// A value's height in a curve area `height` tall: the peak on the dashed
-    /// line, zero half the stroke over the bottom edge.
+    /// Map the peak to the top of the curve and zero to its baseline.
     static func y(_ value: Double, peak: Double, height: CGFloat, top: CGFloat = peakY) -> CGFloat {
         let zero = height - 1.5
         guard peak > 0 else { return zero }
@@ -450,12 +463,15 @@ enum RecentUsagePlotLayout {
         let coversLabel = CGRect(x: x, y: above, width: size.width, height: size.height).intersects(peakLabel)
         return CGPoint(x: x, y: above < -6 || coversLabel ? pointY + 10 : above)
     }
+
+    static func tableTooltipOrigin(pointX: CGFloat, size: CGSize, width: CGFloat, peakLabel: CGRect) -> CGPoint {
+        let x = pointX > width / 2 ? pointX - 14 - size.width : pointX + 14
+        let frame = CGRect(origin: CGPoint(x: x, y: -4), size: size)
+        return CGPoint(x: x, y: frame.intersects(peakLabel) ? peakLabel.maxY + 4 : frame.minY)
+    }
 }
 
-/// The curve (134a–134d): the peak's label at the top, the dashed peak line
-/// under it, the filled curve with its end dot, two ticks, and the axis
-/// labels below. The pointer snaps to a slot and shows its figures (134b,
-/// 134c, 134l).
+/// The filled curve, peak label and axis. The pointer snaps to a slot.
 private struct RecentUsagePlot: View {
     @Environment(\.modernTheme) private var theme
     let chart: RecentUsageChart
@@ -467,23 +483,27 @@ private struct RecentUsagePlot: View {
     @State private var peakLabelWidth: CGFloat = 0
     private let height = RecentUsageStripLayout.stripCurveHeight
     private let top = RecentUsagePlotLayout.peakY
-    /// The peak's label as drawn, for the hover block to keep clear of.
-    private func peakLabelFrame(width: CGFloat) -> CGRect {
-        guard chart.hasKnownPoints else { return .null }
-        return CGRect(x: width - peakLabelWidth, y: RecentUsagePlotLayout.labelTop,
-                      width: peakLabelWidth, height: RecentUsagePlotLayout.labelHeight)
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: RecentUsagePlotLayout.spacing) {
             GeometryReader { proxy in
                 let width = proxy.size.width
+                let label = chart.peakX.map {
+                    RecentUsagePlotLayout.peakLabelFrame(peakX: $0, width: width, labelWidth: peakLabelWidth)
+                } ?? .null
                 ZStack(alignment: .topLeading) {
                     // 134r: only the old curve stays, faded, under 「加载中」.
                     RecentUsageCurve(chart: chart, plotSize: CGSize(width: width, height: height), top: top)
                         .opacity(isFaded ? 0.3 : 1)
-                    if !isFaded, chart.hasKnownPoints {
-                        peakLine(width: width)
+                    if !isFaded, !label.isNull {
+                        Text(chart.peakLabel)
+                            .font(ModernTheme.mono(11))
+                            .foregroundStyle(theme.secondaryText)
+                            .frame(height: label.height)
+                            .fixedSize()
+                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { peakLabelWidth = $0 }
+                            .offset(x: label.minX, y: label.minY)
+                            .preference(key: PeakLabelPreference.self, value: label)
                         ForEach(Array(chart.ticks.enumerated()), id: \.offset) { _, tick in
                             Rectangle()
                                 .fill(theme.text.opacity(0.2))
@@ -492,7 +512,7 @@ private struct RecentUsagePlot: View {
                         }
                     }
                     if !isFaded, let hovered, hovered < chart.hoverPoints.count {
-                        marker(hovered, width: width)
+                        marker(hovered, width: width, peakLabel: label)
                     }
                     if isLoading {
                         RecentUsageLoadingLabel()
@@ -520,33 +540,6 @@ private struct RecentUsagePlot: View {
 
     private func nearest(_ x: Double) -> Int? {
         chart.hoverPoints.indices.min { abs(chart.hoverPoints[$0].x - x) < abs(chart.hoverPoints[$1].x - x) }
-    }
-
-    /// The peak's label in its band at the top left, and the dashed line
-    /// under it at the peak's height, edge to edge.
-    private func peakLine(width: CGFloat) -> some View {
-        ZStack(alignment: .topLeading) {
-            Text(chart.peakLabel)
-                .font(ModernTheme.mono(11))
-                .foregroundStyle(theme.secondaryText)
-                .frame(height: RecentUsagePlotLayout.labelHeight)
-                .fixedSize()
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { peakLabelWidth = $0 }
-                .offset(x: width - peakLabelWidth, y: RecentUsagePlotLayout.labelTop)
-            Line()
-                .stroke(theme.text.opacity(0.12), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                .frame(width: width, height: 1)
-                .offset(y: RecentUsagePlotLayout.peakY - 0.5)
-        }
-    }
-
-    private struct Line: Shape {
-        func path(in rect: CGRect) -> Path {
-            Path { path in
-                path.move(to: CGPoint(x: rect.minX, y: rect.midY))
-                path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
-            }
-        }
     }
 
     /// 9:00 … 11:00 … 13:00 … 现在.
@@ -579,7 +572,7 @@ private struct RecentUsagePlot: View {
     }
 
     @ViewBuilder
-    private func marker(_ index: Int, width: CGFloat) -> some View {
+    private func marker(_ index: Int, width: CGFloat, peakLabel: CGRect) -> some View {
         let point = chart.hoverPoints[index]
         let x = point.x * width
         let y = RecentUsagePlotLayout.y(point.value, peak: chart.peak, height: height, top: top)
@@ -598,14 +591,12 @@ private struct RecentUsagePlot: View {
         }
         if index < chart.tooltips.count {
             RecentUsageTooltipView(tooltip: chart.tooltips[index], pointX: x, pointY: y, width: width,
-                                   peakLabel: peakLabelFrame(width: width))
+                                   peakLabel: peakLabel)
         }
     }
 }
 
-/// The filled curve: a monotone cubic through the slot points (it never
-/// overshoots below zero or above the peak, so it stays under the peak
-/// line), a gradient under it, a 1.5 pt stroke, the baseline and the end dot.
+/// A monotone cubic through the slot points, with a gradient fill, stroke, baseline and end dot.
 private struct RecentUsageCurve: View {
     @Environment(\.modernTheme) private var theme
     let chart: RecentUsageChart
@@ -708,8 +699,9 @@ private struct RecentUsageTooltipView: View {
                                                                  width: width, peakLabel: peakLabel)
             return CGSize(width: origin.x, height: origin.y)
         case .table:
-            let x = pointX > width / 2 ? pointX - 14 - size.width : pointX + 14
-            return CGSize(width: x, height: -4)
+            let origin = RecentUsagePlotLayout.tableTooltipOrigin(pointX: pointX, size: size,
+                                                                  width: width, peakLabel: peakLabel)
+            return CGSize(width: origin.x, height: origin.y)
         }
     }
 
