@@ -110,25 +110,7 @@ struct PopoverView: View {
                             .foregroundStyle(palette.error)
                     }
 
-                    Button {
-                        link.start()
-                    } label: {
-                        HStack(spacing: 6) {
-                            if link.isRunning {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .tint(palette.nativeSignInLabel)
-                            }
-                            Text(link.isRunning ? "等待浏览器确认…" : "登录并链接数据")
-                                .font(.system(size: 13, weight: .medium))
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(palette.prominentFill)
-                    .foregroundColor(palette.nativeSignInLabel)
-                    .disabled(link.isRunning)
+                    ClassicSignInButton(link: link)
 
                     if link.isRunning {
                         Button {
@@ -503,5 +485,41 @@ private struct SkeletonBlock: View {
             .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.rule, lineWidth: 1))
             .frame(maxWidth: .infinity)
             .frame(height: height)
+    }
+}
+
+/// 「登录并链接数据」 on the unlinked classic panel (`AppState.deviceLink`).
+/// The system's prominent style draws its fill from the window's state: the
+/// palette's tint while the panel is key or active, its own gray while the
+/// panel is inactive, as it is behind the browser during a sign-in (#273).
+struct ClassicSignInButton: View {
+    @Environment(\.classicPalette) private var palette
+    @Environment(\.controlActiveState) private var windowState
+    let link: DeviceLinkFlow
+
+    var body: some View {
+        Button {
+            link.start()
+        } label: {
+            HStack(spacing: 6) {
+                if link.isRunning {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(palette.signInLabel(windowState))
+                }
+                Text(link.isRunning ? "等待浏览器确认…" : "登录并链接数据")
+                    .font(.system(size: 13, weight: .medium))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(palette.prominentFill)
+        .foregroundColor(palette.signInLabel(windowState))
+        // It does nothing while it waits (`start()` ignores it). Disabled, the
+        // system draws the label at about a quarter, which on an inactive
+        // window's gray cannot be read; there it only stops taking clicks.
+        .disabled(link.isRunning && windowState != .inactive)
+        .allowsHitTesting(!link.isRunning)
     }
 }
