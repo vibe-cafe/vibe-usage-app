@@ -544,7 +544,8 @@ final class SettingsModel {
 
     // MARK: 关于
 
-    /// A summary copied (or still being collected) before leaving preview can name a skin.
+    /// A summary copied (or still being collected) before skins were switched
+    /// off can name a skin. With `AppConfig.skinsReleased` on they stay on.
     func clearSkinDiagnosticSummary() {
         diagnosticGeneration += 1
         copiedDiagnosticSummary = nil

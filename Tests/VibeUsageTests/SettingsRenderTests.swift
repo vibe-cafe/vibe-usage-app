@@ -63,11 +63,11 @@ struct SettingsRenderTests {
         #expect(AppFonts.register(from: .appResources) == AppFonts.fileNames)
         let pages: [(name: String, fixture: String, height: CGFloat)] = [
             ("通用", "general", 460),
-            ("外观-普通用户", "appearance", 460),
-            ("外观-普通用户选了经典", "appearance-picker", 460),
-            ("外观-预览版-原生面板", "appearance-native", 460),
-            ("外观-预览版-自定义皮肤", "appearance-skins", 600),
-            ("外观-预览版-皮肤出问题", "appearance-failed", 600),
+            ("外观-皮肤关闭", "appearance", 460),
+            ("外观-皮肤关闭选了经典", "appearance-picker", 460),
+            ("外观-原生面板", "appearance-native", 460),
+            ("外观-自定义皮肤", "appearance-skins", 600),
+            ("外观-皮肤出问题", "appearance-failed", 600),
             ("外观-选着皮肤-真实窗口高度第一屏", "appearance-first-screen", 460),
             ("订阅配额", "quotas", 520),
             ("订阅配额-各种状态", "quotas-status", 520),

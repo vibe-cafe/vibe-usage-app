@@ -120,6 +120,13 @@ available, omit `--notarize` to create an ad-hoc signed
 `dist/VibeUsage-Test.zip`; testers must use macOS Control-click → Open. The
 signed/notarized path remains the preferred wider-distribution artifact.
 
+The external test build has no update feed, so it counts as stable for web
+skins and has them while `AppConfig.skinsReleased` is on (see
+[The skin switch](#the-skin-switch)). It shares the skin library and each
+skin's small store with the installed release app
+(`~/Library/Application Support/Vibe Usage/Skins` and `Skin Storage`); the
+selected skin is saved in its own preferences.
+
 ## Adding another release Mac
 
 Keep the original machine configured. Obtain the existing Developer ID
@@ -241,25 +248,50 @@ passed. `本系统不适用` (not applicable on this system) is not a failure: i
 reported only when the bare control view has no such API on this macOS (today
 only WebTransport), and it leaves that sample out of the required count.
 
-For the first rollout, open a one-line PR setting `AppConfig.skinsPreview`
-to `true`. Before merging it, run the command above on the candidate SHA on
-the release Mac and run `testLinkPreviewByHand` on that SHA on a Mac with a
-Force Touch trackpad (see AGENTS.md). Force click both links within 60 s:
-the control window first, then click the other window's title bar and force
-click its link. Manually dispatch **Skin lockdown**
-on the candidate branch and verify both jobs passed on the same SHA. A
-switch-only PR falls outside the workflow's path filters, and ordinary PR
-runs test the merge ref.
+### The skin switch
 
-Continue shipping stable releases from `main` during the trial. Both channels
-use the same app binary. Selecting 「设置 → 关于 → 更新 → 预览版」 enables skins
-immediately. Selecting 「稳定版」 hides skins and restores the user's base panel.
-After about a week of use by heavy users, the maintainer can promote skins
-to everyone by setting `AppConfig.skinsReleased` to `true`, with the same
-checks on its candidate SHA as the first rollout: the regression command,
-the Force Touch test and a manual **Skin lockdown** dispatch with both jobs
-passing. To withdraw skins,
-set both flags to `false` and ship a higher `CFBundleVersion` to affected users.
+Skins are released to everyone. They first shipped to the preview channel
+only (`AppConfig.skinsPreview`), and on 2026-12-06 the maintainer opened them
+to stable users (「自定义皮肤可以开放给稳定版的用户了」) by setting
+`AppConfig.skinsReleased` to `true`. Every build from that commit on has
+skins: both update channels and builds without an update feed, which count
+as stable (the external test build and `swift run`). Switching channels in
+「设置 → 关于 → 更新」 no longer hides them. `skinsPreview` has no effect while
+`skinsReleased` is on and stays `true`, so that withdrawing to preview users
+changes one flag in `AppConfig` (plus the tests that pin it, below).
+
+A user who chose a skin on the preview channel and then switched back to
+稳定版 kept that saved choice, so the first build with
+`skinsReleased` on shows their old skin again. This is by design; a right
+click on the menu bar icon → 「恢复原生面板」 returns to the native panel.
+
+Change the switch in a PR of its own. Before merging it, run the
+command above on the candidate SHA on the release Mac and run
+`testLinkPreviewByHand` on that SHA on a Mac with a Force Touch trackpad (see
+AGENTS.md). Force click both links within 60 s: the control window first,
+then click the other window's title bar and force click its link. Manually
+dispatch **Skin lockdown** on the candidate branch and verify both jobs
+passed on the same SHA. A switch-only PR falls outside the workflow's path
+filters, and ordinary PR runs test the merge ref.
+
+To withdraw skins, ship a higher `CFBundleVersion` with one of:
+
+- `skinsReleased = false`, `skinsPreview = true`: back to preview users only.
+  Stable users and the external test build lose the 自定义皮肤 tab and return to
+  their base panel; a preview user who switches to 稳定版 loses it too.
+- Both `false`: no distribution build has skins. Debug builds still turn
+  them on with `VIBE_USAGE_SKINS=1`.
+
+In the same PR, change the tests that pin the shipped switch to expect the
+withdrawn behavior, or ordinary CI fails:
+`SkinPanelTests.theShippedSwitchKeepsTheSkinThroughChannelChanges` (expects
+`AppConfig.skinsReleased` on and the skin kept through channel changes) and
+the last assertion of
+`SkinPanelTests.aBuildWithoutAFeedUsesStableAndOnlyDebugHonorsTheEnvironment`
+(a build without a feed has skins with the shipped flags).
+
+A build without skins keeps each user's saved skin and its files; turning
+skins on again in a later release restores the saved choice.
 
 ## Production release
 
