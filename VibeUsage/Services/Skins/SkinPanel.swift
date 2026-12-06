@@ -404,9 +404,11 @@ final class SkinPanel {
         if host != nil { observeHost() }
         observeAccount()
         // Today's and the day-based periods move at local midnight.
-        kept.append(notificationCenter.publisher(for: .NSCalendarDayChanged).sink { [weak self] _ in
-            Task { @MainActor in self?.dataDidChange([.usage, .activity]) }
-        })
+        // CoreFoundation posts the day change from a background queue, and this
+        // closure is main-actor isolated: entering it there traps (#281).
+        kept.append(notificationCenter.publisher(for: .NSCalendarDayChanged)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.dataDidChange([.usage, .activity]) })
         kept.append(notificationCenter.publisher(for: NSApplication.willTerminateNotification).sink { [weak self] _ in
             self?.releaseViews()
         })

@@ -1855,6 +1855,34 @@ struct SkinPanelTests {
         try Self.expectKept("sync", from: first, in: second)
     }
 
+    /// At local midnight CoreFoundation posts the day change from a background
+    /// queue (#281): the panel must not trap on its main-actor check, and still
+    /// works out the usage and the activity again.
+    @Test func aDayChangePostedOffTheMainThreadStillWorksOutTheUsageAndTheActivityAgain() async throws {
+        let f = SkinPanelFixture()
+        defer { f.clean() }
+        let midnight = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: Date()))!
+        f.inputs.now = midnight.addingTimeInterval(-30)
+        f.state.timeRange = .today
+        let surface = try await f.showReady(SkinPanelFixture.narrow)
+        let first = try surface.lastData()
+
+        f.later(60)
+        let notifications = f.notifications
+        let postedOnMain = await withCheckedContinuation { (posted: CheckedContinuation<Bool, Never>) in
+            DispatchQueue.global(qos: .userInteractive).async {
+                notifications.post(name: .NSCalendarDayChanged, object: nil)
+                posted.resume(returning: Thread.isMainThread)
+            }
+        }
+        #expect(!postedOnMain)
+        let second = try await f.push(2, on: surface)
+        #expect(try Self.period(second)["start"] as? String == Self.iso(midnight))
+        let series = try #require(try Self.block(second, "activity")["series"] as? [[String: Any]])
+        #expect(series.count == 1 && series.first?["start"] as? String == Self.iso(midnight))
+        try Self.expectKept("sync", from: first, in: second)
+    }
+
     /// The new view's first snapshot holds nothing of the previous account,
     /// whether the key or the server changed.
     @Test func anAccountOrServerChangeStartsANewPageWithNothingOfTheOldAccount() async throws {
