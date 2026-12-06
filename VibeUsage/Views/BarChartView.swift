@@ -282,12 +282,10 @@ private struct ChartContent: View {
                                 let inputH = CGFloat(bar.input) / CGFloat(maxTotal) * 150
                                 let outputH = CGFloat(bar.output) / CGFloat(maxTotal) * 150
                                 let cachedH = CGFloat(bar.cached) / CGFloat(maxTotal) * 150
-                                // Output (top, white)
                                 Rectangle()
                                     .fill(palette.outputBar)
                                     .frame(height: outputH)
                                     .clipShape(UnevenRoundedRectangle(topLeadingRadius: 2, topTrailingRadius: 2))
-                                // Input (bottom, zinc)
                                 Rectangle()
                                     .fill(palette.inputBar)
                                     .frame(height: inputH)

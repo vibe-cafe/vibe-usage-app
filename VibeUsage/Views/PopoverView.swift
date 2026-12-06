@@ -6,8 +6,9 @@ struct PopoverView: View {
     @Environment(AppState.self) private var appState
     @EnvironmentObject var updaterViewModel: UpdaterViewModel
     @Environment(\.skinPanel) private var skinPanel
-    /// Seed a menu for an off-screen render. Live panels start with every menu closed.
+    /// Initial interaction states for off-screen renders.
     var initiallyOpenFilter: FilterDimension?
+    var initiallyHoveredBar: Int?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -116,7 +117,7 @@ struct PopoverView: View {
                             if link.isRunning {
                                 ProgressView()
                                     .controlSize(.small)
-                                    .tint(palette.prominentLabel)
+                                    .tint(palette.nativeSignInLabel)
                             }
                             Text(link.isRunning ? "等待浏览器确认…" : "登录并链接数据")
                                 .font(.system(size: 13, weight: .medium))
@@ -126,7 +127,7 @@ struct PopoverView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(palette.prominentFill)
-                    .foregroundStyle(palette.prominentLabel)
+                    .foregroundColor(palette.nativeSignInLabel)
                     .disabled(link.isRunning)
 
                     if link.isRunning {
@@ -204,7 +205,7 @@ struct PopoverView: View {
                 FilterTagsView(initiallyOpen: initiallyOpenFilter)
                     .zIndex(10)
                 SummaryCardsView()
-                BarChartView()
+                BarChartView(initialHoveredIndex: initiallyHoveredBar)
                 DistributionChartsView()
             }
             .opacity(appState.isRefreshingData ? 0.72 : 1)

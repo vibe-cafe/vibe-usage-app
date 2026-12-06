@@ -31,7 +31,7 @@ struct AppearancePanelThumbnails {
             let size = CGSize(width: ModernTheme.panelWidth, height: 620)
             let panel = Group {
                 switch style {
-                case .classic: PopoverView()
+                case .classic: PopoverView().environment(\.classicPalette, theme == .light ? .light : .dark)
                 case .modern: ModernPanelView()
                 }
             }
@@ -73,12 +73,7 @@ struct AppearancePanelThumbnails {
         }
 
         let dark = await capture(.dark)
-        let light: CGImage?
-        if style == .modern && !Task.isCancelled {
-            light = await capture(.light)
-        } else {
-            light = dark
-        }
+        let light = Task.isCancelled ? nil : await capture(.light)
         return Self(light: light, dark: dark)
     }
 }

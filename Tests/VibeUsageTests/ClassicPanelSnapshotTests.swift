@@ -3,7 +3,7 @@ import SwiftUI
 import Testing
 @testable import VibeUsage
 
-/// Fixture-only classic panels in the same 520 × 620 dark window as the dashboard.
+/// Fixture-only classic panels in a 520 × 620 window matching each appearance.
 struct ClassicPanelSnapshotTests {
     private enum Scene: String, CaseIterable {
         case normal = "01-四个订阅-24H"
@@ -15,6 +15,8 @@ struct ClassicPanelSnapshotTests {
         case syncing = "07-同步中"
         case syncError = "08-同步出错"
         case distributions = "09-分布图"
+        case customDates = "10-自定义日期"
+        case trendTooltip = "11-趋势提示框"
 
         var panel: PanelScene {
             var panel = PanelScene(id: rawValue, lastSyncMinutesAgo: nil, recent: .init(), styleRollout: .released)
@@ -26,20 +28,19 @@ struct ClassicPanelSnapshotTests {
             case .unlinked: panel.linked = false
             case .syncing: panel.syncStatus = .syncing
             case .syncError: panel.syncStatus = .error("同步出错：连接超时")
+            case .customDates: panel.recent?.range = .custom
             default: break
             }
             return panel
         }
     }
 
-    /// The shipped palettes currently look identical. Use a distinct card fill to
-    /// catch a card that ignores its environment, or a palette leaking between views.
+    /// Render the two palettes side by side to catch a card ignoring its environment.
     @Test @MainActor func cardsTakeTheirOwnPalette() async throws {
         let fixture = PanelFixture(Scene.normal.panel)
         defer { fixture.tearDown() }
         let snapshot = try #require(fixture.state.rateLimits.first)
-        var sample = ClassicPalette.dark
-        sample.card = Color(red: 1, green: 0, blue: 1)
+        let sample = ClassicPalette.light
         let cards = HStack(spacing: 0) {
             ProviderCard(snapshot: snapshot).frame(width: 240).environment(\.classicPalette, .dark)
             ProviderCard(snapshot: snapshot).frame(width: 240).environment(\.classicPalette, sample)
@@ -64,13 +65,13 @@ struct ClassicPanelSnapshotTests {
         let environment = ProcessInfo.processInfo.environment
         let directory = URL(fileURLWithPath: environment["VIBE_USAGE_SNAPSHOT_DIR"] ?? ".build/screenshots/classic",
                             isDirectory: true)
-        try await renderScenes(palette: .dark, to: directory)
+        try await renderScenes(appearance: .dark, to: directory)
         if environment["VIBE_USAGE_RENDER_CLASSIC_LIGHT"] == "1" {
-            try await renderScenes(palette: .light, to: directory.appendingPathComponent("浅色", isDirectory: true))
+            try await renderScenes(appearance: .light, to: directory.appendingPathComponent("浅色", isDirectory: true))
         }
     }
 
-    @MainActor private func renderScenes(palette: ClassicPalette, to directory: URL) async throws {
+    @MainActor private func renderScenes(appearance: ResolvedAppearance, to directory: URL) async throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         for scene in Scene.allCases {
             let fixture = PanelFixture(scene.panel)
@@ -79,12 +80,21 @@ struct ClassicPanelSnapshotTests {
             try await fixture.prepare()
             if scene == .cost { fixture.state.chartMode = .cost }
             fixture.state.selectQuotaTab(scene.panel.subscriptions[0])
-            let view = PopoverView(initiallyOpenFilter: scene == .filter ? .source : nil)
-                .environment(\.classicPalette, palette)
+            let view = PopoverView(initiallyOpenFilter: scene == .filter ? .source : nil,
+                                   initiallyHoveredBar: scene == .trendTooltip ? 8 : nil)
+                .environment(\.classicPalette, appearance == .light ? .light : .dark)
                 .environment(fixture.state)
                 .environmentObject(fixture.updater)
-            let host = OffscreenHost(view, size: CGSize(width: 520, height: 620))
+            let host = OffscreenHost(view, size: CGSize(width: 520, height: 620),
+                                     appearance: appearance == .light ? .aqua : .darkAqua)
             try await host.settle()
+            if scene == .customDates {
+                let fields = host.dateFields
+                #expect(fields.count == 2)
+                for field in fields {
+                    #expect(field.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == appearance.appKit?.name)
+                }
+            }
             if scene == .scrolled {
                 // Use the real clip view and the same notification as a horizontal swipe.
                 func cardRow(in view: NSView) -> NSScrollView? {

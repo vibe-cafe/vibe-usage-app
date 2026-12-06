@@ -72,16 +72,18 @@ import Testing
 
     @Test(arguments: [InterfaceStyle.classic, .modern])
     func failureNoticeFollowsItsNativePanelPalette(style: InterfaceStyle) throws {
-        func render(_ theme: ModernTheme) throws -> Data {
+        func render(classic: ClassicPalette, modern: ModernTheme) throws -> Data {
             let notice = SkinFailureNotice(style: style, retry: {})
-                .environment(\.modernTheme, theme)
+                .environment(\.classicPalette, classic)
+                .environment(\.modernTheme, modern)
                 .frame(width: 480)
             let image = try #require(ImageRenderer(content: notice).cgImage)
             return try #require(image.dataProvider?.data) as Data
         }
-        let light = try render(.light)
-        let dark = try render(.dark)
-        #expect((light == dark) == (style == .classic))
+        let dark = try render(classic: .dark, modern: .dark)
+        let light = try render(classic: style == .classic ? .light : .dark,
+                               modern: style == .modern ? .light : .dark)
+        #expect(light != dark)
     }
 
     // MARK: Pause line

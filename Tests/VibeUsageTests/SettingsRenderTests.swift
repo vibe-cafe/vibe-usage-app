@@ -235,20 +235,20 @@ struct SettingsRenderTests {
             } while rendered == nil && ContinuousClock.now < deadline
             let bitmap = try #require(rendered, "Missing panel in the light tile")
 
-            // Equal inset on both sides of each classic panel exposes the
-            // three fields even below the header. The modern card fills them.
+            // Check the inset background and the panel inside each classic tile.
             if style == .classic {
                 let showsSignIn = try (85...124).contains { y in
-                    try (255...301).allSatisfy { x in try red(bitmap, x, y) > 0.85 }
+                    try (413...459).allSatisfy { x in try red(bitmap, x, y) > 0.85 }
                 }
                 #expect(!showsSignIn, "The classic thumbnail shows the Settings account's sign-in button")
                 #expect(try red(bitmap, 215, 100) > 0.85)
                 #expect(try red(bitmap, 373, 100) < 0.15)
                 #expect(try red(bitmap, 530, 100) > 0.85)
                 #expect(try red(bitmap, 652, 100) < 0.15)
-                for center in [277, 435, 592] {
-                    #expect(try red(bitmap, center, 88) < 0.2)
-                }
+                #expect(try red(bitmap, 277, 88) > 0.8)
+                #expect(try red(bitmap, 435, 88) < 0.2)
+                #expect(try red(bitmap, 572, 88) > 0.8)
+                #expect(try red(bitmap, 612, 88) < 0.2)
             } else {
                 #expect(try red(bitmap, 260, 68) > 0.85)
                 #expect(try red(bitmap, 420, 68) < 0.15)
@@ -259,9 +259,10 @@ struct SettingsRenderTests {
             if let path = Self.outputDirectory {
                 let directory = URL(fileURLWithPath: path, isDirectory: true)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                let left = SettingsTheme.of(style).sidebarWidth * 2
+                let theme = fixture.appState.interfaceStyle.settingsTheme
+                let left = theme.sidebarWidth * 2
                 let crop = CGRect(x: left, y: 0, width: CGFloat(bitmap.pixelsWide) - left,
-                                  height: style == .modern ? 364 : 416)
+                                  height: theme.isModern ? 364 : 384)
                 let header = try #require(bitmap.cgImage?.cropping(to: crop))
                 let png = try #require(NSBitmapImageRep(cgImage: header).representation(using: .png, properties: [:]))
                 try png.write(to: directory.appendingPathComponent("\(style.rawValue)-\(mode.rawValue).png"))
@@ -270,7 +271,7 @@ struct SettingsRenderTests {
 
         for style in [InterfaceStyle.modern, .classic] {
             fixture.appState.selectInterfaceStyle(style)
-            let expectedCaptures = style == .modern ? 2 : 3
+            let expectedCaptures = style == .modern ? 2 : 4
             for mode in [AppearanceMode.light, .dark, .system] {
                 fixture.appState.appearance.select(mode)
                 try await checkTiles(style: style, mode: mode)

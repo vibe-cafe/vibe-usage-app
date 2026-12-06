@@ -11,11 +11,9 @@ import Testing
 ///
 ///     VIBE_USAGE_RENDER_STYLE_REMINDERS=<dir> swift test --filter InterfaceStyleReminderRenderTests
 ///
-/// The classic panel (520 × 620) is drawn under the system's light and dark
-/// appearance (it is dark either way; native controls follow the system);
-/// the new panel is dark only. Fixtures only (`PanelFixture`,
-/// `RecentUsageFixtures`): isolated preferences, a fixture config, no
-/// network, no Keychain.
+/// The classic scenes use light and dark host windows at 520 × 620 pt.
+/// The new panel scenes use a dark window. Both use `PanelFixture` and
+/// `RecentUsageFixtures` with isolated preferences and a fixture config.
 struct InterfaceStyleReminderRenderTests {
     nonisolated static let outputDirectory = ProcessInfo.processInfo.environment["VIBE_USAGE_RENDER_STYLE_REMINDERS"]
     nonisolated static let readmeDirectory = ProcessInfo.processInfo.environment["VIBE_USAGE_RENDER_README"]

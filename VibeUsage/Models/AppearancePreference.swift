@@ -68,10 +68,15 @@ final class AppearancePreference {
 
     /// nil preserves the host's inherited appearance during the storage-only rollout.
     func windowOverride(for surface: Surface) -> ResolvedAppearance? {
+        #if DEBUG
+        if surface == .classicPanel, appliesToWindows,
+           ProcessInfo.processInfo.environment["VIBE_USAGE_FORCE_CLASSIC_PALETTE"] == "light" {
+            return .light
+        }
+        #endif
         switch surface {
-        case .skin, .modernPanel: appliesToWindows ? resolved : nil
-        case .classicPanel: appliesToWindows ? .dark : nil
-        case .settings: appliesToWindows ? resolved : .dark
+        case .skin, .classicPanel, .modernPanel: return appliesToWindows ? resolved : nil
+        case .settings: return appliesToWindows ? resolved : .dark
         }
     }
 

@@ -6,7 +6,7 @@ import XCTest
 /// #255, from the external-test build: the panel's controls take real AppKit
 /// clicks in both palettes, 「其余 N 个」's popover keeps each row on one
 /// line, the window moves with the cards when a disclosure opens or closes,
-/// and the classic card row has no scroller on its dark window.
+/// and the classic card row has no scroller in either appearance.
 ///
 /// The panel is a real `PopoverPanel` hosting `PanelRootView` the way
 /// `MenuBarController` builds it, placed off screen and never shown; clicks go
@@ -466,28 +466,30 @@ final class PanelInteractionTests: XCTestCase {
         XCTAssertEqual(rig.state.selectedQuotaTab, .cursor)
     }
 
-    /// The classic window is dark since the appearance switch opened (#253);
-    /// in 0.9.4 it inherited the system appearance, so a light system drew
-    /// the row's scroller with a dark knob that disappeared on the dark panel.
-    /// The row has no scroller now, on any window.
+    /// The native scroll view follows the window while the cards follow the
+    /// classic palette. Neither appearance needs an extra scroller under the tabs.
     func testClassicCardRowHasNoScroller() async throws {
-        XCTAssertEqual(AppearancePreference(appliesToWindows: true).windowOverride(for: .classicPanel), .dark)
-        XCTAssertNil(AppearancePreference(appliesToWindows: false).windowOverride(for: .classicPanel))
-
         let five: [ProviderRateLimit.Provider] = [.claudeCode, .codex, .antigravity, .cursor, .grok]
-        for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+        // With the gate closed the window inherits its surroundings. Exercise
+        // a light host there, where a palette taken from the host would be wrong.
+        for (mode, gate) in [(AppearanceMode.dark, true), (.light, true), (.light, false)] {
             let fixture = PanelFixture(PanelScene(id: "classic-row", subscriptions: five, recent: .init()),
-                                       appliesAppearance: true)
+                                       appliesAppearance: gate)
             defer { fixture.tearDown() }
             fixture.state.interfaceStyle.select(.classic)
+            fixture.state.appearance.select(mode)
+            let appearance = fixture.state.appearance.windowOverride(for: .classicPanel)?.appKit?.name ?? .aqua
             try await fixture.prepare()
             let host = OffscreenHost(PanelRootView(layout: ModernPanelLayout())
                 .environment(fixture.state).environmentObject(fixture.updater),
                 size: CGSize(width: 520, height: 620), appearance: appearance)
             try await host.settle()
             try await host.settle()
-            let window = try XCTUnwrap(NSApp.windows.last { $0.frame.origin.x == -20_000 })
-            let row = try classicCardRow(in: XCTUnwrap(window.contentView))
+            let row = try classicCardRow(in: host.host)
+            XCTAssertEqual(row.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]), appearance)
+            let pixels = try XCTUnwrap(NSBitmapImageRep(data: host.png(scale: 1)))
+            let panel = try XCTUnwrap(pixels.colorAt(x: 3, y: 10)?.usingColorSpace(.sRGB))
+            XCTAssertTrue(gate && mode == .light ? panel.redComponent > 0.85 : panel.redComponent < 0.15)
             XCTAssertFalse(row.hasHorizontalScroller, "\(appearance.rawValue)")
             XCTAssertFalse(row.hasVerticalScroller)
         }

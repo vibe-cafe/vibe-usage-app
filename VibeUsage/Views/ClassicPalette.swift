@@ -4,18 +4,107 @@ extension EnvironmentValues {
     @Entry var classicPalette: ClassicPalette = .dark
 }
 
-/// Only the classic dashboard's paints. The window and native controls keep
-/// their own appearance. A light design can override individual roles here.
+/// The classic dashboard's paints, selected to match the panel window.
 struct ClassicPalette: Sendable {
     static let dark = Self()
-    static let light = dark
+    static let light = Self(
+        // Surfaces and controls
+        panel: Color(settingsHex: 0xE8E8ED),
+        card: Color(settingsHex: 0xF6F6F8),
+        rule: Color(settingsHex: 0xD1D1D6),
+        inset: Color(settingsHex: 0xDFDFE6),
+        insetBorder: Color(settingsHex: 0xC8C8D0),
+        headerButton: Color(settingsHex: 0xF2F2F6),
+        headerButtonBorder: Color(settingsHex: 0xC7C7CF),
+        chip: Color(settingsHex: 0xDCDCE3),
+        selectedSegment: Color(settingsHex: 0xFAFAFC),
+        prominentFill: Color(settingsHex: 0x0066D6),
+        prominentLabel: Color(settingsHex: 0xFFFFFF),
+        loadingMaterial: .regularMaterial,
+        loadingBorder: Color.black.opacity(0.10),
+        loadingShadow: Color.black.opacity(0.12),
 
-    static var dashboard: Self {
-        #if DEBUG
-        if ProcessInfo.processInfo.environment["VIBE_USAGE_FORCE_CLASSIC_PALETTE"] == "light" { return .light }
-        #endif
-        return .dark
-    }
+        // Text and status
+        text: Color(settingsHex: 0x1D1D1F),
+        sectionTitle: Color(settingsHex: 0x48484D),
+        secondaryText: Color(settingsHex: 0x525258),
+        caption: Color(settingsHex: 0x5D5D64),
+        hint: Color(settingsHex: 0x5F5F66),
+        actionLabel: Color(settingsHex: 0x4B4B52),
+        noticeText: Color(settingsHex: 0x242428),
+        signInTitle: Color(settingsHex: 0x28282C),
+        signInDetail: Color(settingsHex: 0x57575E),
+        signInInstruction: Color(settingsHex: 0x2C2C30),
+        signInWell: Color(settingsHex: 0xF1F1F5),
+        nativeSignInLabel: nil,
+        loadingLabel: Color(settingsHex: 0x333338),
+        emptyIcon: Color(settingsHex: 0x7E7E85),
+        success: Color(settingsHex: 0x0B783B),
+        error: Color(settingsHex: 0xC21F28),
+        debugBadge: Color(settingsHex: 0x914300),
+        updateBadge: Color(settingsHex: 0x0054B2),
+
+        // Subscription tabs, cards and meters
+        providerIcon: Color(settingsHex: 0x1D1D1F),
+        selectedTab: Color(settingsHex: 0xE1ECFA),
+        selectedTabBorder: Color(settingsHex: 0x6BA1E6),
+        quotaSettingsIcon: Color(settingsHex: 0x58585F),
+        planLabel: Color(settingsHex: 0x4E4E55),
+        resetCredit: Color(settingsHex: 0x995000),
+        retryLabel: Color(settingsHex: 0x0058BD),
+        windowLabel: Color(settingsHex: 0x4E4E55),
+        emptyWindowLabel: Color(settingsHex: 0x616168),
+        quotaNormal: Color(settingsHex: 0x3A3A40),
+        quotaWarning: Color(settingsHex: 0xAD5700),
+        quotaCritical: Color(settingsHex: 0xC8232C),
+        quotaTrack: Color(settingsHex: 0xDCDCE3),
+        elapsed: Color(settingsHex: 0x7B7B83),
+        elapsedTrack: Color(settingsHex: 0xE6E6EC),
+
+        // Filter controls and menu
+        clearFilters: Color(settingsHex: 0xC21F28),
+        periodStrip: Color(settingsHex: 0xD8D8E0),
+        selectedPeriod: Color(settingsHex: 0xF9F9FB),
+        periodLabel: Color(settingsHex: 0x4E4E55),
+        filterIcon: Color(settingsHex: 0x54545B),
+        filterLabel: Color(settingsHex: 0x38383E),
+        filterSummary: Color(settingsHex: 0x5E5E65),
+        activeFilterSummary: Color(settingsHex: 0x0058BD),
+        filterBorder: Color(settingsHex: 0xCFCFD6),
+        activeFilterBorder: Color(settingsHex: 0x5A94DB),
+        menu: Color(settingsHex: 0xF9F9FB),
+        menuBorder: Color(settingsHex: 0xC7C7CC),
+        menuShadow: Color.black.opacity(0.16),
+        menuLabel: Color(settingsHex: 0x3C3C42),
+        selectedMenuRow: Color(settingsHex: 0xE3EEFC),
+        checkboxBorder: Color(settingsHex: 0x82828A),
+
+        // Trends, distributions and tooltips
+        cost: Color(settingsHex: 0x0B783B),
+        activeTime: Color(settingsHex: 0x0066CC),
+        inputBar: Color(settingsHex: 0xBBBBC2),
+        outputBar: Color(settingsHex: 0x242429),
+        cachedBar: Color(settingsHex: 0x6E6E75),
+        distribution: [
+            Color(settingsHex: 0x0070E0),
+            Color(settingsHex: 0x188C54),
+            Color(settingsHex: 0xC96800),
+            Color(settingsHex: 0xD43138),
+            Color(settingsHex: 0x7B4CE0),
+            Color(settingsHex: 0xCE2E7B),
+        ],
+        otherSlice: Color(settingsHex: 0x8A8A92),
+        legendLabel: Color(settingsHex: 0x2C2C30),
+        legendValue: Color(settingsHex: 0x505057),
+        tooltip: Color(settingsHex: 0xFAFAFC),
+        tooltipShadow: Color.black.opacity(0.16),
+        chartTooltipBorder: Color(settingsHex: 0xC7C7CC),
+        chartTooltipValue: Color(settingsHex: 0x2A2A2E),
+        quotaTooltipBorder: Color(settingsHex: 0xC7C7CC),
+        quotaTooltipLabel: Color(settingsHex: 0x5A5A61),
+        quotaTooltipValue: Color(settingsHex: 0x242428),
+        breakdownDot: Color(settingsHex: 0x8A8A92)
+    )
 
     // MARK: Surfaces and controls
 
@@ -47,6 +136,9 @@ struct ClassicPalette: Sendable {
     var signInDetail = Color(white: 0.42)
     var signInInstruction = Color(white: 0.7)
     var signInWell = Color(white: 0.06)
+    // In light appearance AppKit changes a prominent button's fill when its
+    // window is inactive. Let it choose the corresponding label in that palette.
+    var nativeSignInLabel: Color? = .black
     var loadingLabel = Color(white: 0.66)
     var emptyIcon = Color(white: 0.3)
     var success = Color(red: 0.2, green: 0.8, blue: 0.5)

@@ -98,6 +98,7 @@ struct QuotaTabStripView: View {
         .draggable(provider.rawValue) {
             ProviderIcon(provider: provider, size: 20)
                 .padding(5)
+                .environment(\.classicPalette, palette)
         }
         .dropDestination(for: String.self) { items, _ in
             move(items, before: provider)
