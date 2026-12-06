@@ -96,10 +96,7 @@ struct RecentUsageControls: View {
             }
             let hasConditions = appState.timeRange == .custom || !chips.filters.isEmpty
             if !periods.isEmpty, allPeriods || hasConditions {
-                Rectangle()
-                    .fill(theme.text.opacity(0.16))
-                    .frame(width: 1, height: 12)
-                    .padding(.horizontal, 4)
+                Spacer().frame(width: 3)
             }
             if appState.timeRange == .custom {
                 RecentUsageChip(title: chips.custom, isMono: true, isOn: true) { menu.open(.time) }
