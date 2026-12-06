@@ -22,30 +22,38 @@ import Testing
 /// Nothing real is read: isolated preferences, a fixture config that is never
 /// written, no quota coordinator, no sync.
 struct PanelSnapshotTests {
+    private var plotY: CGFloat {
+        RecentUsageStripLayout.stripTop + RecentUsageStripLayout.stripHeight + RecentUsageStripLayout.stripGap
+    }
+
+    @MainActor private func recentUsageBitmap(_ fixture: PanelFixture, preview: RecentUsagePreview,
+                                               scale: CGFloat = 1) async throws -> NSBitmapImageRep {
+        let body = ModernRecentUsageBody()
+            .environment(fixture.state)
+            .environment(\.modernTheme, .light)
+            .environment(\.recentUsagePreview, preview)
+            .background(Color.gray)
+        let size = CGSize(width: RecentUsageStrip.width, height: RecentUsageStripLayout.bodyHeight)
+        let host = OffscreenHost(body, size: size, appearance: .aqua)
+        try await host.settle()
+        try await host.settle()
+        return try #require(NSBitmapImageRep(data: host.png(scale: scale)))
+    }
+
     /// Read the actual ink bounds before hovering. The light hover's white top padding
     /// must then span both ends of that label, including after sibling preferences reduce.
-    @Test @MainActor func activeHoverCoversTheRenderedThirtyDayPeak() async throws {
-        let usage = RecentUsageScene(range: .thirtyDays, hero: .token, chineseTokens: true)
+    @Test(arguments: RecentUsageMetric.allCases)
+    @MainActor func figureHoverCoversTheRenderedPeak(metric: RecentUsageMetric) async throws {
+        let active = metric == .activeTime
+        let usage = RecentUsageScene(range: metric == .cost ? .sevenDays : .thirtyDays,
+                                     hero: active ? .token : metric, chineseTokens: active)
         let fixture = PanelFixture(.init(id: "peak-hover", recent: usage))
         defer { fixture.tearDown() }
         try await fixture.prepare()
 
-        let width = RecentUsageStrip.columnStep * 4
-        let size = CGSize(width: width, height: RecentUsageStripLayout.bodyHeight)
-        func render(hovering: Bool) async throws -> NSBitmapImageRep {
-            let body = ModernRecentUsageBody()
-                .environment(fixture.state)
-                .environment(\.modernTheme, .light)
-                .environment(\.recentUsagePreview, .init(now: RecentUsageFixtures.now, activityHovered: hovering))
-                .background(Color.gray)
-            let host = OffscreenHost(body, size: size, appearance: .aqua)
-            try await host.settle()
-            try await host.settle()
-            return try #require(NSBitmapImageRep(data: host.png(scale: 1)))
-        }
-        let bare = try await render(hovering: false)
-        let covered = try await render(hovering: true)
-        let plotY = RecentUsageStripLayout.stripTop + RecentUsageStripLayout.stripHeight + RecentUsageStripLayout.stripGap
+        let now = RecentUsageFixtures.now
+        let bare = try await recentUsageBitmap(fixture, preview: .init(now: now))
+        let covered = try await recentUsageBitmap(fixture, preview: .init(now: now, heroHovered: !active, activityHovered: active))
         let labelRows = Int(plotY + RecentUsagePlotLayout.labelTop)..<Int(plotY + RecentUsagePlotLayout.labelBottom)
         let ink = (0..<bare.pixelsWide).filter { x in
             labelRows.contains { y in
@@ -54,10 +62,30 @@ struct PanelSnapshotTests {
         }
         let left = try #require(ink.first)
         let right = try #require(ink.last)
-        #expect(left > bare.pixelsWide / 2 && right > left)
+        #expect(right > left)
+        #expect(metric == .cost ? right < bare.pixelsWide / 2 : left > bare.pixelsWide / 2)
         for x in [left, right] {
             let padding = try #require(covered.colorAt(x: x, y: Int(plotY))?.usingColorSpace(.sRGB))
             #expect(padding.redComponent > 0.98)
+        }
+    }
+
+    @Test @MainActor func zeroCostCurveStillDrawsItsTimeTicks() async throws {
+        let fixture = PanelFixture(.init(id: "zero-cost", recent: .init(range: .thirtyDays, thirtyDaySpend: 0)))
+        defer { fixture.tearDown() }
+        try await fixture.prepare()
+        let now = RecentUsageFixtures.now
+        let snapshot = try #require(fixture.state.usageDisplaySnapshot(filters: .init(), now: now))
+        let chart = RecentUsageChart(snapshot: snapshot, metric: .cost, activity: [], units: .init(), rolling: false, now: now)
+        let bitmap = try await recentUsageBitmap(fixture, preview: .init(now: now), scale: 2)
+        // Sample the upper half of each 4 pt tick, above the flat curve's stroke.
+        let y = Int((plotY + RecentUsageStripLayout.stripCurveHeight - 3) * 2)
+        #expect(!chart.ticks.isEmpty)
+        for tick in chart.ticks {
+            let x = Int((tick.x * RecentUsageStrip.width).rounded()) * 2
+            let mark = try #require(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+            let beside = try #require(bitmap.colorAt(x: x - 2, y: y)?.usingColorSpace(.sRGB))
+            #expect(mark.redComponent < beside.redComponent)
         }
     }
 
@@ -582,6 +610,16 @@ struct PanelScene {
                                  preview: .init(activityHovered: true))),
         PanelScene(id: "59-今天-峰值标签贴左边",
                    recent: .init(range: .today, peakAtMidnight: true)),
+        PanelScene(id: "60-7 天-指着费用",
+                   recent: .init(range: .sevenDays, preview: .init(heroHovered: true))),
+        PanelScene(id: "61-30 天-指着 Token",
+                   recent: .init(range: .thirtyDays, hero: .token, preview: .init(heroHovered: true))),
+        PanelScene(id: "62-30 天-指着缓存",
+                   recent: .init(range: .thirtyDays, hero: .cached, preview: .init(heroHovered: true))),
+        PanelScene(id: "63-30 天-有 Token 但费用全零",
+                   recent: .init(range: .thirtyDays, thirtyDaySpend: 0)),
+        PanelScene(id: "64-30 天-指着 Token 峰顶",
+                   recent: .init(range: .thirtyDays, hero: .token, preview: .init(hoveredSlot: 18))),
     ]
 }
 

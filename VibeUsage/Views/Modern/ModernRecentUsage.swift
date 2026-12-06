@@ -441,6 +441,11 @@ enum RecentUsagePlotLayout {
         return CGRect(x: x, y: labelTop, width: labelWidth, height: labelHeight)
     }
 
+    /// Keep the hover block's rim and shadow off the peak text.
+    static func paddedPeakLabel(_ label: CGRect) -> CGRect {
+        label.insetBy(dx: -4, dy: -4)
+    }
+
     static func endDot(at last: CGPoint) -> CGRect {
         CGRect(origin: last, size: .zero).insetBy(dx: -endDotRadius, dy: -endDotRadius)
     }
@@ -467,7 +472,8 @@ enum RecentUsagePlotLayout {
     static func tableTooltipOrigin(pointX: CGFloat, size: CGSize, width: CGFloat, peakLabel: CGRect) -> CGPoint {
         let x = pointX > width / 2 ? pointX - 14 - size.width : pointX + 14
         let frame = CGRect(origin: CGPoint(x: x, y: -4), size: size)
-        return CGPoint(x: x, y: frame.intersects(peakLabel) ? peakLabel.maxY + 4 : frame.minY)
+        let padded = paddedPeakLabel(peakLabel)
+        return CGPoint(x: x, y: frame.intersects(padded) ? padded.maxY : frame.minY)
     }
 }
 
@@ -504,6 +510,8 @@ private struct RecentUsagePlot: View {
                             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { peakLabelWidth = $0 }
                             .offset(x: label.minX, y: label.minY)
                             .preference(key: PeakLabelPreference.self, value: label)
+                    }
+                    if !isFaded, !chart.curve.isEmpty {
                         ForEach(Array(chart.ticks.enumerated()), id: \.offset) { _, tick in
                             Rectangle()
                                 .fill(theme.text.opacity(0.2))

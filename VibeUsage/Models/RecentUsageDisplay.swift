@@ -233,7 +233,7 @@ struct RecentUsageChart {
     let hoverPoints: [Point]
     let tooltips: [RecentUsageTooltip]
     let peak: Double
-    /// Fractional position of the first highest point. Unknown activity has no peak.
+    /// Fractional position of the first positive maximum; a flat zero or unknown series has no peak label.
     let peakX: Double?
     let peakLabel: String
     let startLabel: String
@@ -327,7 +327,7 @@ struct RecentUsageChart {
         self.tooltips = tooltips
         let highest = curve.max { $0.value < $1.value }
         peak = highest?.value ?? 0
-        peakX = highest?.x
+        peakX = peak > 0 ? highest?.x : nil
         peakLabel = RecentUsageChart.axisLabel(peak, metric: metric, units: units)
 
         startLabel = slots.first.map { labels.start($0, kind: kind) } ?? ""

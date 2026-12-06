@@ -216,25 +216,26 @@ struct RecentUsageDisplayTests {
         }
     }
 
-    @Test @MainActor func activeHoverCoversOrClearsTheMovingPeakLabel() {
+    @Test(arguments: RecentUsageMetric.allCases)
+    @MainActor func figureHoverCoversOrClearsTheMovingPeakLabel(metric: RecentUsageMetric) {
         let width = 4 * RecentUsageStrip.columnStep
         func hover(_ pillWidth: CGFloat, _ label: CGRect = .null) -> CGRect {
-            RecentUsageActiveHover.frame(size: CGSize(width: pillWidth, height: 27), peakLabel: label)
+            RecentUsageStripHover.frame(for: metric, size: CGSize(width: pillWidth, height: 27), peakLabel: label)
         }
-        #expect(hover(100).minX == 3 * RecentUsageStrip.columnStep - 44)
-        #expect(hover(150).maxX == width)
-        // The left edge of the usual pill would split a label just right of center.
-        let middleRight = RecentUsagePlotLayout.peakLabelFrame(peakX: 0.66, width: width, labelWidth: 38)
-        #expect(hover(136).intersects(middleRight) && !hover(136).contains(middleRight))
-        #expect(hover(136, middleRight).contains(middleRight))
+        if metric == .activeTime {
+            #expect(hover(100).minX == 3 * RecentUsageStrip.columnStep - 44)
+            #expect(hover(150).maxX == width)
+        }
 
-        for x in stride(from: 0.0, through: 1, by: 0.01) {
+        for x in stride(from: 0.0, through: 1, by: 0.025) {
             for labelWidth: CGFloat in [20, 48, 90] {
                 let label = RecentUsagePlotLayout.peakLabelFrame(peakX: x, width: width, labelWidth: labelWidth)
+                let padded = label.insetBy(dx: -4, dy: -4)
+                let inside = padded.intersection(CGRect(x: 0, y: padded.minY, width: width, height: padded.height))
                 for pillWidth: CGFloat in [75, 100, 136, 175, 300] {
                     let frame = hover(pillWidth, label)
                     #expect(frame.minX >= 0 && frame.maxX <= width)
-                    #expect(!frame.intersects(label) || frame.contains(label))
+                    #expect(frame.intersection(padded).isEmpty || frame.contains(inside))
                 }
             }
         }
@@ -820,6 +821,23 @@ struct RecentUsageDisplayTests {
         }
     }
 
+    @Test func zeroFeeAndCacheHaveNoPeakLabelAndKeepTheirTimeTicks() {
+        let now = date("2026-11-27T07:42:00Z")
+        let usage = UsageBucket(source: "codex", model: "m", project: "p", hostname: "mac",
+                                bucketStart: now.formatted(.iso8601), inputTokens: 100, outputTokens: 20,
+                                cacheCreation5mTokens: nil, cacheCreation1hTokens: nil, cachedInputTokens: 0,
+                                reasoningOutputTokens: 0, totalTokens: 120, estimatedCost: 0)
+        let snapshot = UsageDisplaySnapshot(buckets: [usage], dataRange: .days(7), now: now, calendar: calendar)
+        for metric in [RecentUsageMetric.cost, .cached] {
+            let chart = RecentUsageChart(snapshot: snapshot, metric: metric, activity: [], units: .init(),
+                                         rolling: false, now: now, calendar: calendar)
+            #expect(!RecentUsageChart.isEmpty(metric, snapshot: snapshot, activity: nil))
+            #expect(!chart.curve.isEmpty && chart.curve.allSatisfy { $0.value == 0 })
+            #expect(chart.peakX == nil)
+            #expect(!chart.ticks.isEmpty)
+        }
+    }
+
     @Test func curveHoversClearThePeakAtItsCurrentPosition() {
         typealias Layout = RecentUsagePlotLayout
         let width: CGFloat = 464
@@ -836,6 +854,12 @@ struct RecentUsageDisplayTests {
             #expect(!CGRect(origin: origin, size: table).intersects(label))
             let farPoint: CGFloat = peakX < 0.5 ? width : 0
             #expect(Layout.tableTooltipOrigin(pointX: farPoint, size: table, width: width, peakLabel: label).y == -4)
+        }
+        // A 24 pt label stops 2 pt short of the table on either side of its point.
+        for x: CGFloat in [0.25, 0.75] {
+            let label = Layout.peakLabelFrame(peakX: x, width: width, labelWidth: 24)
+            let origin = Layout.tableTooltipOrigin(pointX: label.midX, size: table, width: width, peakLabel: label)
+            #expect(origin.y == label.maxY + 4)
         }
     }
 

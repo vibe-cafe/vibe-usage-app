@@ -12,6 +12,10 @@ enum RecentUsageStripLayout {
 }
 
 private extension RecentUsageMetric {
+    @MainActor var columnX: CGFloat {
+        CGFloat(Self.allCases.firstIndex(of: self)!) * RecentUsageStrip.columnStep
+    }
+
     var name: String {
         switch self {
         case .cost: "预估费用"
@@ -75,9 +79,10 @@ struct RecentUsageStrip: View {
     @Environment(\.modernTheme) private var theme
     let numbers: RecentUsageStripValues
     static let gap: CGFloat = 16
+    static let width = ModernTheme.panelWidth - 2 * ModernTheme.textInset
     /// 每格从整行的四等分点起头（116 pt 一格，正好是订阅配额名字那一列的宽），
     /// 所以「Token」和订阅配额的「5h」左边对齐。
-    static let columnStep: CGFloat = (ModernTheme.panelWidth - 2 * ModernTheme.textInset) / 4
+    static let columnStep = width / 4
     static let columnWidth: CGFloat = columnStep - gap
 
     var body: some View {
@@ -109,39 +114,39 @@ struct RecentUsageStrip: View {
     }
 }
 
-/// 指着「活跃」时，浮层和峰值标签都用曲线的坐标定位。
-struct RecentUsageActiveHover: View {
+/// 四列的数字浮层和峰值标签都用曲线的坐标定位。
+struct RecentUsageStripHover: View {
     @Environment(\.recentUsagePeakLabel) private var peakLabel
+    let metric: RecentUsageMetric
     let primary: String?
     let secondary: String?
     @State private var size = CGSize.zero
 
-    private static let columnX = 3 * RecentUsageStrip.columnStep
-
-    static func frame(size: CGSize, peakLabel: CGRect) -> CGRect {
-        let right = columnX + RecentUsageStrip.columnStep
-        let preferred = columnX - 44
+    static func frame(for metric: RecentUsageMetric, size: CGSize, peakLabel: CGRect) -> CGRect {
+        let right = RecentUsageStrip.width
+        let preferred = max(0, metric.columnX - (metric == .activeTime ? 44 : 2))
         let x = preferred + size.width >= right - 12 ? right - size.width : preferred
         var frame = CGRect(origin: CGPoint(x: x, y: 4 - RecentUsageStripLayout.stripGap), size: size)
-        guard frame.intersects(peakLabel) else { return frame }
+        let padded = RecentUsagePlotLayout.paddedPeakLabel(peakLabel)
+        guard frame.intersects(padded) else { return frame }
 
-        // Give the text a little room inside the rounded sides, up to the card's text edges.
-        let leftEdge = max(0, peakLabel.minX - 4)
-        let rightEdge = min(right, peakLabel.maxX + 4)
-        if size.width >= rightEdge - leftEdge {
+        let leftEdge = max(0, padded.minX)
+        let rightEdge = min(right, padded.maxX)
+        if size.width >= rightEdge - leftEdge && frame.minY <= padded.minY && frame.maxY >= padded.maxY {
             frame.origin.x = min(leftEdge, max(x, rightEdge - size.width))
         } else {
-            frame.origin.y = peakLabel.maxY + 4
+            frame.origin.y = padded.maxY
         }
         return frame
     }
 
     var body: some View {
-        let frame = Self.frame(size: size, peakLabel: peakLabel)
+        let frame = Self.frame(for: metric, size: size, peakLabel: peakLabel)
         RecentUsageHoverBlock(primary: primary, secondary: secondary)
+            .frame(maxWidth: RecentUsageStrip.width)
             .fixedSize()
             .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
-            .offset(x: frame.minX - Self.columnX,
+            .offset(x: frame.minX - metric.columnX,
                     y: RecentUsageStripLayout.stripHeight + RecentUsageStripLayout.stripGap + frame.minY)
     }
 }
@@ -173,13 +178,11 @@ struct RecentUsageStripCell: View {
         .overlay(alignment: .topLeading) {
             if metric == .activeTime, hovered || preview.activityHovered,
                numbers.exactActive != nil || numbers.activityHelp != nil {
-                RecentUsageActiveHover(primary: numbers.exactActive, secondary: numbers.activityHelp)
+                RecentUsageStripHover(metric: metric, primary: numbers.exactActive, secondary: numbers.activityHelp)
                     .allowsHitTesting(false)
             } else if isCurve, metric != .activeTime, !numbers.faded, hovered || preview.heroHovered,
                       let exact = numbers.exactHero {
-                RecentUsageHoverBlock(primary: exact, secondary: numbers.heroHint)
-                    .fixedSize()
-                    .offset(x: -2, y: RecentUsageStripLayout.stripHeight + 4)
+                RecentUsageStripHover(metric: metric, primary: exact, secondary: numbers.heroHint)
                     .allowsHitTesting(false)
             }
         }
