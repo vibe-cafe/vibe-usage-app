@@ -579,7 +579,7 @@ struct RecentUsageScene {
 @MainActor
 final class PanelFixture {
     let state: AppState
-    let updater = UpdaterViewModel()
+    let updater: UpdaterViewModel
     let scene: PanelScene
     private let reads: FixtureReads
     private var pending: [Task<Void, Never>] = []
@@ -595,6 +595,7 @@ final class PanelFixture {
         // A domain in a temporary folder, not ~/Library/Preferences (#126).
         suite = TestPreferences.makeDomain("PanelSnapshot")
         defaults = UserDefaults(suiteName: suite)!
+        updater = UpdaterViewModel(defaults: defaults)
         defaults.set(true, forKey: QuotaSelectionPreferences.initializedKey)
         defaults.set(scene.subscriptions.map(\.rawValue), forKey: QuotaSelectionPreferences.selectedIDsKey)
         defaults.set(scene.subscriptions.map(\.rawValue), forKey: QuotaSelectionPreferences.orderKey)
@@ -965,7 +966,7 @@ private final class PanelSnapshotWindow: NSWindow {
 @MainActor
 final class OffscreenHost<Content: View> {
     private let window: NSWindow
-    private let host: NSHostingView<Content>
+    let host: NSHostingView<Content>
 
     init(_ content: Content, size: CGSize, appearance: NSAppearance.Name = .darkAqua) {
         _ = NSApplication.shared

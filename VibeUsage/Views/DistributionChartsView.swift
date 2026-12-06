@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct DistributionChartsView: View {
+    @Environment(\.classicPalette) private var palette
     @Environment(AppState.self) private var appState
 
     private var filtered: [UsageBucket] {
@@ -56,15 +57,6 @@ struct DistributionChartsView: View {
         }
 
         let sorted = map.sorted { $0.value.tokens > $1.value.tokens }
-        let colors: [Color] = [
-            Color(red: 0.23, green: 0.51, blue: 0.96),
-            Color(red: 0.06, green: 0.73, blue: 0.51),
-            Color(red: 0.96, green: 0.62, blue: 0.04),
-            Color(red: 0.94, green: 0.27, blue: 0.27),
-            Color(red: 0.55, green: 0.36, blue: 0.96),
-            Color(red: 0.93, green: 0.30, blue: 0.60),
-        ]
-        let otherColor = Color(white: 0.32)
 
         var slices: [SliceData] = []
         var otherTokens = 0
@@ -76,7 +68,7 @@ struct DistributionChartsView: View {
                     label: entry.key,
                     tokens: entry.value.tokens,
                     cost: entry.value.cost,
-                    color: colors[i % colors.count]
+                    color: palette.distribution[i % palette.distribution.count]
                 ))
             } else {
                 otherTokens += entry.value.tokens
@@ -85,7 +77,7 @@ struct DistributionChartsView: View {
         }
 
         if otherTokens > 0 {
-            slices.append(SliceData(label: "其他", tokens: otherTokens, cost: otherCost, color: otherColor))
+            slices.append(SliceData(label: "其他", tokens: otherTokens, cost: otherCost, color: palette.otherSlice))
         }
 
         return slices
@@ -117,6 +109,7 @@ enum MetricMode {
 // MARK: - Donut Card
 
 private struct DonutCardView: View {
+    @Environment(\.classicPalette) private var palette
     let title: String
     let icon: String
     let slices: [SliceData]
@@ -135,11 +128,11 @@ private struct DonutCardView: View {
                 HStack(spacing: 5) {
                     Image(systemName: icon)
                         .font(.system(size: 11))
-                        .foregroundStyle(Color(white: 0.5))
+                        .foregroundStyle(palette.secondaryText)
                         .frame(width: 13)
                     Text(title)
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Color(white: 0.63))
+                        .foregroundStyle(palette.sectionTitle)
                         .lineLimit(1)
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
@@ -151,7 +144,7 @@ private struct DonutCardView: View {
             if slices.isEmpty || total == 0 {
                 Text("暂无数据")
                     .font(.system(size: 12))
-                    .foregroundStyle(Color(white: 0.38))
+                    .foregroundStyle(palette.caption)
                     .frame(maxWidth: .infinity)
                     .frame(height: 80)
             } else {
@@ -169,7 +162,7 @@ private struct DonutCardView: View {
                                 // org/repo-b) only differ at the tail, so keep it visible.
                                 Text(slice.label)
                                     .font(.system(size: 11))
-                                    .foregroundStyle(Color(white: 0.7))
+                                    .foregroundStyle(palette.legendLabel)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
@@ -177,10 +170,10 @@ private struct DonutCardView: View {
                                 Spacer(minLength: 4)
                                 Text(valueText(slice))
                                     .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(Color(white: 0.55))
+                                    .foregroundStyle(palette.legendValue)
                                 Text(percentage(slice))
                                     .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(Color(white: 0.38))
+                                    .foregroundStyle(palette.caption)
                                     .frame(width: 42, alignment: .trailing)
                             }
                         }
@@ -190,9 +183,9 @@ private struct DonutCardView: View {
         }
         .padding(14)
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(Color(white: 0.09))
+        .background(palette.card)
         .cornerRadius(4)
-        .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(white: 0.16), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.rule, lineWidth: 1))
         .animation(.easeInOut(duration: 0.28), value: slices.map { "\($0.label):\($0.tokens):\($0.cost)" }.joined(separator: "|"))
     }
 
@@ -215,6 +208,7 @@ private struct DonutCardView: View {
 // MARK: - Metric Toggle
 
 private struct MetricToggleView: View {
+    @Environment(\.classicPalette) private var palette
     @Binding var mode: MetricMode
 
     var body: some View {
@@ -223,7 +217,7 @@ private struct MetricToggleView: View {
             toggleButton(.cost)
         }
         .padding(2)
-        .background(Color(white: 0.16))
+        .background(palette.chip)
         .clipShape(Capsule())
     }
 
@@ -233,11 +227,11 @@ private struct MetricToggleView: View {
         } label: {
             Text(m.label)
                 .font(.system(size: 11, weight: mode == m ? .medium : .regular))
-                .foregroundStyle(mode == m ? .white : Color(white: 0.5))
+                .foregroundStyle(mode == m ? palette.text : palette.secondaryText)
                 .lineLimit(1)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 3)
-                .background(mode == m ? Color(white: 0.28) : Color.clear)
+                .background(mode == m ? palette.selectedSegment : Color.clear)
                 .clipShape(Capsule())
                 .contentShape(Capsule())
         }
@@ -248,6 +242,7 @@ private struct MetricToggleView: View {
 // MARK: - Donut Shape
 
 private struct DonutShape: View {
+    @Environment(\.classicPalette) private var palette
     let slices: [SliceData]
     let mode: MetricMode
     let total: Double
@@ -257,7 +252,7 @@ private struct DonutShape: View {
     var body: some View {
         ZStack {
             Circle()
-                .stroke(Color(white: 0.16), lineWidth: lineWidth)
+                .stroke(palette.rule, lineWidth: lineWidth)
 
             Canvas { context, size in
                 let center = CGPoint(x: size.width / 2, y: size.height / 2)
@@ -282,10 +277,10 @@ private struct DonutShape: View {
             VStack(spacing: 1) {
                 Text(mode == .tokens ? "Tokens" : "预估")
                     .font(.system(size: 9))
-                    .foregroundStyle(Color(white: 0.45))
+                    .foregroundStyle(palette.hint)
                 Text(centerLabel)
                     .font(.system(size: 12, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(palette.text)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
             }

@@ -90,6 +90,7 @@ struct SkinPauseLine: View {
 /// the classic panel keeps its 620 pt and the rest moves down; the new panel
 /// grows by the line and the card spacing. 外观 → 自定义皮肤 shows the reason.
 struct SkinFailureNotice: View {
+    @Environment(\.classicPalette) private var palette
     @Environment(\.modernTheme) private var theme
     static let message = "皮肤出错，已切回原生面板"
     static let retryTitle = "重试"
@@ -110,16 +111,16 @@ struct SkinFailureNotice: View {
         HStack(spacing: 4) {
             Text(Self.message)
                 .font(.system(size: 12))
-                .foregroundStyle(Color(white: 0.82))
+                .foregroundStyle(palette.noticeText)
                 .lineLimit(1)
             Spacer(minLength: 8)
             Button(action: retry) {
                 Text(Self.retryTitle)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.black)
+                    .foregroundStyle(palette.prominentLabel)
                     .padding(.horizontal, 10)
                     .frame(height: 24)
-                    .background(Color.white)
+                    .background(palette.prominentFill)
                     .clipShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -127,9 +128,9 @@ struct SkinFailureNotice: View {
         .padding(.leading, 11)
         .padding(.trailing, 7)
         .padding(.vertical, 7)
-        .background(Color(white: 0.08))
+        .background(palette.inset)
         .clipShape(RoundedRectangle(cornerRadius: 4))
-        .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(white: 0.14), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.insetBorder, lineWidth: 1))
     }
 
     /// The switch-back banner's container, with the quota card's 「重试」 chip.

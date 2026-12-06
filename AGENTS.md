@@ -36,6 +36,7 @@ vibe-usage-app/                    # SwiftUI macOS menu bar app (SPM, Swift 6, m
 │   ├── BuiltInSkins/              # Skins shipped in the app, one folder each (`.copy`, keeps the tree): minimal (「极简」), all-data (「全部数据（开发参考）」), fixture-360 / fixture-640 (Debug only); template (「新建皮肤」 copies it, never listed)
 │   ├── Views/
 │   │   ├── PopoverView.swift      # Classic dashboard container (520 × 620 popover)
+│   │   ├── ClassicPalette.swift   # Classic dashboard colors, including charts, controls, notices and tooltips
 │   │   ├── SkinPanelView.swift    # The panel while a skin owns it: native background, the skin's web view hidden until ready, the native pause line; the base panels' notice after a skin failed
 │   │   ├── SkinPreviewWindow.swift # The preview window: the skin's view on top, the error area under it (#198)
 │   │   ├── InterfaceStyleReminders.swift # The rollout's two one-time banners: classic 「先不用」 / 「切换新版」, the new panel's switch-back line (#113)
@@ -150,6 +151,8 @@ VIBE_USAGE_TEST_SKIN_LINK_PREVIEW_BY_HAND=1 swift test -c release --filter SkinL
 VIBE_USAGE_TEST_SKIN_MEMORY=3600 swift test --disable-sandbox --filter SkinMemoryMeasurementTests   # GUI login, one line every 10 min while hidden (1 for a one-second smoke test)
 VIBE_USAGE_RENDER_PANEL=1 swift test --filter PanelSnapshotTests   # Off-screen PNGs of the new panel, one per design id, in .build/screenshots/panel/
 VIBE_USAGE_RENDER_PANEL=1 VIBE_USAGE_RENDER_PANEL_LIGHT=1 swift test --filter PanelSnapshotTests/renderScenes   # Same scenes in dark and in 浅色/
+VIBE_USAGE_RENDER_CLASSIC=1 swift test --filter ClassicPanelSnapshotTests/renderScenes   # Classic 520 × 620 panel at 2× in .build/screenshots/classic/
+VIBE_USAGE_RENDER_CLASSIC=1 VIBE_USAGE_RENDER_CLASSIC_LIGHT=1 VIBE_USAGE_SNAPSHOT_DIR=/tmp/classic-panels swift test --filter ClassicPanelSnapshotTests/renderScenes   # Dark at the root, light under 浅色/
 VIBE_USAGE_RENDER_SKIN_FALLBACK=<dir> swift test --filter SkinFallbackRenderTests   # The base panels' notice after a skin failed, a skin panel with and without the pause line
 VIBE_USAGE_RENDER_SKIN_PREVIEW=<dir> swift test --disable-sandbox --filter SkinPreviewRenderTests   # Preview window with and without diagnostics
 VIBE_USAGE_RENDER_SETTINGS=<dir> swift test --filter SettingsRenderTests   # Off-screen PNGs of every Settings page and state, both styles (fixtures only)
@@ -381,6 +384,12 @@ VibeUsageApp → AppDelegate → MenuBarController (NSStatusItem + PopoverPanel)
             │   └── DistributionChartsView  # 4 donut charts (2x2 grid)
             └── footerBar             # Sync status, refresh, quit
 ```
+
+### Classic panel palette (#260)
+
+`PanelRootView` injects `\.classicPalette` into the classic dashboard. All classic colors live in `VibeUsage/Views/ClassicPalette.swift`, including quota and trend tooltips, the distribution slices, the style reminder and the skin failure notice. `ClassicPalette.light` initially equals `.dark`. To try a design, define the light colors in this file and launch a Debug build with `VIBE_USAGE_FORCE_CLASSIC_PALETTE=light` and the classic style selected. Release uses the dark palette. The classic window keeps its existing appearance override. Settings uses its own theme and continues to capture the classic thumbnail with the default dark palette.
+
+`ClassicPanelSnapshotTests/renderScenes` renders both palettes in the same dark off-screen window using fixture subscriptions, usage, activity and sync status. The scenes cover four subscriptions at 24H, eight scrolled to the last card, quota sign-in and read errors, an unlinked account, the open tool filter, the cost trend, a sync in progress, a failed sync and the distribution charts after scrolling down. `VIBE_USAGE_SNAPSHOT_DIR` overrides the output directory. For the classic illustrations on all three appearance tiles, use `SettingsRenderTests/renderAppearanceThumbnails` with `VIBE_USAGE_RENDER_SETTINGS=<dir>`.
 
 ### New panel (2026-12-04, #243, #244b)
 

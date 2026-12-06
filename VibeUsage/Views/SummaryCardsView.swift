@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct SummaryCardsView: View {
+    @Environment(\.classicPalette) private var palette
     @Environment(AppState.self) private var appState
     @State private var currencyMode: CurrencyMode = .usd
     @State private var totalTokenMode: TokenMode = .international
@@ -42,7 +43,7 @@ struct SummaryCardsView: View {
             StatCard(
                 label: "预估费用",
                 value: currencyMode == .usd ? Formatters.formatCost(totalCost) : Formatters.formatCnyCost(totalCost),
-                color: Color(red: 0.2, green: 0.8, blue: 0.5),
+                color: palette.cost,
                 action: { currencyMode = currencyMode == .usd ? .cny : .usd },
                 help: "点击切换美元/人民币；精确值：\(Formatters.formatCost(totalCost))"
             )
@@ -59,7 +60,7 @@ struct SummaryCardsView: View {
                 help: "点击切换国际/中文单位；精确值：\(formatExactInteger(totalCachedInputTokens))"
             )
             StatCard(
-                label: "活跃时长", value: time?.activeText ?? "—", color: Color(red: 0.38, green: 0.6, blue: 1.0),
+                label: "活跃时长", value: time?.activeText ?? "—", color: palette.activeTime,
                 help: appState.activity?.summaryHelp
             )
         }
@@ -79,9 +80,10 @@ struct SummaryCardsView: View {
 }
 
 private struct StatCard: View {
+    @Environment(\.classicPalette) private var palette
     let label: String
     let value: String
-    var color: Color = .white
+    var color: Color?
     var action: (() -> Void)?
     var help: String?
 
@@ -112,7 +114,7 @@ private struct StatCard: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(label)
                 .font(.system(size: 12))
-                .foregroundStyle(Color(white: 0.63))
+                .foregroundStyle(palette.sectionTitle)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .minimumScaleFactor(0.85)
@@ -120,7 +122,7 @@ private struct StatCard: View {
             Text(value)
                 .font(.system(size: 20, weight: .bold))
                 .monospacedDigit()
-                .foregroundStyle(color)
+                .foregroundStyle(color ?? palette.text)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
                 .contentTransition(.numericText())
@@ -130,11 +132,11 @@ private struct StatCard: View {
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 11)
         .padding(.vertical, 13)
-        .background(Color(white: 0.09))
+        .background(palette.card)
         .cornerRadius(4)
         .overlay(
             RoundedRectangle(cornerRadius: 4)
-                .stroke(Color(white: 0.16), lineWidth: 1)
+                .stroke(palette.rule, lineWidth: 1)
         )
     }
 }

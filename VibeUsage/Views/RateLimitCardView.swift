@@ -170,6 +170,7 @@ private struct QuotaCardScrollObserver: NSViewRepresentable {
 // MARK: - Per-provider card
 
 struct ProviderCard: View {
+    @Environment(\.classicPalette) private var palette
     @Environment(AppState.self) private var appState
     @EnvironmentObject private var updaterViewModel: UpdaterViewModel
     let snapshot: ProviderRateLimit
@@ -196,7 +197,7 @@ struct ProviderCard: View {
             if let note = RateLimitCardView.staleDataNote(for: snapshot) {
                 Text(note)
                     .font(.system(size: 9.5))
-                    .foregroundStyle(Color(white: 0.45))
+                    .foregroundStyle(palette.hint)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -210,10 +211,10 @@ struct ProviderCard: View {
         // bottom-edge stroke would then cut through the last row.
         .background(
             RoundedRectangle(cornerRadius: 4)
-                .fill(Color(white: 0.09))
+                .fill(palette.card)
                 .overlay(
                     RoundedRectangle(cornerRadius: 4)
-                        .strokeBorder(Color(white: 0.16), lineWidth: 1)
+                        .strokeBorder(palette.rule, lineWidth: 1)
                 )
         )
     }
@@ -225,14 +226,14 @@ struct ProviderCard: View {
             ProviderIcon(provider: snapshot.provider, size: 14)
             Text(snapshot.provider.displayName)
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(palette.text)
             if let credits = snapshot.resetCreditsCount, credits > 0 {
                 Text("重置券 ×\(credits)")
                     .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(Color(red: 0.95, green: 0.72, blue: 0.25))
+                    .foregroundStyle(palette.resetCredit)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(Color(red: 0.95, green: 0.72, blue: 0.25).opacity(0.12))
+                    .background(palette.resetCreditFill)
                     .clipShape(Capsule())
                     .lineLimit(1)
             }
@@ -244,13 +245,13 @@ struct ProviderCard: View {
             if let label = snapshot.planLabel {
                 Text(label)
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(Color(white: 0.55))
+                    .foregroundStyle(palette.planLabel)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .help(label)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
-                    .background(Color(white: 0.16))
+                    .background(palette.chip)
                     .clipShape(Capsule())
             }
         }
@@ -282,7 +283,7 @@ struct ProviderCard: View {
                     messageText(RateLimitCardView.emptyStateText(for: snapshot, isDetected: isProductDetected))
                     Image(systemName: "chevron.right")
                         .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(Color(white: 0.45))
+                        .foregroundStyle(palette.hint)
                 }
             } else {
                 messageText(RateLimitCardView.emptyStateText(for: snapshot, isDetected: isProductDetected))
@@ -315,7 +316,7 @@ struct ProviderCard: View {
     private func messageText(_ text: String) -> some View {
         Text(text)
             .font(.system(size: 11))
-            .foregroundStyle(Color(white: 0.5))
+            .foregroundStyle(palette.secondaryText)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -430,7 +431,7 @@ struct ProviderCard: View {
                             title: tooltipTitle(for: row.hoverLabel),
                             mode: appState.interfaceStyle.quotaDisplayMode,
                             utilization: win.utilization,
-                            tokenColor: ProgressBar.color(for: win.utilization),
+                            tokenColor: palette.quotaColor(for: win.utilization),
                             elapsedPercentText: win.elapsedPercentText,
                             remainingText: win.remainingText,
                             breakdown: row.breakdown,
@@ -441,7 +442,7 @@ struct ProviderCard: View {
             if rows.isEmpty {
                 Text("暂无订阅配额数据")
                     .font(.system(size: 11))
-                    .foregroundStyle(Color(white: 0.45))
+                    .foregroundStyle(palette.hint)
             }
         }
         .animation(.easeOut(duration: 0.12), value: hoveredLabel)
@@ -494,7 +495,7 @@ struct ProviderCard: View {
                     .font(.system(size: 8, weight: .semibold))
             }
             .font(.system(size: 9.5))
-            .foregroundStyle(Color(white: 0.55))
+            .foregroundStyle(palette.planLabel)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -515,14 +516,14 @@ struct ProviderCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(text)
                     .font(.system(size: 11))
-                    .foregroundStyle(Color(white: 0.5))
+                    .foregroundStyle(palette.secondaryText)
                     .lineLimit(2)
                     .truncationMode(.tail)
                     .fixedSize(horizontal: false, vertical: true)
                 if let detail {
                     Text(detail)
                         .font(.system(size: 9.5))
-                        .foregroundStyle(Color(white: 0.38))
+                        .foregroundStyle(palette.caption)
                         .lineLimit(1)
                 }
             }
@@ -532,10 +533,10 @@ struct ProviderCard: View {
             } label: {
                 Text(action)
                     .font(.system(size: 11))
-                    .foregroundStyle(Color(white: 0.78))
+                    .foregroundStyle(palette.retryLabel)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 3)
-                    .background(Color(white: 0.16))
+                    .background(palette.chip)
                     .clipShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -576,21 +577,26 @@ private struct OpensSettingsRow: ViewModifier {
 /// owned here — the parent ProviderCard observes hover through `onHover`
 /// and renders the tooltip at its own layer.
 private struct QuotaRow: View {
+    @Environment(\.classicPalette) private var palette
     let label: String
     let window: RateLimitWindow
     let mode: QuotaDisplayMode
     let onHover: (Bool) -> Void
 
     private var quotaBar: some View {
-        ProgressBar(value: mode.percent(used: window.utilization), fill: ProgressBar.color(for: window.utilization))
-            .frame(height: 6)
+        ProgressBar(
+            value: mode.percent(used: window.utilization),
+            fill: palette.quotaColor(for: window.utilization),
+            background: palette.quotaTrack
+        )
+        .frame(height: 6)
     }
 
     var body: some View {
         HStack(alignment: .center, spacing: 6) {
             Text(label)
                 .font(.system(size: 12, weight: .medium, design: .monospaced))
-                .foregroundStyle(Color(white: 0.6))
+                .foregroundStyle(palette.windowLabel)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .frame(width: 42, alignment: .leading)
@@ -602,8 +608,8 @@ private struct QuotaRow: View {
                     quotaBar
                     ProgressBar(
                         value: mode.percent(used: elapsed),
-                        fill: Color(white: 0.42),
-                        background: Color(white: 0.14)
+                        fill: palette.elapsed,
+                        background: palette.elapsedTrack
                     )
                     .frame(height: 3)
                 }
@@ -612,7 +618,7 @@ private struct QuotaRow: View {
 
                 Text(mode.classicPercentText(used: window.utilization))
                     .font(.system(size: 12, weight: .medium, design: .monospaced))
-                    .foregroundStyle(ProgressBar.color(for: window.utilization))
+                    .foregroundStyle(palette.quotaColor(for: window.utilization))
                     .frame(width: 36, alignment: .trailing)
             } else {
                 // Claude: no window length to derive a time bar. The reset
@@ -625,7 +631,7 @@ private struct QuotaRow: View {
 
                 Text(mode.classicPercentText(used: window.utilization))
                     .font(.system(size: 12, weight: .medium, design: .monospaced))
-                    .foregroundStyle(ProgressBar.color(for: window.utilization))
+                    .foregroundStyle(palette.quotaColor(for: window.utilization))
                     .frame(width: 36, alignment: .trailing)
             }
         }
@@ -639,6 +645,7 @@ private struct QuotaRow: View {
 /// column aligned with `QuotaRow` so the 7d row doesn't visually shift into
 /// the 5h slot. No progress bar, no hover state.
 private struct EmptyQuotaRow: View {
+    @Environment(\.classicPalette) private var palette
     let label: String
     let message: String
 
@@ -646,13 +653,13 @@ private struct EmptyQuotaRow: View {
         HStack(alignment: .center, spacing: 6) {
             Text(label)
                 .font(.system(size: 12, weight: .medium, design: .monospaced))
-                .foregroundStyle(Color(white: 0.4))
+                .foregroundStyle(palette.emptyWindowLabel)
                 .lineLimit(1)
                 .frame(width: 42, alignment: .leading)
 
             Text(message)
                 .font(.system(size: 11))
-                .foregroundStyle(Color(white: 0.45))
+                .foregroundStyle(palette.hint)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -796,6 +803,7 @@ struct QuotaTooltipOverlay: View {
 // MARK: - Tooltip panel
 
 private struct TooltipView: View {
+    @Environment(\.classicPalette) private var palette
     let title: String
     let mode: QuotaDisplayMode
     let utilization: Double
@@ -808,7 +816,7 @@ private struct TooltipView: View {
         VStack(alignment: .leading, spacing: 5) {
             Text(title)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(palette.text)
 
             row(
                 dotColor: tokenColor,
@@ -823,36 +831,36 @@ private struct TooltipView: View {
             // have rather than collapsing the latter to "未知".
             if let elapsed = elapsedPercentText, let remaining = remainingText {
                 row(
-                    dotColor: Color(white: 0.55),
+                    dotColor: palette.quotaTooltipLabel,
                     label: "时间",
                     value: "已过去 \(elapsed) · 剩余 \(remaining)",
-                    valueColor: Color(white: 0.82),
+                    valueColor: palette.quotaTooltipValue,
                     valueWeight: .regular
                 )
             } else if let remaining = remainingText {
                 row(
-                    dotColor: Color(white: 0.55),
+                    dotColor: palette.quotaTooltipLabel,
                     label: "重置",
                     value: "剩余 \(remaining)",
-                    valueColor: Color(white: 0.82),
+                    valueColor: palette.quotaTooltipValue,
                     valueWeight: .regular
                 )
             } else {
                 row(
-                    dotColor: Color(white: 0.55),
+                    dotColor: palette.quotaTooltipLabel,
                     label: "时间",
                     value: "未知",
-                    valueColor: Color(white: 0.5),
+                    valueColor: palette.secondaryText,
                     valueWeight: .regular
                 )
             }
 
             ForEach(Array(breakdown.enumerated()), id: \.offset) { _, part in
                 row(
-                    dotColor: Color(white: 0.3),
+                    dotColor: palette.breakdownDot,
                     label: part.label,
                     value: mode.classicBreakdownPercentText(used: part.utilization),
-                    valueColor: Color(white: 0.82),
+                    valueColor: palette.quotaTooltipValue,
                     valueWeight: .regular
                 )
             }
@@ -860,13 +868,13 @@ private struct TooltipView: View {
         .font(.system(size: 11))
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(Color.black)
+        .background(palette.tooltip)
         // Same background-shape trick: rounded chrome without clipping.
         // (The tooltip itself doesn't host descendants that need to escape,
         // but staying consistent keeps the rendering simple.)
         .clipShape(RoundedRectangle(cornerRadius: 5))
-        .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color(white: 0.22), lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.5), radius: 5, y: 2)
+        .overlay(RoundedRectangle(cornerRadius: 5).stroke(palette.quotaTooltipBorder, lineWidth: 0.5))
+        .shadow(color: palette.tooltipShadow, radius: 5, y: 2)
     }
 
     private func row(dotColor: Color, label: String, value: String, valueColor: Color, valueWeight: Font.Weight) -> some View {
@@ -875,7 +883,7 @@ private struct TooltipView: View {
                 .fill(dotColor)
                 .frame(width: 6, height: 6)
             Text(label)
-                .foregroundStyle(Color(white: 0.55))
+                .foregroundStyle(palette.quotaTooltipLabel)
             Text(value)
                 .foregroundStyle(valueColor)
                 .fontWeight(valueWeight)
@@ -887,38 +895,17 @@ private struct TooltipView: View {
 
 private struct ProgressBar: View {
     let value: Double
-    var fill: Color? = nil
-    var background: Color = Color(white: 0.18)
+    let fill: Color
+    let background: Color
 
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
                 Capsule().fill(background)
                 Capsule()
-                    .fill(fill ?? Self.color(for: value))
+                    .fill(fill)
                     .frame(width: geo.size.width * CGFloat(min(max(value, 0), 100) / 100))
             }
-        }
-    }
-
-    static func color(for utilization: Double) -> Color {
-        QuotaUtilizationPalette.color(for: utilization)
-    }
-}
-
-/// The quota surfaces' shared palette: progress bars pick a color by
-/// utilization, and the tab strip's warning dot uses the same amber so "this
-/// product has a problem" reads like "this window is nearly full".
-enum QuotaUtilizationPalette {
-    static let normal = Color(white: 0.85)
-    static let warning = Color(red: 0.96, green: 0.62, blue: 0.04)
-    static let critical = Color(red: 0.94, green: 0.27, blue: 0.27)
-
-    static func color(for utilization: Double) -> Color {
-        switch utilization {
-        case ..<70:    return normal
-        case 70..<90:  return warning
-        default:       return critical
         }
     }
 }
@@ -931,12 +918,13 @@ enum QuotaUtilizationPalette {
 /// "on" text color. Grey, selected and warning states stay with the caller,
 /// exactly as they were for the former colored app icons.
 struct ProviderIcon: View {
+    @Environment(\.classicPalette) private var palette
     let provider: ProviderRateLimit.Provider
     let size: CGFloat
 
     var body: some View {
         ProviderGlyph(provider: provider, size: size * 18 / 22)
-            .foregroundStyle(SettingsTheme.classic.text)
+            .foregroundStyle(palette.providerIcon)
             .frame(width: size, height: size)
     }
 }

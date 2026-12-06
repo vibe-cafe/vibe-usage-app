@@ -1,6 +1,6 @@
 import SwiftUI
 
-private enum FilterDimension: CaseIterable {
+enum FilterDimension: CaseIterable {
     case hostname
     case source
     case model
@@ -26,6 +26,7 @@ private enum FilterDimension: CaseIterable {
 }
 
 struct FilterTagsView: View {
+    @Environment(\.classicPalette) private var palette
     @Environment(AppState.self) private var appState
     @State private var openFilter: FilterDimension?
     @State private var expandedModelFamilies: Set<String> = Set()
@@ -33,6 +34,10 @@ struct FilterTagsView: View {
     private let filterRowHeight: CGFloat = 28
     private let dropdownWidth: CGFloat = 240
     private let dropdownMaxHeight: CGFloat = 260
+
+    init(initiallyOpen: FilterDimension? = nil) {
+        _openFilter = State(initialValue: initiallyOpen)
+    }
 
     /// Filter *values* stay the raw source ids, because that is what a bucket
     /// carries; the row shows the product name the server supplied. Sorting by
@@ -67,7 +72,7 @@ struct FilterTagsView: View {
                     } label: {
                         Text("清除")
                             .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(Color(red: 1.0, green: 0.42, blue: 0.42))
+                            .foregroundStyle(palette.clearFilters)
                             .padding(.horizontal, 8)
                             .frame(height: 28)
                             .contentShape(Rectangle())
@@ -130,10 +135,10 @@ struct FilterTagsView: View {
                 } label: {
                     Text(displayLabel(for: range))
                         .font(.system(size: 12, weight: isActive ? .semibold : .regular))
-                        .foregroundStyle(isActive ? Color.white : Color(white: 0.54))
+                        .foregroundStyle(isActive ? palette.text : palette.periodLabel)
                         .frame(height: 24)
                         .padding(.horizontal, 9)
-                        .background(isActive ? Color(white: 0.20) : Color.clear)
+                        .background(isActive ? palette.selectedPeriod : Color.clear)
                         .clipShape(Capsule())
                         .contentShape(Capsule())
                 }
@@ -141,7 +146,7 @@ struct FilterTagsView: View {
             }
         }
         .padding(2)
-        .background(Color(white: 0.10))
+        .background(palette.periodStrip)
         .clipShape(Capsule())
     }
 
@@ -161,7 +166,7 @@ struct FilterTagsView: View {
 
             Text("–")
                 .font(.system(size: 12))
-                .foregroundStyle(Color(white: 0.38))
+                .foregroundStyle(palette.caption)
 
             DatePicker(
                 "",
@@ -182,19 +187,19 @@ struct FilterTagsView: View {
             } label: {
                 Text("应用")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.black)
+                    .foregroundStyle(palette.prominentLabel)
                     .padding(.horizontal, 10)
                     .frame(height: 24)
-                    .background(Color.white)
+                    .background(palette.prominentFill)
                     .clipShape(Capsule())
             }
             .buttonStyle(.plain)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(Color(white: 0.08))
+        .background(palette.inset)
         .clipShape(RoundedRectangle(cornerRadius: 4))
-        .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(white: 0.14), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.insetBorder, lineWidth: 1))
     }
 
     private func filterButton(for dimension: FilterDimension) -> some View {
@@ -213,20 +218,20 @@ struct FilterTagsView: View {
             HStack(spacing: 6) {
                 Image(systemName: dimension.icon)
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(isActive || isOpen ? Color.white : Color(white: 0.58))
+                    .foregroundStyle(isActive || isOpen ? palette.text : palette.filterIcon)
                     .frame(width: 13)
                     .layoutPriority(1)
 
                 Text(dimension.label)
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(isActive || isOpen ? Color.white : Color(white: 0.66))
+                    .foregroundStyle(isActive || isOpen ? palette.text : palette.filterLabel)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                     .layoutPriority(2)
 
                 Text(summary)
                     .font(.system(size: 12))
-                    .foregroundStyle(isActive ? Color(white: 0.86) : Color(white: 0.42))
+                    .foregroundStyle(isActive ? palette.activeFilterSummary : palette.filterSummary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .minimumScaleFactor(0.75)
@@ -237,7 +242,7 @@ struct FilterTagsView: View {
 
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(Color(white: 0.38))
+                    .foregroundStyle(palette.caption)
                     .rotationEffect(.degrees(isOpen ? 180 : 0))
                     .frame(width: 10)
                     .layoutPriority(1)
@@ -245,9 +250,9 @@ struct FilterTagsView: View {
             .padding(.horizontal, 9)
             .frame(minWidth: 0, maxWidth: .infinity)
             .frame(height: filterRowHeight)
-            .background(isActive || isOpen ? Color(white: 0.16) : Color(white: 0.09))
+            .background(isActive || isOpen ? palette.chip : palette.card)
             .clipShape(Capsule())
-            .overlay(Capsule().stroke(Color(white: isActive || isOpen ? 0.26 : 0.15), lineWidth: 1))
+            .overlay(Capsule().stroke(isActive || isOpen ? palette.activeFilterBorder : palette.filterBorder, lineWidth: 1))
             .opacity(enabled ? 1 : 0.45)
             .clipped()
         }
@@ -265,10 +270,10 @@ struct FilterTagsView: View {
             .frame(height: dropdownScrollHeight(for: dimension))
         }
         .padding(.vertical, 4)
-        .background(Color(white: 0.06))
+        .background(palette.menu)
         .clipShape(RoundedRectangle(cornerRadius: 4))
-        .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(white: 0.18), lineWidth: 1))
-        .shadow(color: Color.black.opacity(0.35), radius: 12, x: 0, y: 8)
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.menuBorder, lineWidth: 1))
+        .shadow(color: palette.menuShadow, radius: 12, x: 0, y: 8)
     }
 
     private func dropdownX(for dimension: FilterDimension, in width: CGFloat, panelWidth: CGFloat) -> CGFloat {
@@ -388,7 +393,7 @@ struct FilterTagsView: View {
                         } label: {
                             Image(systemName: "chevron.down")
                                 .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(Color(white: 0.38))
+                                .foregroundStyle(palette.caption)
                                 .rotationEffect(.degrees(isExpanded ? 180 : 0))
                                 .frame(width: 28, height: 28)
                                 // Plain buttons only hit-test drawn pixels; without this
@@ -423,7 +428,7 @@ struct FilterTagsView: View {
                 checkbox(isSelected: isSelected, isMixed: isMixed)
                 Text(title)
                     .font(.system(size: 12))
-                    .foregroundStyle(isSelected || isMixed ? Color.white : Color(white: 0.62))
+                    .foregroundStyle(isSelected || isMixed ? palette.text : palette.menuLabel)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .help(title)
@@ -435,22 +440,22 @@ struct FilterTagsView: View {
         .padding(.horizontal, 10)
         .frame(height: 28)
         .frame(maxWidth: .infinity)
-        .background(Color(white: isSelected || isMixed ? 0.10 : 0.06))
+        .background(isSelected || isMixed ? palette.selectedMenuRow : palette.menu)
     }
 
     private func checkbox(isSelected: Bool, isMixed: Bool = false) -> some View {
         ZStack {
             RoundedRectangle(cornerRadius: 3)
-                .fill(isSelected || isMixed ? Color.white : Color.clear)
+                .fill(isSelected || isMixed ? palette.prominentFill : Color.clear)
                 .frame(width: 13, height: 13)
-                .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color(white: 0.38), lineWidth: isSelected || isMixed ? 0 : 1))
+                .overlay(RoundedRectangle(cornerRadius: 3).stroke(palette.checkboxBorder, lineWidth: isSelected || isMixed ? 0 : 1))
             if isSelected {
                 Image(systemName: "checkmark")
                     .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(Color.black)
+                    .foregroundStyle(palette.prominentLabel)
             } else if isMixed {
                 Rectangle()
-                    .fill(Color.black)
+                    .fill(palette.prominentLabel)
                     .frame(width: 7, height: 1.5)
             }
         }
