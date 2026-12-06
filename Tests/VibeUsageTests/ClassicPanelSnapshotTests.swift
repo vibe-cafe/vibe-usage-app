@@ -96,16 +96,20 @@ struct ClassicPanelSnapshotTests {
     @Test @MainActor func signInButtonReadsInEveryWindowState() async throws {
         for (palette, appearance) in [(ClassicPalette.dark, NSAppearance.Name.darkAqua), (.light, .aqua)] {
             let name = appearance == .darkAqua ? "dark" : "light"
-            let tint = SignInPixels.RGB(palette.prominentFill)
-            var keyIdleFill: SignInPixels.RGB?
-            for step in SignInPixels.Step.allCases {
-                let window = try await SignInPixels.measure(step, palette: palette, appearance: appearance, state: nil)
-                let inactive = try await SignInPixels.measure(step, palette: palette, appearance: appearance, state: .inactive)
+            let tint = SignInButtonProbe.RGB(palette.prominentFill)
+            var keyIdleFill: SignInButtonProbe.RGB?
+            func measure(_ step: SignInButtonProbe.Step, _ state: ControlActiveState?) async throws -> SignInButtonProbe.Reading {
+                try await SignInButtonProbe.withButton(step, palette: palette, appearance: appearance, state: state,
+                                                       SignInButtonProbe.pixels)
+            }
+            for step in SignInButtonProbe.Step.allCases {
+                let window = try await measure(step, nil)
+                let inactive = try await measure(step, .inactive)
                 // The window's own state is the inactive one.
                 #expect(window == inactive, "\(name) \(step)")
                 #expect(inactive.contrast >= 4.5, "\(name) \(step) inactive: \(inactive)")
                 for state in [ControlActiveState.active, .key] {
-                    let focused = try await SignInPixels.measure(step, palette: palette, appearance: appearance, state: state)
+                    let focused = try await measure(step, state)
                     if step == .waiting {
                         #expect(focused.fill != keyIdleFill, "\(name) waiting \(state) is not disabled")
                     } else {
@@ -114,6 +118,21 @@ struct ClassicPanelSnapshotTests {
                         if step == .idle { keyIdleFill = focused.fill }
                     }
                 }
+            }
+        }
+    }
+
+    /// Whatever it looks like, assistive technologies meet the button's name
+    /// and, while it waits for the browser, a disabled element, in every
+    /// window state (the inactive panel draws it enabled so it can be read).
+    @Test @MainActor func signInButtonAccessibilityInEveryWindowState() async throws {
+        for step in SignInButtonProbe.Step.allCases {
+            let expected = step == .waiting ? (name: "等待浏览器确认…", enabled: false) : (name: "登录并链接数据", enabled: true)
+            for state in [ControlActiveState?.none, .inactive, .active, .key] {
+                let element = try await SignInButtonProbe.withButton(step, state: state, accessibility: true,
+                                                                     SignInButtonProbe.accessibility)
+                #expect(element.name == expected.name, "\(step) \(String(describing: state))")
+                #expect(element.enabled == expected.enabled, "\(step) \(String(describing: state))")
             }
         }
     }
@@ -175,10 +194,10 @@ struct ClassicPanelSnapshotTests {
     }
 }
 
-/// 「登录并链接数据」 alone in a 520 × 80 window, measured at 2×: the fill
-/// beside the label and the label pixel that stands out most against it.
+/// 「登录并链接数据」 alone in a 520 × 80 off-screen window, at a sign-in step
+/// the flow really reached against a stand-in server.
 @MainActor
-private enum SignInPixels {
+private enum SignInButtonProbe {
     enum Step: CaseIterable { case idle, waiting, failed }
 
     struct RGB: Equatable, CustomStringConvertible {
@@ -219,23 +238,38 @@ private enum SignInPixels {
         var description: String { "fill \(fill), label \(label), \(String(format: "%.2f", contrast)):1" }
     }
 
-    /// `state` nil keeps the off-screen window's own state.
-    static func measure(_ step: Step, palette: ClassicPalette, appearance: NSAppearance.Name,
-                        state: ControlActiveState?) async throws -> Reading {
-        let link = DeviceLinkFlow(service: inert, server: { UsageServer("https://example.test") }, save: { _, _ in })
-        switch step {
-        case .idle: break
-        case .waiting: link.showForPreview(.awaitingApproval(userCode: "WDJB-MJHT"))
-        case .failed: link.showForPreview(.failed(reason: "登录没成功"))
+    /// Hosts the button at `step` and hands the host to `read`. `state` nil
+    /// keeps the off-screen window's own state. The attempt is cancelled
+    /// afterwards.
+    static func withButton<T>(_ step: Step, palette: ClassicPalette = .dark,
+                              appearance: NSAppearance.Name = .darkAqua, state: ControlActiveState?,
+                              accessibility: Bool = false,
+                              _ read: (OffscreenHost<AnyView>) async throws -> T) async throws -> T {
+        let link = DeviceLinkFlow(service: service(for: step), server: { UsageServer("https://example.test") },
+                                  save: { _, _ in })
+        defer { link.cancel() }
+        if step != .idle {
+            link.start()
+            for _ in 0..<400 where !reached(step, link.phase) {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            try #require(reached(step, link.phase), "sign-in did not reach \(step): \(link.phase)")
         }
         let view = ClassicSignInButton(link: link)
             .padding(.horizontal, 16)
             .frame(width: 520, height: 80)
             .background(palette.panel)
             .environment(\.classicPalette, palette)
+            .environment(\.accessibilityEnabled, accessibility)
             .transformEnvironment(\.controlActiveState) { if let state { $0 = state } }
-        let host = OffscreenHost(view, size: CGSize(width: 520, height: 80), appearance: appearance)
+        let host = OffscreenHost(AnyView(view), size: CGSize(width: 520, height: 80), appearance: appearance)
         try await host.settle()
+        return try await read(host)
+    }
+
+    /// At 2×: the fill beside the label and the label pixel that stands out
+    /// most against it.
+    static func pixels(_ host: OffscreenHost<AnyView>) throws -> Reading {
         let rep = try #require(NSBitmapImageRep(data: host.png(scale: 2)))
         let data = try #require(rep.bitmapData)
         func pixel(_ x: Int, _ y: Int) -> RGB {
@@ -257,13 +291,42 @@ private enum SignInPixels {
         return Reading(fill: fill, label: label)
     }
 
-    /// Never asked: the steps are set directly.
-    private static let inert = DeviceLinkService(
-        requestCode: { _, _, _ in throw URLError(.cancelled) },
-        poll: { _, _ in throw URLError(.cancelled) },
-        sleep: { _ in },
-        now: { Date() },
-        openURL: { _ in },
-        hostname: { nil }
-    )
+    /// The one named accessibility element: its name and whether it is
+    /// enabled (needs `accessibility: true`).
+    static func accessibility(_ host: OffscreenHost<AnyView>) async throws -> (name: String, enabled: Bool) {
+        _ = host.host.accessibilityChildren()
+        try await Task.sleep(for: .milliseconds(50))
+        host.host.displayIfNeeded()
+        // SwiftUI nodes implement the AppKit selectors without declaring NSAccessibilityProtocol.
+        func elements(_ node: AnyObject) -> [AnyObject] {
+            [node] + (node.accessibilityChildren?() ?? []).flatMap { elements($0 as AnyObject) }
+        }
+        let named = elements(host.host).filter { !($0.accessibilityLabel?() ?? "").isEmpty }
+        try #require(named.count == 1, "named elements: \(named.map { $0.accessibilityLabel?() ?? "" })")
+        return (named[0].accessibilityLabel?() ?? "", named[0].isAccessibilityEnabled?() ?? true)
+    }
+
+    private static func reached(_ step: Step, _ phase: DeviceLinkFlow.Phase) -> Bool {
+        switch (step, phase) {
+        case (.waiting, .awaitingApproval), (.failed, .failed): true
+        default: false
+        }
+    }
+
+    /// Hands out a code and then never answers (waiting) or says it expired
+    /// (failed). No browser is opened.
+    private static func service(for step: Step) -> DeviceLinkService {
+        let waits = step == .waiting
+        return DeviceLinkService(
+            requestCode: { _, _, _ in
+                DeviceCodeResponse(deviceCode: "fixture", userCode: "WDJB-MJHT", verificationUri: "",
+                                   verificationUriComplete: "", expiresIn: 900, interval: 5)
+            },
+            poll: { _, _ in DevicePollResponse(apiKey: nil, apiUrl: nil, error: "expired_token") },
+            sleep: { _ in if waits { try await Task.sleep(for: .seconds(3_600)) } },
+            now: { Date() },
+            openURL: { _ in },
+            hostname: { nil }
+        )
+    }
 }

@@ -501,17 +501,7 @@ struct ClassicSignInButton: View {
         Button {
             link.start()
         } label: {
-            HStack(spacing: 6) {
-                if link.isRunning {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(palette.signInLabel(windowState))
-                }
-                Text(link.isRunning ? "等待浏览器确认…" : "登录并链接数据")
-                    .font(.system(size: 13, weight: .medium))
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
+            label
         }
         .buttonStyle(.borderedProminent)
         .tint(palette.prominentFill)
@@ -521,5 +511,29 @@ struct ClassicSignInButton: View {
         // window's gray cannot be read; there it only stops taking clicks.
         .disabled(link.isRunning && windowState != .inactive)
         .allowsHitTesting(!link.isRunning)
+        // Assistive technologies still meet a disabled button while it waits,
+        // whatever the window's state.
+        .accessibilityRepresentation {
+            Button {
+                link.start()
+            } label: {
+                label
+            }
+            .disabled(link.isRunning)
+        }
+    }
+
+    private var label: some View {
+        HStack(spacing: 6) {
+            if link.isRunning {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(palette.signInLabel(windowState))
+            }
+            Text(link.isRunning ? "等待浏览器确认…" : "登录并链接数据")
+                .font(.system(size: 13, weight: .medium))
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
     }
 }
