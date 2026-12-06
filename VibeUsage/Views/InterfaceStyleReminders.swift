@@ -14,6 +14,7 @@ import SwiftUI
 /// fill, 1 pt 0.14 rule, 4 pt corners, 7 pt padding, the action a white 24 pt
 /// capsule. 38 pt tall; the panel keeps its 620 pt and the content moves down.
 struct ClassicStyleReminderBanner: View {
+    @Environment(\.classicPalette) private var palette
     static let message = "Vibe Usage 有新版皮肤了，要不要试试看？"
     static let tryModern = "切换新版"
     static let notNow = "先不用"
@@ -25,13 +26,13 @@ struct ClassicStyleReminderBanner: View {
         HStack(spacing: 4) {
             Text(Self.message)
                 .font(.system(size: 12))
-                .foregroundStyle(Color(white: 0.82))
+                .foregroundStyle(palette.noticeText)
                 .lineLimit(1)
             Spacer(minLength: 8)
             Button(action: notNow) {
                 Text(Self.notNow)
                     .font(.system(size: 12))
-                    .foregroundStyle(Color(white: 0.6))
+                    .foregroundStyle(palette.actionLabel)
                     .padding(.horizontal, 8)
                     .frame(height: 24)
                     .contentShape(Rectangle())
@@ -40,10 +41,10 @@ struct ClassicStyleReminderBanner: View {
             Button(action: tryModern) {
                 Text(Self.tryModern)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.black)
+                    .foregroundStyle(palette.prominentLabel)
                     .padding(.horizontal, 10)
                     .frame(height: 24)
-                    .background(Color.white)
+                    .background(palette.prominentFill)
                     .clipShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -51,9 +52,9 @@ struct ClassicStyleReminderBanner: View {
         .padding(.leading, 11)
         .padding(.trailing, 7)
         .padding(.vertical, 7)
-        .background(Color(white: 0.08))
+        .background(palette.inset)
         .clipShape(RoundedRectangle(cornerRadius: 4))
-        .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(white: 0.14), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.insetBorder, lineWidth: 1))
     }
 }
 

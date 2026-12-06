@@ -2,9 +2,12 @@ import SwiftUI
 
 /// Main popover container — full dashboard view
 struct PopoverView: View {
+    @Environment(\.classicPalette) private var palette
     @Environment(AppState.self) private var appState
     @EnvironmentObject var updaterViewModel: UpdaterViewModel
     @Environment(\.skinPanel) private var skinPanel
+    /// Seed a menu for an off-screen render. Live panels start with every menu closed.
+    var initiallyOpenFilter: FilterDimension?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -19,7 +22,7 @@ struct PopoverView: View {
             }
         }
         .frame(width: 520)
-        .background(Color(white: 0.04))
+        .background(palette.panel)
         // The quota tooltip is drawn here — the panel's topmost layer — because
         // the card that opens it sits inside the horizontal card scroller and
         // this popover's vertical `ScrollView`, both of which clip their
@@ -55,7 +58,7 @@ struct PopoverView: View {
                 .padding(.bottom, 8)
 
             Divider()
-                .background(Color(white: 0.16))
+                .background(palette.rule)
 
             VStack(alignment: .leading, spacing: 14) {
                 skinFailureNotice
@@ -66,36 +69,36 @@ struct PopoverView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("用量同步（可选）")
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Color(white: 0.72))
+                            .foregroundStyle(palette.signInTitle)
                         Text(appState.showQuotaSection ? "登录 Vibe Usage 后可同步 Token 与查看统计；不影响上方订阅配额。" : "登录 Vibe Usage 后可同步 Token 与查看统计。")
                             .font(.system(size: 11))
-                            .foregroundStyle(Color(white: 0.42))
+                            .foregroundStyle(palette.signInDetail)
                     }
 
                     if let pendingUserCode = link.userCode {
                         HStack(alignment: .top, spacing: 8) {
                             Image(systemName: "info.circle")
                                 .font(.system(size: 12))
-                                .foregroundStyle(Color(white: 0.5))
+                                .foregroundStyle(palette.secondaryText)
                             Text("请确认浏览器中显示的验证码与下方一致")
                                 .font(.system(size: 12))
-                                .foregroundStyle(Color(white: 0.7))
+                                .foregroundStyle(palette.signInInstruction)
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color(white: 0.06))
-                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(white: 0.16), lineWidth: 1))
+                        .background(palette.signInWell)
+                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.rule, lineWidth: 1))
                         .cornerRadius(4)
 
                         VStack(alignment: .leading, spacing: 6) {
                             Text("验证码")
                                 .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(Color(white: 0.5))
+                                .foregroundStyle(palette.secondaryText)
                                 .textCase(.uppercase)
                             Text(pendingUserCode)
                                 .font(.system(size: 22, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(palette.text)
                                 .tracking(3)
                         }
                     }
@@ -103,7 +106,7 @@ struct PopoverView: View {
                     if let setupError = link.failureReason {
                         Text(setupError)
                             .font(.system(size: 12))
-                            .foregroundStyle(.red)
+                            .foregroundStyle(palette.error)
                     }
 
                     Button {
@@ -113,7 +116,7 @@ struct PopoverView: View {
                             if link.isRunning {
                                 ProgressView()
                                     .controlSize(.small)
-                                    .tint(.black)
+                                    .tint(palette.prominentLabel)
                             }
                             Text(link.isRunning ? "等待浏览器确认…" : "登录并链接数据")
                                 .font(.system(size: 13, weight: .medium))
@@ -122,8 +125,8 @@ struct PopoverView: View {
                         .padding(.vertical, 8)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(.white)
-                    .foregroundStyle(.black)
+                    .tint(palette.prominentFill)
+                    .foregroundStyle(palette.prominentLabel)
                     .disabled(link.isRunning)
 
                     if link.isRunning {
@@ -137,7 +140,7 @@ struct PopoverView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .foregroundStyle(Color(white: 0.6))
+                        .foregroundStyle(palette.actionLabel)
                     }
                 }
             }
@@ -156,7 +159,7 @@ struct PopoverView: View {
                 .padding(.bottom, 8)
 
             Divider()
-                .background(Color(white: 0.16))
+                .background(palette.rule)
 
             // Scrollable content
             ScrollView(.vertical, showsIndicators: false) {
@@ -183,7 +186,7 @@ struct PopoverView: View {
             .frame(height: 560)
 
             Divider()
-                .background(Color(white: 0.16))
+                .background(palette.rule)
 
             // Footer
             footerBar
@@ -198,7 +201,7 @@ struct PopoverView: View {
                 // Rate-limit row gets its own block separated from the usage
                 // dashboard by a divider so quota and consumption stats stay distinct.
                 rateLimitSection
-                FilterTagsView()
+                FilterTagsView(initiallyOpen: initiallyOpenFilter)
                     .zIndex(10)
                 SummaryCardsView()
                 BarChartView()
@@ -241,7 +244,7 @@ struct PopoverView: View {
         if appState.showQuotaSection {
             RateLimitCardView()
             Divider()
-                .background(Color(white: 0.16))
+                .background(palette.rule)
                 .padding(.vertical, 2)
         }
     }
@@ -253,14 +256,14 @@ struct PopoverView: View {
             HStack(spacing: 6) {
                 Text(AppConfig.displayName)
                     .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(palette.text)
                 if AppConfig.isDev {
                     Text("DEBUG")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(palette.debugBadge)
                         .padding(.horizontal, 4)
                         .padding(.vertical, 1)
-                        .background(Color.orange.opacity(0.15))
+                        .background(palette.debugBadgeFill)
                         .cornerRadius(3)
                 }
 
@@ -276,10 +279,10 @@ struct PopoverView: View {
                             Text("发现更新")
                                 .font(.system(size: 10, weight: .medium))
                         }
-                        .foregroundStyle(Color(red: 0.4, green: 0.7, blue: 1.0))
+                        .foregroundStyle(palette.updateBadge)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
-                        .background(Color(red: 0.4, green: 0.7, blue: 1.0).opacity(0.15))
+                        .background(palette.updateBadgeFill)
                         .cornerRadius(3)
                     }
                     .buttonStyle(.plain)
@@ -298,12 +301,12 @@ struct PopoverView: View {
             } label: {
                 Text("设置")
                     .font(.system(size: 11))
-                    .foregroundStyle(Color(white: 0.5))
+                    .foregroundStyle(palette.secondaryText)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(Color(white: 0.12))
+                    .background(palette.headerButton)
                     .cornerRadius(4)
-                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(white: 0.18), lineWidth: 0.5))
+                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.headerButtonBorder, lineWidth: 0.5))
             }
             .buttonStyle(.plain)
         }
@@ -321,12 +324,12 @@ struct PopoverView: View {
                 Image(systemName: "arrow.up.right")
                     .font(.system(size: 9, weight: .medium))
             }
-            .foregroundStyle(Color(white: 0.5))
+            .foregroundStyle(palette.secondaryText)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(Color(white: 0.12))
+            .background(palette.headerButton)
             .cornerRadius(4)
-            .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(white: 0.18), lineWidth: 0.5))
+            .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.headerButtonBorder, lineWidth: 0.5))
         }
         .buttonStyle(.plain)
     }
@@ -341,37 +344,37 @@ struct PopoverView: View {
                 case .idle:
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 11))
-                        .foregroundStyle(Color(red: 0.2, green: 0.8, blue: 0.5))
+                        .foregroundStyle(palette.success)
                 case .syncing:
                     ProgressView()
                         .controlSize(.mini)
                 case .success:
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 11))
-                        .foregroundStyle(Color(red: 0.2, green: 0.8, blue: 0.5))
+                        .foregroundStyle(palette.success)
                 case .error:
                     Image(systemName: "exclamationmark.circle.fill")
                         .font(.system(size: 11))
-                        .foregroundStyle(.red)
+                        .foregroundStyle(palette.error)
                 }
 
                 if appState.syncStatus == .syncing {
                     Text("同步中...")
                         .font(.system(size: 11))
-                        .foregroundStyle(Color(white: 0.38))
+                        .foregroundStyle(palette.caption)
                 } else if case .error(let msg) = appState.syncStatus {
                     Text(msg)
                         .font(.system(size: 11))
-                        .foregroundStyle(Color(white: 0.38))
+                        .foregroundStyle(palette.caption)
                         .lineLimit(1)
                 } else if let lastSync = appState.lastSyncTime {
                     Text("上次同步: \(Formatters.formatRelativeTime(lastSync))")
                         .font(.system(size: 11))
-                        .foregroundStyle(Color(white: 0.38))
+                        .foregroundStyle(palette.caption)
                 } else {
                     Text("就绪")
                         .font(.system(size: 11))
-                        .foregroundStyle(Color(white: 0.38))
+                        .foregroundStyle(palette.caption)
                 }
             }
 
@@ -387,7 +390,7 @@ struct PopoverView: View {
                     Text("更新数据")
                         .font(.system(size: 11))
                 }
-                .foregroundStyle(Color(white: 0.5))
+                .foregroundStyle(palette.secondaryText)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -403,7 +406,7 @@ struct PopoverView: View {
                     Text("关闭")
                         .font(.system(size: 11))
                 }
-                .foregroundStyle(Color(white: 0.5))
+                .foregroundStyle(palette.secondaryText)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -435,14 +438,14 @@ struct PopoverView: View {
                 .controlSize(.small)
             Text("加载中")
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color(white: 0.66))
+                .foregroundStyle(palette.loadingLabel)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(.ultraThinMaterial)
+        .background(palette.loadingMaterial)
         .clipShape(Capsule())
-        .overlay(Capsule().stroke(Color.white.opacity(0.10), lineWidth: 1))
-        .shadow(color: .black.opacity(0.28), radius: 10, y: 5)
+        .overlay(Capsule().stroke(palette.loadingBorder, lineWidth: 1))
+        .shadow(color: palette.loadingShadow, radius: 10, y: 5)
         .allowsHitTesting(false)
     }
 
@@ -450,13 +453,13 @@ struct PopoverView: View {
         VStack(spacing: 12) {
             Image(systemName: "tray")
                 .font(.system(size: 32))
-                .foregroundStyle(Color(white: 0.3))
+                .foregroundStyle(palette.emptyIcon)
             Text("暂无数据")
                 .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(Color(white: 0.5))
+                .foregroundStyle(palette.secondaryText)
             Text("使用 AI 编程工具后数据将自动同步")
                 .font(.system(size: 13))
-                .foregroundStyle(Color(white: 0.38))
+                .foregroundStyle(palette.caption)
         }
         .frame(maxWidth: .infinity)
         .frame(height: 200)
@@ -490,12 +493,13 @@ private struct SkeletonDistributionGrid: View {
 }
 
 private struct SkeletonBlock: View {
+    @Environment(\.classicPalette) private var palette
     let height: CGFloat
 
     var body: some View {
         RoundedRectangle(cornerRadius: 4)
-            .fill(Color(white: 0.09))
-            .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(white: 0.16), lineWidth: 1))
+            .fill(palette.card)
+            .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.rule, lineWidth: 1))
             .frame(maxWidth: .infinity)
             .frame(height: height)
     }

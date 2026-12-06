@@ -62,6 +62,7 @@ struct BarData: Identifiable, Equatable {
 }
 
 struct BarChartView: View {
+    @Environment(\.classicPalette) private var palette
     @Environment(AppState.self) private var appState
     var initialHoveredIndex: Int?
 
@@ -162,7 +163,7 @@ struct BarChartView: View {
             HStack {
                 Text(isHourly ? "每小时趋势" : "每日趋势")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Color(white: 0.63))
+                    .foregroundStyle(palette.sectionTitle)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                 Spacer()
@@ -175,8 +176,8 @@ struct BarChartView: View {
                                 .minimumScaleFactor(0.8)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 4)
-                                .background(state.chartMode == mode ? Color(white: 0.28) : Color.clear)
-                                .foregroundStyle(state.chartMode == mode ? Color.white : Color(white: 0.5))
+                                .background(state.chartMode == mode ? palette.selectedSegment : Color.clear)
+                                .foregroundStyle(state.chartMode == mode ? palette.text : palette.secondaryText)
                                 .clipShape(Capsule())
                                 .contentShape(Capsule())
                         }
@@ -184,7 +185,7 @@ struct BarChartView: View {
                     }
                 }
                 .padding(2)
-                .background(Color(white: 0.16))
+                .background(palette.chip)
                 .clipShape(Capsule())
                 .fixedSize(horizontal: true, vertical: false)
             }
@@ -209,17 +210,18 @@ struct BarChartView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity)
-        .background(Color(white: 0.09))
+        .background(palette.card)
         .cornerRadius(4)
         .overlay(
             RoundedRectangle(cornerRadius: 4)
-                .stroke(Color(white: 0.16), lineWidth: 1)
+                .stroke(palette.rule, lineWidth: 1)
         )
     }
 
 }
 
 private struct ChartContent: View {
+    @Environment(\.classicPalette) private var palette
     let data: [BarData]
     let chartMode: ChartMode
     let isHourly: Bool
@@ -258,13 +260,13 @@ private struct ChartContent: View {
                         }
                     }
                     .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(Color(white: 0.38))
+                    .foregroundStyle(palette.caption)
                     .lineLimit(1)
                     .minimumScaleFactor(0.55)
                     Spacer()
                     Text("0")
                         .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(Color(white: 0.38))
+                        .foregroundStyle(palette.caption)
                         .lineLimit(1)
                 }
                 .frame(width: yAxisWidth)
@@ -282,26 +284,26 @@ private struct ChartContent: View {
                                 let cachedH = CGFloat(bar.cached) / CGFloat(maxTotal) * 150
                                 // Output (top, white)
                                 Rectangle()
-                                    .fill(Color.white.opacity(0.9))
+                                    .fill(palette.outputBar)
                                     .frame(height: outputH)
                                     .clipShape(UnevenRoundedRectangle(topLeadingRadius: 2, topTrailingRadius: 2))
                                 // Input (bottom, zinc)
                                 Rectangle()
-                                    .fill(Color(white: 0.5))
+                                    .fill(palette.inputBar)
                                     .frame(height: inputH)
                                 Rectangle()
-                                    .fill(Color(white: 0.24))
+                                    .fill(palette.cachedBar)
                                     .frame(height: cachedH)
                             case .cost:
                                 let costH = CGFloat(bar.cost) / CGFloat(maxCost) * 150
                                 Rectangle()
-                                    .fill(Color(red: 0.2, green: 0.8, blue: 0.5))
+                                    .fill(palette.cost)
                                     .frame(height: costH)
                                     .clipShape(UnevenRoundedRectangle(topLeadingRadius: 2, topTrailingRadius: 2))
                             case .activeTime:
                                 let activeH = CGFloat(bar.activity?.activeSeconds ?? 0) / CGFloat(max(1, maxActiveSeconds ?? 0)) * 150
                                 Rectangle()
-                                    .fill(Color(red: 0.38, green: 0.6, blue: 1.0))
+                                    .fill(palette.activeTime)
                                     .frame(height: activeH)
                                     .clipShape(UnevenRoundedRectangle(topLeadingRadius: 2, topTrailingRadius: 2))
                             }
@@ -367,7 +369,7 @@ private struct ChartContent: View {
                                 let bar = data[index]
                                 Text(isHourly ? Formatters.formatHourShort(bar.id) : Formatters.formatDateShort(bar.id))
                                     .font(.system(size: 11))
-                                    .foregroundStyle(Color(white: 0.5))
+                                    .foregroundStyle(palette.secondaryText)
                                     .lineLimit(1)
                                     .frame(width: xLabelWidth, alignment: .center)
                                     .position(
@@ -405,43 +407,43 @@ private struct ChartContent: View {
     private func tooltip(for bar: BarData) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(isHourly ? Formatters.formatHourShort(bar.id) : Formatters.formatDateShort(bar.id))
-                .foregroundStyle(.white)
+                .foregroundStyle(palette.text)
                 .fontWeight(.medium)
 
             switch chartMode {
             case .token:
                 Text("总 Token: \(Formatters.formatNumber(bar.total))")
-                    .foregroundStyle(Color(white: 0.8))
+                    .foregroundStyle(palette.chartTooltipValue)
                 HStack(spacing: 8) {
                     Text("输入: \(Formatters.formatNumber(bar.input))")
-                        .foregroundStyle(Color(white: 0.5))
+                        .foregroundStyle(palette.secondaryText)
                     Text("输出: \(Formatters.formatNumber(bar.output))")
-                        .foregroundStyle(Color(white: 0.5))
+                        .foregroundStyle(palette.secondaryText)
                 }
                 if bar.cached > 0 {
                     Text("缓存: \(Formatters.formatNumber(bar.cached))")
-                        .foregroundStyle(Color(white: 0.45))
+                        .foregroundStyle(palette.hint)
                 }
                 Text("费用: \(Formatters.formatCost(bar.cost))")
-                    .foregroundStyle(Color(red: 0.2, green: 0.8, blue: 0.5))
+                    .foregroundStyle(palette.cost)
             case .cost:
                 Text("费用: \(Formatters.formatCost(bar.cost))")
-                    .foregroundStyle(Color(red: 0.2, green: 0.8, blue: 0.5))
+                    .foregroundStyle(palette.cost)
             case .activeTime:
                 Text("活跃时长: \(bar.activity?.activeText ?? "—")")
-                    .foregroundStyle(Color(red: 0.38, green: 0.6, blue: 1.0))
+                    .foregroundStyle(palette.activeTime)
                 if let time = bar.activity {
-                    if let work = time.chartWorkText { Text(work).foregroundStyle(Color(white: 0.8)) }
-                    if let parallel = time.parallelText { Text(parallel).foregroundStyle(Color(white: 0.8)) }
+                    if let work = time.chartWorkText { Text(work).foregroundStyle(palette.chartTooltipValue) }
+                    if let parallel = time.parallelText { Text(parallel).foregroundStyle(palette.chartTooltipValue) }
                 }
             }
         }
         .font(.system(size: 11))
         .padding(8)
-        .background(Color.black)
+        .background(palette.tooltip)
         .cornerRadius(4)
-        .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(white: 0.2), lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.5), radius: 4, y: 2)
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.chartTooltipBorder, lineWidth: 0.5))
+        .shadow(color: palette.tooltipShadow, radius: 4, y: 2)
         .fixedSize()
     }
 }

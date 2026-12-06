@@ -15,6 +15,7 @@ import SwiftUI
 /// inside the dragged product's group instead of breaking the "enabled first"
 /// rule.
 struct QuotaTabStripView: View {
+    @Environment(\.classicPalette) private var palette
     @Environment(AppState.self) private var appState
     @EnvironmentObject private var updaterViewModel: UpdaterViewModel
 
@@ -64,10 +65,10 @@ struct QuotaTabStripView: View {
         } label: {
             ProviderIcon(provider: provider, size: 20)
                 .padding(5)
-                .background(isActive ? Color(white: 0.17) : Color.clear)
+                .background(isActive ? palette.selectedTab : Color.clear)
                 .overlay(
                     RoundedRectangle(cornerRadius: 7)
-                        .stroke(isActive ? Color(white: 0.34) : Color.clear, lineWidth: 1)
+                        .stroke(isActive ? palette.selectedTabBorder : Color.clear, lineWidth: 1)
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 7))
                 // The whole 30 pt tile takes the click. The monochrome mark is
@@ -85,7 +86,7 @@ struct QuotaTabStripView: View {
                 .overlay(alignment: .topTrailing) {
                     if showsWarning {
                         Circle()
-                            .fill(QuotaUtilizationPalette.warning)
+                            .fill(palette.quotaWarning)
                             .frame(width: 6, height: 6)
                             .offset(x: 1, y: -1)
                     }
@@ -144,7 +145,7 @@ struct QuotaTabStripView: View {
         } label: {
             Image(systemName: "gearshape")
                 .font(.system(size: 13))
-                .foregroundStyle(Color(white: 0.62))
+                .foregroundStyle(palette.quotaSettingsIcon)
                 .frame(width: Self.tabSize, height: Self.tabSize)
                 .contentShape(Rectangle())
         }

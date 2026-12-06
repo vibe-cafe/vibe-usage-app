@@ -48,6 +48,7 @@ struct PanelRootView: View {
                 switch appState.interfaceStyle.current {
                 case .classic:
                     PopoverView()
+                        .environment(\.classicPalette, .dashboard)
                 case .modern:
                     ModernPanelView(maxHeight: layout.maxHeight, followsWindow: true,
                                     onPreferredHeightChange: onModernHeightChange)
