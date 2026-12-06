@@ -255,10 +255,15 @@ only (`AppConfig.skinsPreview`), and on 2026-12-06 the maintainer opened them
 to stable users (「自定义皮肤可以开放给稳定版的用户了」) by setting
 `AppConfig.skinsReleased` to `true`. Every build from that commit on has
 skins: both update channels and builds without an update feed, which count
-as stable (the external test build and `swift run`). Switching channels in 「设置 → 关于 →
-更新」 no longer hides them. `skinsPreview` has no effect while
+as stable (the external test build and `swift run`). Switching channels in
+「设置 → 关于 → 更新」 no longer hides them. `skinsPreview` has no effect while
 `skinsReleased` is on and stays `true`, so that withdrawing to preview users
-is a change to one flag.
+changes one flag in `AppConfig` (plus the tests that pin it, below).
+
+A user who chose a skin on the preview channel and then switched back to
+稳定版 kept that saved choice, so the first build with
+`skinsReleased` on shows their old skin again. This is by design; a right
+click on the menu bar icon → 「恢复原生面板」 returns to the native panel.
 
 Change the switch in a PR of its own. Before merging it, run the
 command above on the candidate SHA on the release Mac and run
@@ -274,7 +279,16 @@ To withdraw skins, ship a higher `CFBundleVersion` with one of:
 - `skinsReleased = false`, `skinsPreview = true`: back to preview users only.
   Stable users and the external test build lose the 自定义皮肤 tab and return to
   their base panel; a preview user who switches to 稳定版 loses it too.
-- Both `false`: no build has skins.
+- Both `false`: no distribution build has skins. Debug builds still turn
+  them on with `VIBE_USAGE_SKINS=1`.
+
+In the same PR, change the tests that pin the shipped switch to expect the
+withdrawn behavior, or ordinary CI fails:
+`SkinPanelTests.theShippedSwitchKeepsTheSkinThroughChannelChanges` (expects
+`AppConfig.skinsReleased` on and the skin kept through channel changes) and
+the last assertion of
+`SkinPanelTests.aBuildWithoutAFeedUsesStableAndOnlyDebugHonorsTheEnvironment`
+(a build without a feed has skins with the shipped flags).
 
 A build without skins keeps each user's saved skin and its files; turning
 skins on again in a later release restores the saved choice.

@@ -12,8 +12,9 @@ enum AppConfig {
     /// have them, and switching channels never hides them.
     static let skinsReleased = true
     /// Skins on the preview channel only. No effect while `skinsReleased` is on;
-    /// kept on so that withdrawing to preview users is one flag (`skinsReleased`).
-    /// Both off withdraws skins entirely (docs/RELEASING.md).
+    /// kept on so that withdrawing to preview users changes only `skinsReleased`
+    /// here (plus the tests that pin it). Both off withdraws skins from every
+    /// distribution build (docs/RELEASING.md).
     static let skinsPreview = true
     /// The classic panel's 「Vibe Usage 有新版皮肤了」 banner. Paused 2026-12-01
     /// (maintainer): upgraded users are no longer nudged toward the new panel.
