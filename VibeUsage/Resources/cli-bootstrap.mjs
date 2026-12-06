@@ -191,9 +191,31 @@ class LauncherError extends Error {
   }
 }
 
+/**
+ * `dist.tarball` as a URL to fetch. An absolute URL is used as it is. Some
+ * registries answer the single-version endpoint with a path instead
+ * (Nexus, e.g. repo.huaweicloud.com/repository/npm:
+ * `/@vibe-cafe/vibe-usage/-/vibe-usage-0.15.15.tgz`, while its packument has
+ * the full URL). Such a path is joined onto the registry the way npm's own
+ * `npm-registry-fetch` joins a URL that does not parse: the registry with its
+ * path kept, one leading `/` dropped. URL resolution against the registry
+ * would drop the `/repository/npm` prefix and reach the wrong file. The
+ * result stays on the registry's host, the route the app resolved the proxy
+ * for.
+ */
+function tarballUrl(tarball, registry) {
+  try {
+    new URL(tarball);
+    return tarball;
+  } catch {
+    return `${registry}/${tarball.trim().replace(/^\//, '')}`;
+  }
+}
+
 /** Anything thrown here without a `stage` is a network failure. */
 async function fetchLatest(timeoutMs) {
-  const res = await fetch(`${registryBase()}/${PACKAGE}/latest`, { signal: AbortSignal.timeout(timeoutMs) });
+  const registry = registryBase();
+  const res = await fetch(`${registry}/${PACKAGE}/latest`, { signal: AbortSignal.timeout(timeoutMs) });
   if (!res.ok) throw new LauncherError('registry', `registry returned ${res.status} for ${PACKAGE}@latest`);
   let manifest;
   try {
@@ -208,7 +230,11 @@ async function fetchLatest(timeoutMs) {
   if (typeof manifest?.version !== 'string' || typeof manifest?.dist?.tarball !== 'string') {
     throw new LauncherError('registry', `registry answered without a version/tarball for ${PACKAGE}@latest`);
   }
-  return { version: manifest.version, tarball: manifest.dist.tarball, integrity: manifest.dist.integrity };
+  return {
+    version: manifest.version,
+    tarball: tarballUrl(manifest.dist.tarball, registry),
+    integrity: manifest.dist.integrity,
+  };
 }
 
 /** `<cache>/<version>/package` when that version is fully installed. */
