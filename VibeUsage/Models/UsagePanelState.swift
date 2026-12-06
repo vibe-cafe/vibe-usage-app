@@ -25,10 +25,18 @@ struct UsagePanelFilters: Equatable {
     }
 }
 
+/// In strip order. The raw values are stored in the recentUsageMetric preference.
+enum RecentUsageMetric: String, CaseIterable {
+    case cost = "费用"
+    case token = "Token"
+    case cached = "缓存"
+    case activeTime = "活跃"
+}
+
 /// Control state owned by the new panel, independent of the classic tab and chart.
 struct UsagePanelState {
     var selectedSubscription: ProviderRateLimit.Provider?
-    var hero: ChartMode = .cost
+    var hero: RecentUsageMetric = .cost
     var detailsExpanded = false
     private(set) var usesCNY = false
     private(set) var usesChineseTokens = false
@@ -45,7 +53,7 @@ struct UsagePanelState {
         switch hero {
         case .cost: usesCNY.toggle()
         case .token: usesChineseTokens.toggle()
-        case .activeTime: break
+        case .cached, .activeTime: break
         }
     }
 

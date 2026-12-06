@@ -137,11 +137,11 @@ enum RecentUsageNumber {
 
 /// Metrics shown in the strip or its work-time disclosure.
 enum RecentUsageRow: Hashable {
-    case metric(ChartMode)
+    case metric(RecentUsageMetric)
     case workTime
 }
 
-/// The figures of the card's three metrics and AI 工时, in the panel's
+/// The figures of the card's four metrics and AI 工时, in the panel's
 /// current units.
 struct RecentUsageFigures {
     /// Nil when the period's usage could not be read (「—」, never zero).
@@ -152,17 +152,13 @@ struct RecentUsageFigures {
     let units: UsagePanelState
 
     /// The big number (one decimal, #257).
-    func text(_ metric: ChartMode) -> String {
+    func text(_ metric: RecentUsageMetric) -> String {
         switch metric {
         case .cost: total.map { RecentUsageNumber.bigCost($0.cost, units: units) } ?? "—"
         case .token: total.map { RecentUsageNumber.bigTokens($0.totalTokens, units: units) } ?? "—"
+        case .cached: total.map { RecentUsageNumber.bigTokens($0.cached, units: units) } ?? "—"
         case .activeTime: activity.map { RecentUsageNumber.bigDuration($0.activeSeconds) } ?? "—"
         }
-    }
-
-    /// The 缓存 big number, on Token's rule.
-    var cachedText: String {
-        total.map { RecentUsageNumber.bigTokens($0.cached, units: units) } ?? "—"
     }
 
     /// A small row's value; AI 工时 follows 活跃's rule (「—」 without a
@@ -175,25 +171,26 @@ struct RecentUsageFigures {
     }
 
     /// The exact value shown when the pointer rests on the big number (134p).
-    func exactText(_ metric: ChartMode) -> String? {
+    func exactText(_ metric: RecentUsageMetric) -> String? {
         guard let total else { return nil }
         switch metric {
         case .cost:
             let value = units.usesCNY ? total.cost * Formatters.cnyPerUsd : total.cost
             return String(format: "%@%.4f", units.usesCNY ? "¥" : "$", value)
-        case .token:
-            return total.totalTokens.formatted(.number.locale(Locale(identifier: "en_US")))
+        case .token, .cached:
+            let tokens = metric == .cached ? total.cached : total.totalTokens
+            return tokens.formatted(.number.locale(Locale(identifier: "en_US")))
         case .activeTime:
             return nil
         }
     }
 
     /// The other unit the big number switches to when clicked.
-    func unitHint(_ metric: ChartMode) -> String? {
+    func unitHint(_ metric: RecentUsageMetric) -> String? {
         switch metric {
         case .cost: units.usesCNY ? "点一下换成美元" : "点一下换成人民币"
         case .token: units.usesChineseTokens ? "点一下换成 M、B" : "点一下换成万、亿"
-        case .activeTime: nil
+        case .cached, .activeTime: nil
         }
     }
 
@@ -246,7 +243,7 @@ struct RecentUsageChart {
     /// label either, rather than a 「0m」.
     var hasKnownPoints: Bool { !curve.isEmpty }
 
-    init(snapshot: UsageDisplaySnapshot, metric: ChartMode, activity: [ActivityTime?],
+    init(snapshot: UsageDisplaySnapshot, metric: RecentUsageMetric, activity: [ActivityTime?],
          units: UsagePanelState, rolling: Bool, now: Date, calendar: Calendar = .current) {
         self.init(slots: snapshot.grid.slots, amounts: snapshot.series.map(\.amount), metric: metric,
                   activity: activity, units: units, rolling: rolling, now: now, calendar: calendar)
@@ -261,7 +258,7 @@ struct RecentUsageChart {
     }
 
     /// `amounts` lines up with `slots` (empty when only active time is drawn).
-    private init(slots: [DateInterval], amounts: [UsageAmount], metric: ChartMode, activity: [ActivityTime?],
+    private init(slots: [DateInterval], amounts: [UsageAmount], metric: RecentUsageMetric, activity: [ActivityTime?],
                  units: UsagePanelState, rolling: Bool, now: Date, calendar: Calendar) {
         let kind = SlotKind(slots)
         let span = max(1, (slots.last?.end ?? now).timeIntervalSince(slots.first?.start ?? now))
@@ -290,6 +287,9 @@ struct RecentUsageChart {
                     .init(label: "输入", value: units.formatTokens(amount.input)),
                     .init(label: "缓存", value: units.formatTokens(amount.cached)),
                 ]))
+            case .cached:
+                values.append(Double(amount.cached))
+                tooltips.append(.line(period: period, value: units.formatTokens(amount.cached)))
             case .activeTime:
                 let time = index < activity.count ? activity[index] : nil
                 values.append(Double(time?.activeSeconds ?? 0))
@@ -339,10 +339,10 @@ struct RecentUsageChart {
     }
 
     /// Whether the big number's metric has nothing in the period: no usage
-    /// for cost and Token (a model filter included), no recorded active time
+    /// for cost, Token and cached Token (a model filter included), no recorded active time
     /// for 活跃, which a model filter does not narrow (134s). Active time
     /// that has not arrived yet is not 「暂无数据」.
-    static func isEmpty(_ metric: ChartMode, snapshot: UsageDisplaySnapshot, activity: ActivityReport?) -> Bool {
+    static func isEmpty(_ metric: RecentUsageMetric, snapshot: UsageDisplaySnapshot, activity: ActivityReport?) -> Bool {
         guard metric == .activeTime else { return snapshot.series.isEmpty }
         guard let activity else { return false }
         return (activity.summary?.activeSeconds ?? 0) == 0
@@ -350,7 +350,7 @@ struct RecentUsageChart {
 
     /// The peak's label (top left): two significant digits or so, in the
     /// panel's units — 「$9.4」, 「$63」, 「15M」, 「1510万」, 「48m」.
-    static func axisLabel(_ value: Double, metric: ChartMode, units: UsagePanelState) -> String {
+    static func axisLabel(_ value: Double, metric: RecentUsageMetric, units: UsagePanelState) -> String {
         switch metric {
         case .cost:
             let text = RecentUsageNumber.cost(value, units: units)
@@ -361,7 +361,7 @@ struct RecentUsageChart {
             while digits.hasSuffix("0") { digits.removeLast() }
             if digits.hasSuffix(".") { digits.removeLast() }
             return "\(symbol)\(digits)"
-        case .token:
+        case .token, .cached:
             let text = units.formatTokens(Int(value.rounded()))
             guard !units.usesChineseTokens, let unit = text.last, "KMB".contains(unit),
                   let mantissa = Double(text.dropLast()) else { return text }
