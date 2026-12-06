@@ -233,15 +233,14 @@ struct RecentUsageChart {
     let hoverPoints: [Point]
     let tooltips: [RecentUsageTooltip]
     let peak: Double
+    /// Fractional position of the first positive maximum; a flat zero or unknown series has no peak label.
+    let peakX: Double?
     let peakLabel: String
     let startLabel: String
     /// 「现在」, 「今天」 or the last day.
     let endLabel: String
     /// The two labelled ticks between them.
     let ticks: [Tick]
-    /// False when no slot is known (active time that did not come): no peak
-    /// label either, rather than a 「0m」.
-    var hasKnownPoints: Bool { !curve.isEmpty }
 
     init(snapshot: UsageDisplaySnapshot, metric: RecentUsageMetric, activity: [ActivityTime?],
          units: UsagePanelState, rolling: Bool, now: Date, calendar: Calendar = .current) {
@@ -326,7 +325,9 @@ struct RecentUsageChart {
         self.curve = curve
         self.hoverPoints = hoverPoints
         self.tooltips = tooltips
-        peak = curve.map(\.value).max() ?? 0
+        let highest = curve.max { $0.value < $1.value }
+        peak = highest?.value ?? 0
+        peakX = peak > 0 ? highest?.x : nil
         peakLabel = RecentUsageChart.axisLabel(peak, metric: metric, units: units)
 
         startLabel = slots.first.map { labels.start($0, kind: kind) } ?? ""
@@ -348,7 +349,7 @@ struct RecentUsageChart {
         return (activity.summary?.activeSeconds ?? 0) == 0
     }
 
-    /// The peak's label (top left): two significant digits or so, in the
+    /// The peak's label: two significant digits or so, in the
     /// panel's units — 「$9.4」, 「$63」, 「15M」, 「1510万」, 「48m」.
     static func axisLabel(_ value: Double, metric: RecentUsageMetric, units: UsagePanelState) -> String {
         switch metric {

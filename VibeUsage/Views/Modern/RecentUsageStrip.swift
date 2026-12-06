@@ -12,6 +12,10 @@ enum RecentUsageStripLayout {
 }
 
 private extension RecentUsageMetric {
+    @MainActor var columnX: CGFloat {
+        CGFloat(Self.allCases.firstIndex(of: self)!) * RecentUsageStrip.columnStep
+    }
+
     var name: String {
         switch self {
         case .cost: "预估费用"
@@ -70,31 +74,23 @@ struct ModernDetailsWorkTimeRow: View {
     }
 }
 
-/// 一排四格（Vercel 统计栏的做法）：四格等宽撑满整行，格子之间一条竖线，整排下面一条细线；
-/// 曲线画的那一格名字亮起来、底下的细线换成一段亮线。
+/// 四格共用一条底线，选中指标的那一段加亮。
 struct RecentUsageStrip: View {
     @Environment(\.modernTheme) private var theme
     let numbers: RecentUsageStripValues
-    /// 格子之间 16 pt，竖线在正中。
     static let gap: CGFloat = 16
+    static let width = ModernTheme.panelWidth - 2 * ModernTheme.textInset
     /// 每格从整行的四等分点起头（116 pt 一格，正好是订阅配额名字那一列的宽），
-    /// 所以「Token」和订阅配额的「5h」左边对齐；竖线落在每格起头前 8 pt。
-    static let columnStep: CGFloat = (ModernTheme.panelWidth - 2 * ModernTheme.textInset) / 4
+    /// 所以「Token」和订阅配额的「5h」左边对齐。
+    static let columnStep = width / 4
     static let columnWidth: CGFloat = columnStep - gap
 
     var body: some View {
         let size = Self.size(numbers)
-        HStack(alignment: .top, spacing: 0) {
-            ForEach(Array(RecentUsageMetric.allCases.enumerated()), id: \.element) { index, metric in
-                if index > 0 {
-                    Rectangle()
-                        .fill(theme.hairline)
-                        .frame(width: 1, height: RecentUsageStripLayout.stripHeight - Self.dividerInset.top - Self.dividerInset.bottom)
-                        .padding(.top, Self.dividerInset.top)
-                        .padding(.horizontal, (Self.gap - 1) / 2)
-                }
+        HStack(alignment: .top, spacing: Self.gap) {
+            ForEach(RecentUsageMetric.allCases, id: \.self) { metric in
                 RecentUsageStripCell(metric: metric, numbers: numbers, size: size)
-                    .frame(width: index == 3 ? Self.columnStep : Self.columnWidth, alignment: .leading)
+                    .frame(width: metric == .activeTime ? Self.columnStep : Self.columnWidth, alignment: .leading)
                     .zIndex(metric == .activeTime || metric == numbers.hero ? 1 : 0)
             }
         }
@@ -105,7 +101,6 @@ struct RecentUsageStrip: View {
     }
 
     static let fullSize: CGFloat = 30
-    static let dividerInset: (top: CGFloat, bottom: CGFloat) = (2, 8)
 
     /// 四个数字同一个字号：30 pt 放得下就 30 pt，哪一个太长（六位数的钱）就四个一起小一号，最小 20 pt。
     /// 符号的缝和单位字号的取整不随字号等比，按比例算出的字号放不下时再往下减 1 pt。
@@ -119,26 +114,40 @@ struct RecentUsageStrip: View {
     }
 }
 
-/// 指着「活跃」的浮层：左边比格子早 44 pt 起头；右边到了卡片文字边（28 pt）附近就贴住文字边，
-/// 长到放不下时往左挪，不伸出卡片，也不让曲线右上角的峰值标签从它右边露出一截。
-struct RecentUsageActiveHover: View {
+/// 四列的数字浮层和峰值标签都用曲线的坐标定位。
+struct RecentUsageStripHover: View {
+    @Environment(\.recentUsagePeakLabel) private var peakLabel
+    let metric: RecentUsageMetric
     let primary: String?
     let secondary: String?
-    @State private var width: CGFloat = 0
+    @State private var size = CGSize.zero
 
-    /// Leave the rightmost 48 pt clear for the curve's peak label, or cover it completely.
-    private static let peakLabelWidth: CGFloat = 48
+    static func frame(for metric: RecentUsageMetric, size: CGSize, peakLabel: CGRect) -> CGRect {
+        let right = RecentUsageStrip.width
+        let preferred = max(0, metric.columnX - (metric == .activeTime ? 44 : 2))
+        let x = preferred + size.width >= right - 12 ? right - size.width : preferred
+        var frame = CGRect(origin: CGPoint(x: x, y: 4 - RecentUsageStripLayout.stripGap), size: size)
+        let padded = RecentUsagePlotLayout.paddedPeakLabel(peakLabel)
+        guard frame.intersects(padded) else { return frame }
 
-    static func x(width: CGFloat) -> CGFloat {
-        let step = RecentUsageStrip.columnStep
-        return width - 44 > step - peakLabelWidth ? step - width : -44
+        let leftEdge = max(0, padded.minX)
+        let rightEdge = min(right, padded.maxX)
+        if size.width >= rightEdge - leftEdge && frame.minY <= padded.minY && frame.maxY >= padded.maxY {
+            frame.origin.x = min(leftEdge, max(x, rightEdge - size.width))
+        } else {
+            frame.origin.y = padded.maxY
+        }
+        return frame
     }
 
     var body: some View {
+        let frame = Self.frame(for: metric, size: size, peakLabel: peakLabel)
         RecentUsageHoverBlock(primary: primary, secondary: secondary)
+            .frame(maxWidth: RecentUsageStrip.width)
             .fixedSize()
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-            .offset(x: Self.x(width: width), y: RecentUsageStripLayout.stripHeight + 4)
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+            .offset(x: frame.minX - metric.columnX,
+                    y: RecentUsageStripLayout.stripHeight + RecentUsageStripLayout.stripGap + frame.minY)
     }
 }
 
@@ -169,13 +178,11 @@ struct RecentUsageStripCell: View {
         .overlay(alignment: .topLeading) {
             if metric == .activeTime, hovered || preview.activityHovered,
                numbers.exactActive != nil || numbers.activityHelp != nil {
-                RecentUsageActiveHover(primary: numbers.exactActive, secondary: numbers.activityHelp)
+                RecentUsageStripHover(metric: metric, primary: numbers.exactActive, secondary: numbers.activityHelp)
                     .allowsHitTesting(false)
             } else if isCurve, metric != .activeTime, !numbers.faded, hovered || preview.heroHovered,
                       let exact = numbers.exactHero {
-                RecentUsageHoverBlock(primary: exact, secondary: numbers.heroHint)
-                    .fixedSize()
-                    .offset(x: -2, y: RecentUsageStripLayout.stripHeight + 4)
+                RecentUsageStripHover(metric: metric, primary: exact, secondary: numbers.heroHint)
                     .allowsHitTesting(false)
             }
         }
@@ -321,7 +328,7 @@ struct RecentUsageStripNumber: View {
 
     /// 这个数字按 `size` 写出来有多宽（等宽字，一个字 0.6 em；汉字单位 1 em）。字距收紧不作用在
     /// 一段字的最后一个字后面，所以整数和小数每段补回 0.06 em（两段在 30 pt 下共 3.6 pt；不补，
-    /// 最长的数会顶到格子的竖线）。
+    /// 最长的数会超出列宽）。
     static func width(_ parts: [RecentUsageNumberPart], size: CGFloat) -> CGFloat {
         let k = size / 44, unit = unitSize(size), tracking = -ModernTheme.figureTracking
         func run(_ count: Int) -> CGFloat { CGFloat(count) * (0.6 - tracking) * size + tracking * size }
