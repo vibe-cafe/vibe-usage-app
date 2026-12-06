@@ -18,7 +18,7 @@ struct QuotaTabStripView: View {
     @Environment(AppState.self) private var appState
     @EnvironmentObject private var updaterViewModel: UpdaterViewModel
 
-    /// The product whose card currently leads the row.
+    /// The product selected by a tab click or a manual scroll of the card row.
     let activeProvider: ProviderRateLimit.Provider
     /// Jump the card row to this product.
     let onSelect: (ProviderRateLimit.Provider) -> Void

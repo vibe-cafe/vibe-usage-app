@@ -413,7 +413,58 @@ final class PanelInteractionTests: XCTestCase {
         XCTAssertNil(state.takeDisclosureStart(now: 20.6))
     }
 
-    // MARK: - Classic card row (issue 4)
+    // MARK: - Classic card row
+
+    private func classicCardRow(in root: NSView) throws -> NSScrollView {
+        func scrollViews(_ view: NSView) -> [NSScrollView] {
+            ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrollViews)
+        }
+        return try XCTUnwrap(scrollViews(root).first {
+            ($0.documentView?.frame.width ?? 0) > $0.contentSize.width + 1
+        }, "The quota cards overflow horizontally")
+    }
+
+    func testClassicQuotaTabsFollowClicksAndManualScrolling() async throws {
+        let providers: [ProviderRateLimit.Provider] = [.codex, .claudeCode, .grok, .cursor]
+        let rig = try await PanelRig(PanelScene(id: "classic-tabs", subscriptions: providers, recent: .init()),
+                                     appearance: .dark)
+        defer { rig.close() }
+        rig.state.interfaceStyle.select(.classic)
+        try await rig.settle()
+
+        let row = try classicCardRow(in: rig.host)
+        let tabs = rig.controls { $0.width.near(30) && $0.height.near(30) }
+        let cursor = try XCTUnwrap(tabs.dropFirst(3).first)
+        let grok = try XCTUnwrap(tabs.dropFirst(2).first)
+        let document = try XCTUnwrap(row.documentView)
+
+        let rightEdge = document.bounds.width - row.contentSize.width
+        // Drive the clip view directly so the regression also runs without a
+        // display clock. AppKit posts didLiveScroll only for user input.
+        func scroll(to x: CGFloat, userInitiated: Bool) async throws {
+            row.contentView.scroll(to: NSPoint(x: x, y: 0))
+            row.reflectScrolledClipView(row.contentView)
+            XCTAssertEqual(row.documentVisibleRect.minX, x, accuracy: 0.5)
+            if userInitiated {
+                NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: row)
+            }
+            try await rig.settle()
+        }
+
+        try await rig.click(cursor) { rig.state.selectedQuotaTab == .cursor }
+        try await scroll(to: rightEdge / 2, userInitiated: false)
+        XCTAssertEqual(rig.state.selectedQuotaTab, .cursor)
+        try await scroll(to: rightEdge, userInitiated: false)
+        XCTAssertEqual(rig.state.selectedQuotaTab, .cursor)
+        // These two tabs share the same final scroll position.
+        try await rig.click(grok) { rig.state.selectedQuotaTab == .grok }
+        XCTAssertEqual(rig.state.selectedQuotaTab, .grok)
+
+        try await scroll(to: rightEdge / 2, userInitiated: true)
+        XCTAssertEqual(rig.state.selectedQuotaTab, .claudeCode)
+        try await scroll(to: rightEdge, userInitiated: true)
+        XCTAssertEqual(rig.state.selectedQuotaTab, .cursor)
+    }
 
     /// The classic window is dark since the appearance switch opened (#253);
     /// in 0.9.4 it inherited the system appearance, so a light system drew
@@ -436,12 +487,7 @@ final class PanelInteractionTests: XCTestCase {
             try await host.settle()
             try await host.settle()
             let window = try XCTUnwrap(NSApp.windows.last { $0.frame.origin.x == -20_000 })
-            func scrollViews(_ view: NSView) -> [NSScrollView] {
-                ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrollViews)
-            }
-            let row = try XCTUnwrap(scrollViews(try XCTUnwrap(window.contentView)).first {
-                ($0.documentView?.frame.width ?? 0) > $0.frame.width + 1
-            }, "The card row scrolls sideways with five cards")
+            let row = try classicCardRow(in: XCTUnwrap(window.contentView))
             XCTAssertFalse(row.hasHorizontalScroller, "\(appearance.rawValue)")
             XCTAssertFalse(row.hasVerticalScroller)
         }
