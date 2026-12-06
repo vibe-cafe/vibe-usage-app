@@ -67,13 +67,8 @@ struct RateLimitCardView: View {
     /// tallest card's height, so a provider showing fewer meters or an error
     /// message still aligns with its neighbours instead of ending short.
     ///
-    /// No scroller under the row: the product tabs above are its index (a
-    /// click scrolls to that card) and a sideways swipe still scrolls it. The
-    /// row always asked for one above two cards, but until the classic
-    /// window became dark (#248, opened in #253: `AppearancePreference`
-    /// `.classicPanel`) it inherited a light system appearance, whose dark
-    /// knob was all but invisible on this dark panel; on the dark window
-    /// AppKit draws a light knob and track, which stood out (#255).
+    /// The row hides its scroll indicator in both appearances (#255).
+    /// Click a product tab to reveal its card, or swipe sideways through the row.
     @ViewBuilder
     private var cardRow: some View {
         let providers = appState.quotaCardProviders

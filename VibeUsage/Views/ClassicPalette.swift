@@ -82,9 +82,9 @@ struct ClassicPalette: Sendable {
         // Trends, distributions and tooltips
         cost: Color(settingsHex: 0x0B783B),
         activeTime: Color(settingsHex: 0x0066CC),
-        inputBar: Color(settingsHex: 0x63636A),
-        outputBar: Color(settingsHex: 0x2C2C31),
-        cachedBar: Color(settingsHex: 0x8A8A92),
+        inputBar: Color(settingsHex: 0xBBBBC2),
+        outputBar: Color(settingsHex: 0x242429),
+        cachedBar: Color(settingsHex: 0x6E6E75),
         distribution: [
             Color(settingsHex: 0x0070E0),
             Color(settingsHex: 0x188C54),
