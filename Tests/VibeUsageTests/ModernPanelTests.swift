@@ -123,6 +123,19 @@ struct ModernPanelTests {
             #expect(labels.contains("Cursor，去登录"))
             #expect(labels.contains(ModernQuotaRow.accessibilityLabel(for: row)) == selectable)
         }
+        // A sign-in in the vendor's own app has no button: the row says where (#287).
+        let claude = QuotaPanelDisplay(snapshots: [ProviderRateLimit(provider: .claudeCode, status: .unauthorized,
+                                                                     liveFailure: .credentialsRejected)],
+                                       enabled: [.claudeCode], selected: nil, now: Date()).overview.rows[0]
+        let content = ModernQuotaRow(row: claude, gap: 7, selectable: true, fix: {}) {}
+            .environment(\.accessibilityEnabled, true)
+        let host = NSHostingView(rootView: content)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        _ = host.accessibilityChildren()
+        try await Task.sleep(for: .milliseconds(50))
+        host.displayIfNeeded()
+        #expect(buttonLabels(host) == ["Claude，在 Claude Code 里重新登录"])
     }
 
     @Test @MainActor
