@@ -114,7 +114,24 @@ extension QuotaSubscriptionDisplay {
         switch readState {
         case .paused: stateTitle
         case .organizationPolicy: QuotaStatusText.policyBlocksReading
-        default: comment
+        default: signInHint ?? comment
+        }
+    }
+
+    /// A sign-in Vibe Usage cannot do itself: where to do it, in a few words,
+    /// instead of a button that would only open a Settings row with nothing to
+    /// sign in on (#287, word for word the Windows app's). Cursor (its own
+    /// sign-in in Settings) and ZCode (its key) keep their way to Settings.
+    var signInHint: String? {
+        guard readState == .needsLogin || readState == .loginExpired else { return nil }
+        // OpenCode renews an expired sign-in by itself once it is opened (unlike
+        // a rejected one): the row says what the popover says.
+        if provider == .opencodeGo && liveFailure == .credentialsExpired { return stateTitle }
+        let again = readState == .loginExpired
+        switch provider {
+        case .cursor, .zCode: return nil
+        case .grok: return again ? "运行 grok login 重新登录" : "运行 grok login 登录"
+        default: return "在 \(provider.signInApp) 里\(again ? "重新登录" : "登录")"
         }
     }
 
@@ -122,7 +139,12 @@ extension QuotaSubscriptionDisplay {
 
     var recovery: Recovery? {
         switch readState {
-        case .needsLogin, .loginExpired: .login
+        case .needsLogin, .loginExpired:
+            switch provider {
+            case .cursor: .login
+            case .zCode: .settings
+            default: nil
+            }
         case .readFailed: .retry
         case .nonSubscriptionLogin: .settings
         default:
@@ -230,7 +252,7 @@ struct ModernQuotaRow: View {
         var parts = [row.provider.displayName, row.planLabel].compactMap { $0 }
         let windows = row.rowWindows
         if windows.isEmpty {
-            let reason = row.readState == .organizationPolicy ? row.emptyRowMessage : row.stateTitle
+            let reason = row.readState == .organizationPolicy || row.signInHint != nil ? row.emptyRowMessage : row.stateTitle
             parts += [reason ?? row.emptyRowMessage, row.detailReason].compactMap { $0 }
         }
         for meter in windows {

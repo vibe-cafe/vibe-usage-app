@@ -132,6 +132,16 @@ extension ProviderRateLimit.Provider {
         default: displayName
         }
     }
+
+    /// The app a sign-in happens in, when Vibe Usage has none of its own (#287).
+    var signInApp: String {
+        switch self {
+        case .claudeCode: "Claude Code"
+        case .opencodeGo: "OpenCode"
+        case .antigravity: "Antigravity"
+        default: displayName
+        }
+    }
 }
 
 /// 「5h 12%」: label in 11, number in 13 medium, the percent sign dimmer

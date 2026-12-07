@@ -62,6 +62,14 @@ enum PanelQuotas: Sendable {
     /// The external-test screenshot of 2026-12-05: Cursor and Grok folded
     /// under 「其余 2 个」, each with a single 7d window.
     case foldedWeekly
+    /// Sign-ins that happen in the vendor's own app (#287): Claude Code and
+    /// Kimi not found, Codex rejected, Antigravity rejected (its 「需登录」).
+    case vendorSignIns
+    /// Grok not found, OpenCode rejected, Cursor's own sign-in required and a
+    /// rejected ZCode key: the two that keep a way to Settings (#287).
+    case grokOpenCodeCursorZCodeSignIns
+    /// OpenCode's sign-in expired: it renews when OpenCode opens (#287).
+    case openCodeExpired
 
     func snapshots(now: Date) -> [ProviderRateLimit] {
         let b = Builder(now: now)
@@ -167,6 +175,18 @@ enum PanelQuotas: Sendable {
         case .foldedWeekly:
             set(b.snapshot(.cursor, nil, b.window(63, 168, due: 48), plan: "Pro"))
             set(b.snapshot(.grok, nil, b.window(88, 168, due: 71)))
+        case .vendorSignIns:
+            set(b.empty(.claudeCode, status: .unauthorized, failure: .credentialsNotFound))
+            set(b.empty(.codex, status: .unauthorized, failure: .credentialsRejected))
+            set(b.empty(.kimiCode, status: .unauthorized, failure: .credentialsNotFound))
+            set(b.empty(.antigravity, status: .unauthorized, failure: .credentialsRejected))
+        case .grokOpenCodeCursorZCodeSignIns:
+            set(b.empty(.grok, failure: .credentialsNotFound))
+            set(b.empty(.opencodeGo, status: .unauthorized, failure: .credentialsRejected))
+            set(b.empty(.cursor, failure: .signInRequired))
+            set(b.empty(.zCode, status: .unauthorized, failure: .credentialsRejected))
+        case .openCodeExpired:
+            set(b.empty(.opencodeGo, failure: .credentialsExpired))
         }
         return ProviderRateLimit.Provider.allCases.compactMap { byProvider[$0] }
     }

@@ -653,6 +653,14 @@ struct PanelScene {
                    recent: .init(range: .thirtyDays, hero: .token, preview: .init(hoveredSlot: 18))),
         PanelScene(id: "65-有用量但活跃为零-曲线是活跃",
                    recent: .init(hero: .activeTime, noActiveTime: true)),
+        PanelScene(id: "66-要在各家应用里登录",
+                   subscriptions: [.claudeCode, .codex, .kimiCode, .antigravity], recent: .init(),
+                   quotas: .vendorSignIns),
+        PanelScene(id: "67-Grok、OpenCode 要登录-Cursor 去登录-ZCode 去设置",
+                   subscriptions: [.grok, .opencodeGo, .cursor, .zCode], recent: .init(),
+                   quotas: .grokOpenCodeCursorZCodeSignIns),
+        PanelScene(id: "68-OpenCode 登录过期-打开后自动显示", subscriptions: [.opencodeGo], recent: .init(),
+                   quotas: .openCodeExpired),
     ]
 }
 

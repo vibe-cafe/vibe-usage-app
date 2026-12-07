@@ -173,6 +173,7 @@ struct ModernQuotaFormatTests {
     @Test func recoveryButtonsMatchTheReadOutcome() throws {
         let examples: [(PanelQuotas, ProviderRateLimit.Provider, QuotaSubscriptionDisplay.Recovery?)] = [
             (.cursorSignIn, .cursor, .login), (.cursorSignInExpired, .cursor, .login),
+            (.special, .claudeCode, nil),
             (.cursorReadFailed, .cursor, .retry), (.kimiIncompatible, .kimiCode, .retry),
             (.claudeNonSubscription, .claudeCode, .settings), (.claudePolicy, .claudeCode, nil),
             (.codexPausedEmpty, .codex, nil), (.normal, .codex, nil),
@@ -180,6 +181,40 @@ struct ModernQuotaFormatTests {
         for (fixture, provider, expected) in examples {
             let snapshot = try #require(fixture.snapshots(now: now).first { $0.provider == provider })
             #expect(try overviewRow(snapshot).recovery == expected)
+        }
+    }
+
+    /// A sign-in in the vendor's own app says where, with no button; Cursor
+    /// keeps 「去登录」 and ZCode 「去设置」 (#287, the Windows app's words).
+    @Test func vendorSignInsSayWhereWithoutAButton() throws {
+        typealias Recovery = QuotaSubscriptionDisplay.Recovery
+        let cases: [(ProviderRateLimit.Provider, ProviderRateLimit.Status, ProviderRateLimit.LiveFailure, String, Recovery?)] = [
+            (.claudeCode, .unauthorized, .credentialsNotFound, "在 Claude Code 里登录", nil),
+            (.claudeCode, .unauthorized, .credentialsRejected, "在 Claude Code 里重新登录", nil),
+            (.codex, .unauthorized, .credentialsRejected, "在 Codex 里重新登录", nil),
+            (.kimiCode, .unauthorized, .credentialsNotFound, "在 Kimi Code 里登录", nil),
+            (.antigravity, .unauthorized, .credentialsRejected, "在 Antigravity 里登录", nil),
+            (.grok, .noData, .credentialsNotFound, "运行 grok login 登录", nil),
+            (.grok, .unauthorized, .credentialsRejected, "运行 grok login 重新登录", nil),
+            (.opencodeGo, .noData, .credentialsNotFound, "在 OpenCode 里登录", nil),
+            (.opencodeGo, .unauthorized, .credentialsRejected, "在 OpenCode 里重新登录", nil),
+            // An expired OpenCode sign-in renews when OpenCode opens.
+            (.opencodeGo, .noData, .credentialsExpired, "打开 OpenCode 后自动显示", nil),
+            (.cursor, .noData, .signInRequired, "需登录", .login),
+            (.cursor, .noData, .signInExpired, "登录已失效", .login),
+            (.cursor, .unauthorized, .credentialsNotFound, "需登录", .login),
+            (.zCode, .unauthorized, .credentialsNotFound, "需 Key", .settings),
+            (.zCode, .unauthorized, .credentialsRejected, "Key 无效", .settings),
+        ]
+        for (provider, status, failure, message, recovery) in cases {
+            let row = try overviewRow(ProviderRateLimit(provider: provider, status: status, fetchedAt: now,
+                                                        liveFailure: failure))
+            #expect(row.emptyRowMessage == message, "\(provider) \(failure)")
+            #expect(row.recovery == recovery, "\(provider) \(failure)")
+            // VoiceOver speaks where to sign in; Cursor and ZCode keep the full reason beside their button.
+            let spoken = ModernQuotaRow.accessibilityLabel(for: row)
+            #expect(spoken == "\(provider.displayName)，\(recovery == nil ? message : row.stateTitle ?? "")",
+                    "\(provider) \(failure)")
         }
     }
 

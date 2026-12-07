@@ -110,6 +110,8 @@ struct QuotaSubscriptionDisplay {
     }
     let tone: QuotaPaceTone
     let comment: String?
+    /// The read's failure, for copy that depends on more than the read state.
+    let liveFailure: ProviderRateLimit.LiveFailure?
     private let reading: Reading
     let sourceNote: String?
     let buttonRemaining: Double?
@@ -151,6 +153,7 @@ struct QuotaSubscriptionDisplay {
                      refreshing: Bool, detected: Bool, zCodeRegion: ZCodeQuotaRegion, mode: QuotaDisplayMode) {
         self.mode = mode
         provider = snapshot.provider
+        liveFailure = snapshot.liveFailure
         planLabel = snapshot.planLabel
         resetCreditsCount = snapshot.resetCreditsCount
         reading = Reading.resolve(snapshot, refreshing: refreshing, detected: detected, zCodeRegion: zCodeRegion)
