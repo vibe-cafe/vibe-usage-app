@@ -37,13 +37,23 @@ struct RecentUsageStripValues: Equatable {
     var costRoll = 0
     var selection = RecentUsageRowSelection()
     var hero: RecentUsageMetric
+    /// The curve has nothing to draw (「暂无数据」, no exact value to hover).
     var isEmpty = false
+    /// What dims a figure: 费用, Token and 缓存 when the period has no usage or
+    /// none could be read, 活跃 when active time was read and is zero. Each
+    /// figure answers for itself, whatever the curve draws (#286).
+    var usageEmpty = false
+    var activeEmpty = false
     var faded = false
     var exactActive: String?
     var activityHelp: String?
     /// 选中费用、Token 或缓存时的精确值，以及可选的换单位提示。
     var exactHero: String?
     var heroHint: String?
+
+    func isMuted(_ metric: RecentUsageMetric) -> Bool {
+        metric == .activeTime ? activeEmpty : usageEmpty
+    }
 
     func value(_ metric: RecentUsageMetric) -> String? {
         switch metric {
@@ -165,7 +175,7 @@ struct RecentUsageStripCell: View {
     @State private var previousSelection: RecentUsageRowSelection?
 
     private var isCurve: Bool { metric == numbers.hero }
-    private var muted: Bool { numbers.isEmpty && metric != .activeTime }
+    private var muted: Bool { numbers.isMuted(metric) }
 
     var body: some View {
         Button {

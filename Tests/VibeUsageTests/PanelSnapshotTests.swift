@@ -70,6 +70,37 @@ struct PanelSnapshotTests {
         }
     }
 
+    /// Each figure dims for its own emptiness, read from the drawn ink (#286):
+    /// with usage and zero active time only 「0.0h」 dims, with 活跃 as the
+    /// curve (its plot says 「暂无数据」) as with 费用.
+    @Test(arguments: [RecentUsageMetric.activeTime, .cost])
+    @MainActor func onlyTheEmptyFigureDimsWhateverTheCurve(hero: RecentUsageMetric) async throws {
+        let fixture = PanelFixture(.init(id: "dim-\(hero)", recent: .init(hero: hero, noActiveTime: true)))
+        defer { fixture.tearDown() }
+        try await fixture.prepare()
+        var shown: RecentUsageActivityShown?
+        var preview = RecentUsagePreview(now: RecentUsageFixtures.now)
+        preview.onActivityNumbers = { shown = $0 }
+        let bitmap = try await recentUsageBitmap(fixture, preview: preview, scale: 2)
+        #expect(shown?.active == "0.0h")
+        let top = Int((RecentUsageStripLayout.stripTop + RecentUsageStripLayout.stripNameHeight) * 2)
+        let rows = top..<(top + Int(RecentUsageStripLayout.stripValueHeight * 2))
+        func red(_ x: Int, _ y: Int) -> CGFloat { bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)?.redComponent ?? 1 }
+        // The strip's background, right of 「0.0h」 in the last column.
+        let background = red(bitmap.pixelsWide - 4, rows.lowerBound + rows.count / 2)
+        // The darkest ink in each figure's digits: full ink in the light
+        // palette is near black, the dimmed figure (46 %) stays gray.
+        let darkest = RecentUsageMetric.allCases.map { metric -> CGFloat in
+            let left = Int(CGFloat(RecentUsageMetric.allCases.firstIndex(of: metric)!) * RecentUsageStrip.columnStep * 2)
+            let columns = left..<(left + Int(RecentUsageStrip.columnWidth * 2))
+            return columns.flatMap { x in rows.map { y in red(x, y) } }.min() ?? 1
+        }
+        // Every figure is drawn: a column of background alone would pass for dimmed.
+        #expect(darkest.allSatisfy { $0 < background - 0.1 }, "background \(background), darkest red per figure: \(darkest)")
+        let dimmed = darkest.map { $0 > 0.25 }
+        #expect(dimmed == [false, false, false, true], "background \(background), darkest red per figure: \(darkest)")
+    }
+
     @Test @MainActor func zeroCostCurveStillDrawsItsTimeTicks() async throws {
         let fixture = PanelFixture(.init(id: "zero-cost", recent: .init(range: .thirtyDays, thirtyDaySpend: 0)))
         defer { fixture.tearDown() }
@@ -620,6 +651,8 @@ struct PanelScene {
                    recent: .init(range: .thirtyDays, thirtyDaySpend: 0)),
         PanelScene(id: "64-30 天-指着 Token 峰顶",
                    recent: .init(range: .thirtyDays, hero: .token, preview: .init(hoveredSlot: 18))),
+        PanelScene(id: "65-有用量但活跃为零-曲线是活跃",
+                   recent: .init(hero: .activeTime, noActiveTime: true)),
     ]
 }
 
@@ -636,6 +669,8 @@ struct RecentUsageScene {
     var singleCustomDay = false
     /// The active-time read fails.
     var activityFails = false
+    /// Usage as usual, but the active-time read answers zero.
+    var noActiveTime = false
     /// Limit today's activity to one hourly slot (10:00 has 48m at 1.4×).
     var onlyActiveHour: Int?
     /// Today peaks at its first hour (`RecentUsageFixtures`).
@@ -710,7 +745,7 @@ final class PanelFixture {
                 guard let recent else { throw URLError(.notConnectedToInternet) }
                 try await reads.waitIfHanging()
                 if await reads.activityFails { throw URLError(.timedOut) }
-                return RecentUsageFixtures.activity(for: range, hourly: hourly, empty: reads.empty,
+                return RecentUsageFixtures.activity(for: range, hourly: hourly, empty: reads.empty || recent.noActiveTime,
                                                     peakAtMidnight: reads.peakAtMidnight, onlyActiveHour: recent.onlyActiveHour)
             },
             quotaDefaults: defaults,

@@ -219,9 +219,11 @@ struct ModernRecentUsageBody: View {
     }
 
     private func stripValues(_ figures: RecentUsageFigures?, hero: RecentUsageMetric, isEmpty: Bool = false,
-                              faded: Bool = false) -> RecentUsageStripValues {
+                              usageEmpty: Bool = false, faded: Bool = false) -> RecentUsageStripValues {
         var numbers = RecentUsageStripValues(hero: hero, isEmpty: isEmpty, faded: faded)
         guard let figures else { return numbers }
+        numbers.usageEmpty = usageEmpty
+        numbers.activeEmpty = RecentUsageChart.activeEmpty(activity)
         numbers.selection = rowSelection
         numbers.costRoll = costRoll
         numbers.amounts[.cost] = figures.total?.cost
@@ -252,12 +254,12 @@ struct ModernRecentUsageBody: View {
             return stripValues(nil, hero: hero)
         case .unavailable:
             return stripValues(RecentUsageFigures(total: nil, activity: activity?.summary, units: units),
-                               hero: hero, isEmpty: true)
+                               hero: hero, isEmpty: true, usageEmpty: true)
         case .figures(let snapshot, let faded):
             let empty = RecentUsageChart.isEmpty(hero, snapshot: snapshot, activity: activity)
             if empty && faded { return stripValues(nil, hero: hero) }
             return stripValues(RecentUsageFigures(total: snapshot.total, activity: activity?.summary, units: units),
-                               hero: hero, isEmpty: empty, faded: faded)
+                               hero: hero, isEmpty: empty, usageEmpty: RecentUsageChart.usageEmpty(snapshot), faded: faded)
         }
     }
 
