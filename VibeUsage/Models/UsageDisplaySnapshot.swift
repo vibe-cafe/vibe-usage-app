@@ -4,7 +4,7 @@ struct UsageAmount: Equatable {
     private(set) var input = 0
     private(set) var output = 0
     private(set) var cached = 0
-    private(set) var cost = 0.0
+    fileprivate(set) var cost = 0.0
     var totalTokens: Int { input + output + cached }
 
     fileprivate mutating func add(_ bucket: UsageBucket) {
@@ -53,12 +53,21 @@ struct UsageDisplaySnapshot {
         var grid = UsagePlotGrid(dataRange: dataRange, now: now, calendar: calendar)
         var amounts: [Date: UsageAmount] = [:]
         var groups: [UsageRanking.Dimension: [String: UsageAmount]] = [:]
+        // The total and each slot add their costs in decimal: a total on a
+        // midpoint ($1.45 from four buckets) must not read $1.4 in one order
+        // and $1.5 in another, as binary sums can (#286).
+        var slotCosts: [Date: Decimal] = [:]
+        var totalCost: Decimal = 0
         for bucket in buckets {
             let model = modelName(bucket.model)
             guard filters.includes(bucket, modelName: model), let date = bucket.date,
                   let slot = grid.index(for: date) else { continue }
-            amounts[grid.slots[slot].start, default: UsageAmount()].add(bucket)
+            let start = grid.slots[slot].start
+            amounts[start, default: UsageAmount()].add(bucket)
             total.add(bucket)
+            let cost = RecentUsageNumber.decimal(bucket.estimatedCost ?? 0)
+            slotCosts[start, default: 0] += cost
+            totalCost += cost
             let tool = toolName(bucket.source)
             let terminal = bucket.hostname
             groups[.model, default: [:]][model.isEmpty ? "未知" : model, default: .init()].add(bucket)
@@ -69,6 +78,8 @@ struct UsageDisplaySnapshot {
             amountsByValue[.terminal, default: [:]][terminal, default: .init()].add(bucket)
             amountsByValue[.project, default: [:]][bucket.project, default: .init()].add(bucket)
         }
+        total.cost = RecentUsageNumber.double(totalCost)
+        for (start, cost) in slotCosts { amounts[start]?.cost = RecentUsageNumber.double(cost) }
 
         grid.trim(toFirstUsage: amounts.keys.min(), dataRange: dataRange)
         self.grid = grid

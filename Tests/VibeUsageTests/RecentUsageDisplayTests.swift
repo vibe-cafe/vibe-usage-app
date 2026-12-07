@@ -160,6 +160,78 @@ struct RecentUsageDisplayTests {
         #expect(RecentUsageNumber.bigCost(2.44999 / Formatters.cnyPerUsd, units: units) == "¥2.4")
     }
 
+    /// $1.45 in four buckets: added in binary, one order gives 1.4499999999999997
+    /// and another 1.45. The card reads $1.5 in every order, in one slot or
+    /// spread over four (#286).
+    @Test func aMidpointTotalRoundsUpInEveryOrder() {
+        let costs = [0.50, 0.42, 0.41, 0.12]
+        #expect(costs.reduce(0, +) != costs.reversed().reduce(0, +))
+        #expect(RecentUsageNumber.bigCost(0.50 + 0.42 + 0.41 + 0.12, units: UsagePanelState()) == "$1.5")
+        #expect(RecentUsageNumber.bigCost(0.12 + 0.41 + 0.42 + 0.50, units: UsagePanelState()) == "$1.5")
+        func permutations(_ items: [Double]) -> [[Double]] {
+            guard items.count > 1 else { return [items] }
+            return items.indices.flatMap { i in
+                permutations(Array(items[..<i] + items[(i + 1)...])).map { [items[i]] + $0 }
+            }
+        }
+        let orders = permutations(costs)
+        #expect(orders.count == 24)
+        for order in orders {
+            // One day slot of the week, or four hourly slots of 24H.
+            for spread in [false, true] {
+                let buckets = order.enumerated().map { index, cost in
+                    bucket("2026-11-27T0\(spread ? index + 1 : 2):00:00Z", cost: cost)
+                }
+                let snapshot = UsageDisplaySnapshot(buckets: buckets, dataRange: .days(spread ? 1 : 7),
+                                                    now: date("2026-11-27T07:42:00Z"), calendar: calendar)
+                let figures = RecentUsageFigures(total: snapshot.total, activity: nil, units: UsagePanelState())
+                #expect(figures.text(.cost) == "$1.5", "\(order)")
+                #expect(figures.exactText(.cost) == "$1.4500", "\(order)")
+                let slots = snapshot.series.map(\.amount.cost).filter { $0 > 0 }
+                #expect(spread ? slots == order : slots == [snapshot.total.cost], "\(order)")
+            }
+        }
+    }
+
+    /// Each figure dims for its own emptiness, whatever the curve draws (#286).
+    @Test func eachFigureDimsForItsOwnEmptinessWhateverTheCurve() {
+        let now = date("2026-11-27T07:42:00Z")
+        let rangeStart = date("2026-11-20T16:00:00Z")
+        func report(_ seconds: Int) -> ActivityReport {
+            let series: [UsageActivity.Period] = seconds == 0 ? [] :
+                [.init(periodStart: "2026-11-25T16:00:00.000Z", activeSeconds: seconds, workSeconds: seconds)]
+            return ActivityReport(UsageActivity(activeSeconds: seconds, workSeconds: seconds, parallel: nil,
+                                                series: series, firstBucketStart: "2026-01-01T00:00:00.000Z"),
+                                  rangeStart: rangeStart, hourly: false, timeZone: calendar.timeZone)
+        }
+        func dimmed(_ snapshot: UsageDisplaySnapshot?, _ activity: ActivityReport?,
+                    hero: RecentUsageMetric) -> [Bool] {
+            var numbers = RecentUsageStripValues(hero: hero)
+            numbers.usageEmpty = RecentUsageChart.usageEmpty(snapshot)
+            numbers.activeEmpty = RecentUsageChart.activeEmpty(activity)
+            return RecentUsageMetric.allCases.map { numbers.isMuted($0) }
+        }
+        let used = UsageDisplaySnapshot(buckets: [bucket("2026-11-26T02:00:00Z", cost: 3)], dataRange: .days(7),
+                                        now: now, calendar: calendar)
+        let idle = report(0)
+        // Usage but no active time: only 0.0h dims, also with 活跃 as the curve (its plot says 暂无数据).
+        #expect(RecentUsageChart.isEmpty(.activeTime, snapshot: used, activity: idle))
+        for hero in RecentUsageMetric.allCases {
+            #expect(dimmed(used, idle, hero: hero) == [false, false, false, true], "\(hero)")
+        }
+        // No usage and no active time: all four dim.
+        let none = UsageDisplaySnapshot(buckets: [], dataRange: .days(7), now: now, calendar: calendar)
+        #expect(dimmed(none, idle, hero: .cost) == [true, true, true, true])
+        // A model filter leaves no usage but active time (not narrowed by model): the same three dim on every curve.
+        let filtered = UsageDisplaySnapshot(buckets: [bucket("2026-11-26T02:00:00Z", cost: 3)], dataRange: .days(7),
+                                            filters: UsagePanelFilters(models: ["Other"]), now: now, calendar: calendar)
+        for hero in RecentUsageMetric.allCases {
+            #expect(dimmed(filtered, report(1_800), hero: hero) == [true, true, true, false], "\(hero)")
+        }
+        // A read that brought nothing; active time not read yet is not empty.
+        #expect(dimmed(nil, nil, hero: .activeTime) == [true, true, true, false])
+    }
+
     @Test func bigNumberPartsKeepTheDecimalAndTheLessThanSign() {
         typealias Part = RecentUsageNumberPart
         #expect(RecentUsageNumber.parts("$1027.0")

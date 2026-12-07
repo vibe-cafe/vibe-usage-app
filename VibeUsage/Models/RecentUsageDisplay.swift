@@ -95,13 +95,29 @@ enum RecentUsageNumber {
     /// 「$44.5」「$1027.0」「¥288.4」；没花钱「$0.0」，花了但不到 0.05「<$0.1」。
     static func bigCost(_ usd: Double, units: UsagePanelState) -> String {
         let sign = units.usesCNY ? "¥" : "$"
-        let value = units.usesCNY ? usd * Formatters.cnyPerUsd : usd
-        guard value > 0 else { return "\(sign)0.0" }
-        let scaled = value * 10
-        // Conversion or addition can leave a decimal midpoint one ULP below the half.
-        // Only nudge while a step is smaller than half a tenth, so whole tenths stay whole.
-        let tenths = Int((scaled.ulp < 0.5 ? scaled.nextUp : scaled).rounded())
+        guard usd > 0 else { return "\(sign)0.0" }
+        // Rounded half up in decimal, the yuan rate applied after reading the
+        // double as a decimal, so binary noise from adding or converting
+        // (1.4499999999999997, 0.35 × 7) still rounds a midpoint up (#286).
+        var scaled = decimal(usd) * (units.usesCNY ? decimal(Formatters.cnyPerUsd) : 1) * 10
+        var rounded = Decimal()
+        NSDecimalRound(&rounded, &scaled, 0, .plain)
+        let tenths = NSDecimalNumber(decimal: rounded).intValue
         return tenths == 0 ? "<\(sign)0.1" : sign + tenthsText(tenths)
+    }
+
+    /// A double as a decimal of at most 15 significant digits, as Windows
+    /// converts it (`(decimal)double`), so binary noise drops out: 0.42 adds
+    /// as 0.42, not 0.41999999999999998.
+    static func decimal(_ value: Double) -> Decimal {
+        guard value.isFinite, value != 0 else { return 0 }
+        return Decimal(string: String(format: "%.15g", value), locale: Locale(identifier: "en_US_POSIX")) ?? Decimal(value)
+    }
+
+    /// The nearest double. Read from the decimal's digits: `NSDecimalNumber.doubleValue`
+    /// can land a step off (0.42 → 0.42000000000000004).
+    static func double(_ value: Decimal) -> Double {
+        Double(value.description) ?? NSDecimalNumber(decimal: value).doubleValue
     }
 
     /// K、M、B（或万、亿）一位小数：「70.8M」「421.3M」「1.6B」「6551.2万」。不到一个
@@ -344,9 +360,15 @@ struct RecentUsageChart {
     /// for 活跃, which a model filter does not narrow (134s). Active time
     /// that has not arrived yet is not 「暂无数据」.
     static func isEmpty(_ metric: RecentUsageMetric, snapshot: UsageDisplaySnapshot, activity: ActivityReport?) -> Bool {
-        guard metric == .activeTime else { return snapshot.series.isEmpty }
-        guard let activity else { return false }
-        return (activity.summary?.activeSeconds ?? 0) == 0
+        metric == .activeTime ? activeEmpty(activity) : usageEmpty(snapshot)
+    }
+
+    /// No usage in the period (a model filter included), or none could be read.
+    static func usageEmpty(_ snapshot: UsageDisplaySnapshot?) -> Bool { snapshot?.series.isEmpty ?? true }
+
+    /// Active time was read and none was recorded; still loading or unread is not empty.
+    static func activeEmpty(_ activity: ActivityReport?) -> Bool {
+        activity.map { ($0.summary?.activeSeconds ?? 0) == 0 } ?? false
     }
 
     /// The peak's label: two significant digits or so, in the

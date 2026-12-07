@@ -620,6 +620,8 @@ struct PanelScene {
                    recent: .init(range: .thirtyDays, thirtyDaySpend: 0)),
         PanelScene(id: "64-30 天-指着 Token 峰顶",
                    recent: .init(range: .thirtyDays, hero: .token, preview: .init(hoveredSlot: 18))),
+        PanelScene(id: "65-有用量但活跃为零-曲线是活跃",
+                   recent: .init(hero: .activeTime, noActiveTime: true)),
     ]
 }
 
@@ -636,6 +638,8 @@ struct RecentUsageScene {
     var singleCustomDay = false
     /// The active-time read fails.
     var activityFails = false
+    /// Usage as usual, but the active-time read answers zero.
+    var noActiveTime = false
     /// Limit today's activity to one hourly slot (10:00 has 48m at 1.4×).
     var onlyActiveHour: Int?
     /// Today peaks at its first hour (`RecentUsageFixtures`).
@@ -710,7 +714,7 @@ final class PanelFixture {
                 guard let recent else { throw URLError(.notConnectedToInternet) }
                 try await reads.waitIfHanging()
                 if await reads.activityFails { throw URLError(.timedOut) }
-                return RecentUsageFixtures.activity(for: range, hourly: hourly, empty: reads.empty,
+                return RecentUsageFixtures.activity(for: range, hourly: hourly, empty: reads.empty || recent.noActiveTime,
                                                     peakAtMidnight: reads.peakAtMidnight, onlyActiveHour: recent.onlyActiveHour)
             },
             quotaDefaults: defaults,
