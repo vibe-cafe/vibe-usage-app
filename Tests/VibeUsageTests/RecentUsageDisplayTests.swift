@@ -184,11 +184,14 @@ struct RecentUsageDisplayTests {
                 }
                 let snapshot = UsageDisplaySnapshot(buckets: buckets, dataRange: .days(spread ? 1 : 7),
                                                     now: date("2026-11-27T07:42:00Z"), calendar: calendar)
+                // The sums themselves are exact: bigCost alone would round a binary
+                // 1.4499999999999997 up as well, so the figure cannot tell.
+                #expect(snapshot.total.cost == 1.45, "\(order)")
                 let figures = RecentUsageFigures(total: snapshot.total, activity: nil, units: UsagePanelState())
                 #expect(figures.text(.cost) == "$1.5", "\(order)")
                 #expect(figures.exactText(.cost) == "$1.4500", "\(order)")
                 let slots = snapshot.series.map(\.amount.cost).filter { $0 > 0 }
-                #expect(spread ? slots == order : slots == [snapshot.total.cost], "\(order)")
+                #expect(spread ? slots == order : slots == [1.45], "\(order)")
             }
         }
     }

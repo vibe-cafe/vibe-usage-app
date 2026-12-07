@@ -70,6 +70,30 @@ struct PanelSnapshotTests {
         }
     }
 
+    /// Each figure dims for its own emptiness, read from the drawn ink (#286):
+    /// with usage and zero active time only 「0.0h」 dims, with 活跃 as the
+    /// curve (its plot says 「暂无数据」) as with 费用.
+    @Test(arguments: [RecentUsageMetric.activeTime, .cost])
+    @MainActor func onlyTheEmptyFigureDimsWhateverTheCurve(hero: RecentUsageMetric) async throws {
+        let fixture = PanelFixture(.init(id: "dim-\(hero)", recent: .init(hero: hero, noActiveTime: true)))
+        defer { fixture.tearDown() }
+        try await fixture.prepare()
+        let bitmap = try await recentUsageBitmap(fixture, preview: .init(now: RecentUsageFixtures.now), scale: 2)
+        let top = Int((RecentUsageStripLayout.stripTop + RecentUsageStripLayout.stripNameHeight) * 2)
+        let rows = top..<(top + Int(RecentUsageStripLayout.stripValueHeight * 2))
+        // The darkest ink in each figure's digits: full ink in the light
+        // palette is near black, the dimmed figure (46 %) stays gray.
+        let darkest = RecentUsageMetric.allCases.map { metric -> CGFloat in
+            let left = Int(CGFloat(RecentUsageMetric.allCases.firstIndex(of: metric)!) * RecentUsageStrip.columnStep * 2)
+            let columns = left..<(left + Int(RecentUsageStrip.columnWidth * 2))
+            return columns.flatMap { x in rows.map { y in
+                bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)?.redComponent ?? 1
+            } }.min() ?? 1
+        }
+        let dimmed = darkest.map { $0 > 0.25 }
+        #expect(dimmed == [false, false, false, true], "darkest red per figure: \(darkest)")
+    }
+
     @Test @MainActor func zeroCostCurveStillDrawsItsTimeTicks() async throws {
         let fixture = PanelFixture(.init(id: "zero-cost", recent: .init(range: .thirtyDays, thirtyDaySpend: 0)))
         defer { fixture.tearDown() }
