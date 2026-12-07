@@ -30,10 +30,12 @@ struct AppStateSyncTests {
         let engine = SyncEngine()
         state.runSync = {
             do {
+                // Generous: on a loaded CI runner this one-line shell has taken
+                // 1.8 s, and a timed-out run would cost the test another tick.
                 let output = try await CLIProcessRunner.run(
                     executable: "/bin/sh",
                     arguments: ["-c", "printf 'sync\\n' >> \"$1\"", "fixture-cli", launches.path],
-                    environment: [:], timeout: 2
+                    environment: [:], timeout: 30
                 )
                 return (await engine.interpret(output), SyncEngine.outcome(for: output))
             } catch {
@@ -107,27 +109,33 @@ struct AppStateSyncTests {
     }
 
     private func requireIdle(_ state: AppState) async throws {
-        let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(15)
-        while clock.now < deadline {
-            if state.syncStatus != .syncing { return }
-            try await Task.sleep(for: .milliseconds(10))
+        try await waitUntil("The sync running at reset did not finish before the deadline") {
+            state.syncStatus != .syncing
         }
-        Issue.record("The sync running at reset did not finish before the deadline")
-        throw CancellationError()
     }
 
     private func requireScheduledSuccess(_ state: AppState) async throws {
+        try await waitUntil("No scheduled sync completed before the deadline") {
+            state.syncHistory.records().contains { $0.trigger == .scheduled && $0.result == .success }
+        }
+    }
+
+    /// Polls until `condition` holds. The deadline is an upper bound only: the
+    /// loop returns as soon as the condition holds. It is wide because this
+    /// test shares the runner with the whole parallel suite: on CI the first
+    /// linked phase (a launch sync, then a scheduled one, each a subprocess
+    /// and several main-actor hops) has taken 9.4 s, its first run starting
+    /// 3.5 s after linking. The last check runs after the deadline too, so a
+    /// sync that lands while the main actor is busy past it still counts.
+    private func waitUntil(_ failure: Comment, condition: () -> Bool) async throws {
         let clock = ContinuousClock()
-        // An upper bound only: the loop returns as soon as the sync lands.
-        let deadline = clock.now + .seconds(15)
-        while clock.now < deadline {
-            if state.syncHistory.records().contains(where: { $0.trigger == .scheduled && $0.result == .success }) {
-                return
+        let deadline = clock.now + .seconds(60)
+        while !condition() {
+            guard clock.now < deadline else {
+                Issue.record(failure)
+                throw CancellationError()
             }
             try await Task.sleep(for: .milliseconds(10))
         }
-        Issue.record("No scheduled sync completed before the deadline")
-        throw CancellationError()
     }
 }
