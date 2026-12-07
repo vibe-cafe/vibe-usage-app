@@ -78,20 +78,27 @@ struct PanelSnapshotTests {
         let fixture = PanelFixture(.init(id: "dim-\(hero)", recent: .init(hero: hero, noActiveTime: true)))
         defer { fixture.tearDown() }
         try await fixture.prepare()
-        let bitmap = try await recentUsageBitmap(fixture, preview: .init(now: RecentUsageFixtures.now), scale: 2)
+        var shown: RecentUsageActivityShown?
+        var preview = RecentUsagePreview(now: RecentUsageFixtures.now)
+        preview.onActivityNumbers = { shown = $0 }
+        let bitmap = try await recentUsageBitmap(fixture, preview: preview, scale: 2)
+        #expect(shown?.active == "0.0h")
         let top = Int((RecentUsageStripLayout.stripTop + RecentUsageStripLayout.stripNameHeight) * 2)
         let rows = top..<(top + Int(RecentUsageStripLayout.stripValueHeight * 2))
+        func red(_ x: Int, _ y: Int) -> CGFloat { bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)?.redComponent ?? 1 }
+        // The strip's background, right of 「0.0h」 in the last column.
+        let background = red(bitmap.pixelsWide - 4, rows.lowerBound + rows.count / 2)
         // The darkest ink in each figure's digits: full ink in the light
         // palette is near black, the dimmed figure (46 %) stays gray.
         let darkest = RecentUsageMetric.allCases.map { metric -> CGFloat in
             let left = Int(CGFloat(RecentUsageMetric.allCases.firstIndex(of: metric)!) * RecentUsageStrip.columnStep * 2)
             let columns = left..<(left + Int(RecentUsageStrip.columnWidth * 2))
-            return columns.flatMap { x in rows.map { y in
-                bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)?.redComponent ?? 1
-            } }.min() ?? 1
+            return columns.flatMap { x in rows.map { y in red(x, y) } }.min() ?? 1
         }
+        // Every figure is drawn: a column of background alone would pass for dimmed.
+        #expect(darkest.allSatisfy { $0 < background - 0.1 }, "background \(background), darkest red per figure: \(darkest)")
         let dimmed = darkest.map { $0 > 0.25 }
-        #expect(dimmed == [false, false, false, true], "darkest red per figure: \(darkest)")
+        #expect(dimmed == [false, false, false, true], "background \(background), darkest red per figure: \(darkest)")
     }
 
     @Test @MainActor func zeroCostCurveStillDrawsItsTimeTicks() async throws {
