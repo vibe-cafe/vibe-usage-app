@@ -378,3 +378,23 @@ extension ProviderRateLimit.LiveFailure {
         (error as? URLError)?.code == .timedOut ? .endpointTimedOut : .endpointUnreachable
     }
 }
+
+extension ProviderRateLimit {
+    /// Claude's window rule for a reading kept past a reset (`ClaudeUsageProbe.window`,
+    /// `ClaudeUsageCache.window`): a window whose reset has passed keeps its percentage
+    /// but loses `windowDuration`, so the classic card does not draw a full time bar for
+    /// it. A kept snapshot is not parsed again, so the coordinator applies this itself.
+    mutating func dropWindowLengthsPastReset(now: Date) {
+        func drop(_ window: inout RateLimitWindow) {
+            if let resetsAt = window.resetsAt, !(resetsAt > now) { window.windowDuration = nil }
+        }
+        for keyPath in [\ProviderRateLimit.fiveHour, \.sevenDay, \.sevenDayOpus, \.sevenDaySonnet] {
+            if var window = self[keyPath: keyPath] {
+                drop(&window)
+                self[keyPath: keyPath] = window
+            }
+        }
+        for index in meters.indices { drop(&meters[index].window) }
+        for index in modelScopedMeters.indices { drop(&modelScopedMeters[index].window) }
+    }
+}

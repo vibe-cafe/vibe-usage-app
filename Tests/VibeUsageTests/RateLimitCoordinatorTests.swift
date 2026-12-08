@@ -690,6 +690,88 @@ struct RateLimitCoordinatorTests {
         #expect(state.rateLimits.first?.modelScopedMeters.isEmpty == true)
     }
 
+    /// A Claude reading kept through failed live reads is not parsed again, so a
+    /// window whose reset passed meanwhile loses its length as a fresh parse would
+    /// (vibe-usage-windows#181); otherwise the classic card draws its time bar full.
+    /// The same reading on both sides of its 5h reset; 7d is still running.
+    @Test @MainActor
+    func keptClaudeReadingLosesWindowLengthsOnceTheirResetPassed() async throws {
+        let now = Date()
+        func reading(fiveHourResetsIn seconds: TimeInterval) -> ProviderRateLimit {
+            ProviderRateLimit(
+                provider: .claudeCode,
+                fiveHour: RateLimitWindow(utilization: 64, resetsAt: now.addingTimeInterval(seconds),
+                                          windowDuration: ClaudeUsageProbe.fiveHourDuration),
+                sevenDay: RateLimitWindow(utilization: 31, resetsAt: now.addingTimeInterval(3 * 86_400),
+                                          windowDuration: ClaudeUsageProbe.sevenDayDuration),
+                status: .ok, fetchedAt: now, dataAsOf: now, source: .live)
+        }
+        for (resetsIn, keepsLength) in [(3600.0, true), (-60.0, false)] {
+            let (state, suite) = selectedAppState([.claudeCode])
+            defer { TestPreferences.remove(suite) }
+            // Stored as read before its reset; then every live read fails.
+            var next: ProviderRateLimit? = reading(fiveHourResetsIn: resetsIn)
+            let coordinator = RateLimitCoordinator(appState: state,
+                claudeNonessentialTrafficDisabled: { false },
+                fetchClaudeLive: {
+                    guard let next else { throw ClaudeUsageProbe.ProbeError.timedOut }
+                    return next
+                }, loadClaudeCache: { nil })
+            await coordinator.refreshClaude()
+            next = nil
+            for _ in 0..<2 {
+                await coordinator.refreshClaude()
+                let kept = try #require(state.rateLimits.first { $0.provider == .claudeCode })
+                #expect(kept.liveFailure == .claudeTimedOut)
+                #expect(kept.fiveHour?.utilization == 64)
+                #expect((kept.fiveHour?.windowDuration != nil) == keepsLength)
+                #expect(kept.sevenDay?.windowDuration == ClaudeUsageProbe.sevenDayDuration)
+            }
+        }
+
+        // The rule itself, on one reading at two instants.
+        var shown = reading(fiveHourResetsIn: 3600)
+        shown.modelScopedMeters = [RateLimitMeter(id: "Fable", label: "Fable", window: shown.fiveHour!)]
+        var before = shown
+        before.dropWindowLengthsPastReset(now: now.addingTimeInterval(3540))
+        #expect(before == shown)
+        var after = shown
+        after.dropWindowLengthsPastReset(now: now.addingTimeInterval(3660))
+        #expect(after.fiveHour == RateLimitWindow(utilization: 64, resetsAt: now.addingTimeInterval(3600), windowDuration: nil))
+        #expect(after.modelScopedMeters.first?.window.windowDuration == nil)
+        #expect(after.sevenDay == shown.sevenDay)
+    }
+
+    /// The cache paint keeps the card's newer classic windows when the cache is
+    /// older; those are not parsed again either.
+    @Test @MainActor
+    func olderCachePaintDropsTheKeptWindowLengthPastItsReset() async throws {
+        let (state, suite) = selectedAppState([.claudeCode])
+        defer { TestPreferences.remove(suite) }
+        let now = Date()
+        let live = ProviderRateLimit(
+            provider: .claudeCode,
+            fiveHour: RateLimitWindow(utilization: 64, resetsAt: now.addingTimeInterval(-60),
+                                      windowDuration: ClaudeUsageProbe.fiveHourDuration),
+            status: .ok, fetchedAt: now, dataAsOf: now, source: .live)
+        let older = ProviderRateLimit(provider: .claudeCode, sevenDay: RateLimitWindow(utilization: 20),
+                                      status: .ok, fetchedAt: now, dataAsOf: now.addingTimeInterval(-600), source: .cache)
+        var cache: ProviderRateLimit?
+        var duringProbe: ProviderRateLimit?
+        let coordinator = RateLimitCoordinator(appState: state,
+            claudeNonessentialTrafficDisabled: { false },
+            fetchClaudeLive: {
+                duringProbe = state.rateLimits.first { $0.provider == .claudeCode }
+                return live
+            }, loadClaudeCache: { cache })
+        await coordinator.refreshClaude()
+        cache = older
+        await coordinator.refreshClaude()
+        #expect(duringProbe?.source == .live)
+        #expect(duringProbe?.fiveHour?.utilization == 64)
+        #expect(duringProbe?.fiveHour?.windowDuration == nil)
+    }
+
     @Test @MainActor
     func liveLimitsReplacePreviousModelsEvenWhenTheyContainNoModelRows() async throws {
         let (state, suite) = selectedAppState([.claudeCode])

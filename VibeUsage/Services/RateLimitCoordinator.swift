@@ -399,6 +399,8 @@ final class RateLimitCoordinator {
             current.modelScopedMeters = []
             current.hasClaudeLimits = false
         }
+        // The kept classic windows are not parsed again either.
+        current.dropWindowLengthsPastReset(now: Date())
         if current != original { upsert(current) }
     }
 
@@ -909,11 +911,14 @@ final class RateLimitCoordinator {
     ) {
         guard let reason,
               var current = currentSnapshot(provider),
-              current.status == .ok,
-              current.liveFailure != reason
+              current.status == .ok
         else { return }
+        let original = current
         current.liveFailure = reason
-        upsert(current)
+        // A kept Claude reading is not parsed again: a window whose reset passed
+        // while live reads kept failing loses its length here (vibe-usage-windows#181).
+        if provider == .claudeCode { current.dropWindowLengthsPastReset(now: Date()) }
+        if current != original { upsert(current) }
     }
 
     /// A cache paint replaces the numbers and their source, not the verdict on
