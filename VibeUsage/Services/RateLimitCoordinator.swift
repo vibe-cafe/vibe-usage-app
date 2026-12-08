@@ -44,6 +44,7 @@ final class RateLimitCoordinator {
     private let readCodexFallback: @MainActor () async -> ProviderRateLimit
     private let fetchClaudeLive: @MainActor () async throws -> ProviderRateLimit
     private let loadClaudeCache: @MainActor () async -> ProviderRateLimit?
+    private let loadClaudeSignedInAccount: @MainActor () async -> ClaudeQuotaAccountScope?
     private let claudeNonessentialTrafficDisabled: @MainActor () async -> Bool
     private let loadClaudeDesktopRecord: @MainActor () async -> ProviderRateLimit?
     private let fetchOpenCodeGoLive: @MainActor () async throws -> ProviderRateLimit
@@ -78,6 +79,11 @@ final class RateLimitCoordinator {
         loadClaudeCache: @escaping @MainActor () async -> ProviderRateLimit? = {
             await RateLimitCoordinator.loadClaudeDiskSnapshot()
         },
+        loadClaudeSignedInAccount: @escaping @MainActor () async -> ClaudeQuotaAccountScope? = {
+            await Task.detached(priority: .userInitiated) {
+                ClaudeUsageCache.signedInAccount()
+            }.value
+        },
         fetchOpenCodeGoLive: @escaping @MainActor () async throws -> ProviderRateLimit = {
             try await OpenCodeGoUsageAPI.fetch()
         },
@@ -97,6 +103,7 @@ final class RateLimitCoordinator {
         self.readCodexFallback = readCodexFallback
         self.fetchClaudeLive = fetchClaudeLive
         self.loadClaudeCache = loadClaudeCache
+        self.loadClaudeSignedInAccount = loadClaudeSignedInAccount
         self.claudeNonessentialTrafficDisabled = claudeNonessentialTrafficDisabled
         self.loadClaudeDesktopRecord = loadClaudeDesktopRecord
         self.fetchOpenCodeGoLive = fetchOpenCodeGoLive
@@ -340,10 +347,27 @@ final class RateLimitCoordinator {
                 // Keep whatever cache painted, now marked with the reason; with
                 // no cache, absence stays quiet (no retry) while a concrete
                 // failure remains retryable — both name the fixed reason.
-                debugLog("[rate-limit] claude probe failed (\(error)) — keeping cached snapshot")
-                if currentSnapshot(.claudeCode)?.status == .ok {
+                // Numbers known to be another account's are not kept: Claude Code
+                // now signed in to someone else (both accounts known and different;
+                // vibe-usage-windows#181). Then the same rule as an empty card: the
+                // cache this refresh read, unless it is known to be another account's.
+                let current = currentSnapshot(.claudeCode)
+                let signedIn = current?.claudeAccountScope == nil ? nil : await loadClaudeSignedInAccount()
+                guard !Task.isCancelled, appState.claudeRateLimitEnabled else { return }
+                func otherAccount(_ snapshot: ProviderRateLimit) -> Bool {
+                    guard let shown = snapshot.claudeAccountScope, let signedIn else { return false }
+                    return shown != signedIn
+                }
+                if let current, current.status == .ok, !otherAccount(current) {
+                    debugLog("[rate-limit] claude probe failed (\(error)) — keeping the shown snapshot")
                     markLiveFailure(reason, on: .claudeCode)
+                } else if current?.status == .ok, var replacement = cached, replacement.status == .ok,
+                          !otherAccount(replacement) {
+                    debugLog("[rate-limit] claude probe failed (\(error)) — another account's numbers replaced by the cache")
+                    replacement.liveFailure = reason
+                    upsert(replacement)
                 } else {
+                    debugLog("[rate-limit] claude probe failed (\(error)) — no numbers kept")
                     let status: ProviderRateLimit.Status = failure == .absent
                         ? .noData
                         : .retryableError

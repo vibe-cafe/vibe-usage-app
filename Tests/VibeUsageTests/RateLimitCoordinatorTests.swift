@@ -628,6 +628,7 @@ struct RateLimitCoordinatorTests {
         defer { TestPreferences.remove(suite) }
         var nextLive: ProviderRateLimit? = live
         var cache: ProviderRateLimit?
+        var signedIn: ClaudeQuotaAccountScope?
         var duringProbe: ProviderRateLimit?
         let coordinator = RateLimitCoordinator(appState: state,
             claudeNonessentialTrafficDisabled: { false },
@@ -635,7 +636,7 @@ struct RateLimitCoordinatorTests {
                 duringProbe = state.rateLimits.first { $0.provider == .claudeCode }
                 guard let nextLive else { throw ClaudeUsageProbe.ProbeError.timedOut }
                 return nextLive
-            }, loadClaudeCache: { cache })
+            }, loadClaudeCache: { cache }, loadClaudeSignedInAccount: { signedIn })
         func cached(_ account: String?, at time: Date, limits: [[String: Any]]? = nil) throws -> ProviderRateLimit {
             var profile = ["accountUuid": "id", "organizationName": ""]
             profile["emailAddress"] = account
@@ -658,12 +659,18 @@ struct RateLimitCoordinatorTests {
                 await coordinator.refreshClaude()
                 nextLive = nil
                 cache = try cached(account, at: now.addingTimeInterval(-age))
+                // The same file says who is signed in (vibe-usage-windows#181).
+                signedIn = ClaudeUsageCache.signedInAccount(from: dir.appendingPathComponent("cache.json"))
                 await coordinator.refreshClaude()
                 let expected = account == "a@example.invalid" ? ["Fable"] : []
                 #expect(duringProbe?.modelScopedMeters.map(\.label) == expected)
                 #expect(duringProbe?.sevenDay?.utilization == (age < 60 ? 55 : 42))
                 #expect(state.rateLimits.first?.modelScopedMeters.map(\.label) == expected)
                 #expect(state.rateLimits.first?.liveFailure == .claudeTimedOut)
+                // Signed in to B now: A's older live 42 % is not kept, B's own cache shows.
+                let switched = account == "b@example.invalid"
+                #expect(state.rateLimits.first?.sevenDay?.utilization == (switched || age < 60 ? 55 : 42))
+                #expect(state.rateLimits.first?.source == (switched || age < 60 ? .cache : .live))
             }
         }
 
@@ -688,6 +695,74 @@ struct RateLimitCoordinatorTests {
         await coordinator.refreshClaude()
         #expect(duringProbe?.modelScopedMeters.isEmpty == true)
         #expect(state.rateLimits.first?.modelScopedMeters.isEmpty == true)
+    }
+
+    /// vibe-usage-windows#181: after Claude Code switched to another account,
+    /// a failed first read does not keep the previous account's numbers or
+    /// plan. Only clear evidence counts: both accounts known and different.
+    @Test @MainActor
+    func failedReadDoesNotKeepAnotherAccountsNumbers() async throws {
+        let now = Date()
+        let a = ClaudeQuotaAccountScope(email: "a@example.invalid", organization: nil)
+        let b = ClaudeQuotaAccountScope(email: "b@example.invalid", organization: nil)
+        func reading(_ account: ClaudeQuotaAccountScope?, sevenDay: Double, at time: Date,
+                     cached: Bool = false) throws -> ProviderRateLimit {
+            var result = try #require(ClaudeUsageProbe.parse(
+                ["subscription_type": "pro", "rate_limits": ["seven_day": ["utilization": sevenDay]]], now: time))
+            result.claudeAccountScope = account
+            if cached {
+                result.source = .cache
+                result.planLabel = nil
+            }
+            return result
+        }
+        // B's own cache, written before A's live reading.
+        let bCache = try reading(b, sevenDay: 23, at: now.addingTimeInterval(-600), cached: true)
+        func afterFailure(shown: ClaudeQuotaAccountScope?, signedIn: ClaudeQuotaAccountScope?,
+                          cache: ProviderRateLimit?) async throws -> ProviderRateLimit? {
+            let (state, suite) = selectedAppState([.claudeCode])
+            defer { TestPreferences.remove(suite) }
+            var next: ProviderRateLimit? = try reading(shown, sevenDay: 70, at: now)
+            var disk: ProviderRateLimit?
+            let coordinator = RateLimitCoordinator(appState: state,
+                claudeNonessentialTrafficDisabled: { false },
+                fetchClaudeLive: {
+                    guard let next else { throw ClaudeUsageProbe.ProbeError.timedOut }
+                    return next
+                }, loadClaudeCache: { disk }, loadClaudeSignedInAccount: { signedIn })
+            await coordinator.refreshClaude()
+            next = nil
+            disk = cache
+            await coordinator.refreshClaude()
+            return state.rateLimits.first { $0.provider == .claudeCode }
+        }
+
+        // A's reading, signed in to B, A's cache refused by its account check.
+        let switchedRead = try await afterFailure(shown: a, signedIn: b, cache: nil)
+        let switched = try #require(switchedRead)
+        #expect(switched.status == .retryableError)
+        #expect(switched.sevenDay == nil && switched.planLabel == nil)
+        #expect(switched.liveFailure == .claudeTimedOut)
+
+        // A cache still marked as A's is not shown either.
+        let aCache = try reading(a, sevenDay: 47, at: now.addingTimeInterval(-600), cached: true)
+        let staleRead = try await afterFailure(shown: a, signedIn: b, cache: aCache)
+        let stale = try #require(staleRead)
+        #expect(stale.status == .retryableError && stale.sevenDay == nil && stale.planLabel == nil)
+
+        // B's own cache takes over, even though it is older than A's reading.
+        let bRead = try await afterFailure(shown: a, signedIn: b, cache: bCache)
+        let bShown = try #require(bRead)
+        #expect(bShown.source == .cache && bShown.sevenDay?.utilization == 23 && bShown.planLabel == nil)
+        #expect(bShown.claudeAccountScope == b && bShown.liveFailure == .claudeTimedOut)
+
+        // Still A, or either account unknown: the newer live numbers stay.
+        for (shown, signedIn) in [(a, a), (a, nil), (nil, b)] {
+            let keptRead = try await afterFailure(shown: shown, signedIn: signedIn, cache: nil)
+            let kept = try #require(keptRead)
+            #expect(kept.source == .live && kept.sevenDay?.utilization == 70 && kept.planLabel == "Pro")
+            #expect(kept.liveFailure == .claudeTimedOut)
+        }
     }
 
     /// A Claude reading kept through failed live reads is not parsed again, so a

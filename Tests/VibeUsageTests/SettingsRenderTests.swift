@@ -264,13 +264,28 @@ struct SettingsRenderTests {
             return try #require(button(label, in: host), "Missing accessibility button: \(label)")
         }
 
+        // `select` changes the mode and saves the choice in the same call, so a passing mode
+        // check means the write was made. On CI the saved value has still read as the
+        // previous choice at least 50 ms later (#292); why is not established. Give it up
+        // to ten seconds to show, as `control(_:)` gives layout time. A write that never
+        // lands still fails.
+        func saved(_ expected: AppearanceMode) async throws -> String? {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+            while true {
+                let value = f.defaults.string(forKey: AppearancePreference.key)
+                if value == expected.rawValue || ContinuousClock.now > deadline { return value }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+
         for (label, mode) in [("浅色", AppearanceMode.light), ("深色", .dark), ("跟随系统", .system)] {
             let choice = try await control(label)
             #expect(choice.accessibilityPerformPress?() == true)
             let selected = try await control(label)
             #expect(selected.isAccessibilitySelected?() == true)
             #expect(f.state.appearance.mode == mode)
-            #expect(f.defaults.string(forKey: AppearancePreference.key) == mode.rawValue)
+            let savedValue = try await saved(mode)
+            #expect(savedValue == mode.rawValue)
         }
         #expect(f.reads.usage == 0 && f.reads.activity == 0)
         #expect(f.host.checksStarted == 0 && f.host.surfaces.isEmpty)

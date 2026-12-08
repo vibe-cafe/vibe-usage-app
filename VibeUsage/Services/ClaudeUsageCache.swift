@@ -71,9 +71,7 @@ enum ClaudeUsageCache {
             provider: .claudeCode,
             modelScopedMeters: ClaudeUsageProbe.modelScopedMeters(utilization["limits"]),
             hasClaudeLimits: utilization["limits"] != nil,
-            claudeAccountScope: verified ? ClaudeQuotaAccountScope(
-                email: profile?["emailAddress"] as? String, organization: profile?["organizationName"] as? String
-            ) : nil,
+            claudeAccountScope: verified ? accountScope(profile) : nil,
             fiveHour: fiveHour,
             sevenDay: sevenDay,
             sevenDayOpus: opus,
@@ -85,6 +83,22 @@ enum ClaudeUsageCache {
             dataAsOf: fetchedAt,
             source: .cache
         )
+    }
+
+    /// Who Claude Code is signed in to now, from the same file as its cache
+    /// (`oauthAccount`), as the process-local scope the probe's `initialize`
+    /// reply is compared with. Nil when the file names no email.
+    static func signedInAccount(from url: URL = configFileURL) -> ClaudeQuotaAccountScope? {
+        guard let data = try? Data(contentsOf: url),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        return accountScope(root["oauthAccount"] as? [String: Any])
+    }
+
+    /// The `oauthAccount` email and organization as the probe's account scope.
+    private static func accountScope(_ profile: [String: Any]?) -> ClaudeQuotaAccountScope? {
+        ClaudeQuotaAccountScope(
+            email: profile?["emailAddress"] as? String, organization: profile?["organizationName"] as? String)
     }
 
     /// `~/.claude.json`, or `$CLAUDE_CONFIG_DIR/.claude.json` when the user has
