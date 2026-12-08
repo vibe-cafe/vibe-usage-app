@@ -616,9 +616,9 @@ private extension ModernTheme {
 }
 
 enum DetailsFormat {
-    /// A figure of the card's metric. Token figures all take the unit of the
-    /// card's total, so one card reads in one unit (135a: 0.7M under 62.2M);
-    /// cost keeps the app's format.
+    /// A figure of the card's metric. Token figures all take the unit and
+    /// the decimals of the card's total, so one card reads in one unit
+    /// (135a: 0.7M under 62.2M); cost keeps the app's format.
     static func value(_ value: Double, _ metric: MetricMode, cardTotal: Double) -> String {
         switch metric {
         case .tokens: tokens(value, unit: TokenUnit(total: cardTotal))
@@ -629,6 +629,11 @@ enum DetailsFormat {
     struct TokenUnit {
         let divisor: Double
         let suffix: String
+        /// Two when the total reads under 10 of its unit, one otherwise, so
+        /// a step of the last digit stays within 1% of the card, as fine as
+        /// the share column (#298: 1.05B, 0.92B, 0.06B rather than 1.1B,
+        /// 0.9B, 0.1B).
+        let decimals: Int
 
         /// K, M or B by the total; nil below a thousand. A total that would
         /// read 1000 of a unit takes the next one.
@@ -639,16 +644,21 @@ enum DetailsFormat {
             case 999.5...: (divisor, suffix) = (1e3, "K")
             default: return nil
             }
+            decimals = total / divisor < 9.995 ? 2 : 1
         }
     }
 
-    /// One decimal, none from 100 up (135b: 104M, 98.8M, 1.0M). A value too
-    /// small for the card's unit reads as present rather than as zero.
+    /// The unit's decimals, none from 100 up (135b: 104M, 98.8M, 1.0M). A
+    /// value too small for the last digit reads as present rather than as
+    /// zero (<0.1M, <0.01B): about half a percent of the card at most.
     static func tokens(_ value: Double, unit: TokenUnit?) -> String {
         guard let unit else { return "\(Int(value.rounded()))" }
         let scaled = value / unit.divisor
-        if value > 0 && scaled < 0.05 { return "<0.1" + unit.suffix }
-        return String(format: scaled >= 99.95 ? "%.0f" : "%.1f", scaled) + unit.suffix
+        let step = unit.decimals == 2 ? 0.01 : 0.1
+        if value > 0 && scaled < step / 2 {
+            return "<" + String(format: "%.\(unit.decimals)f", step) + unit.suffix
+        }
+        return String(format: "%.\(scaled >= 99.95 ? 0 : unit.decimals)f", scaled) + unit.suffix
     }
 
     /// The ring's center: the card's total, with cost on 近期消耗's

@@ -15,6 +15,9 @@ enum PanelUsage {
     case longNames
     /// Fifteen models on seven tools and four Macs.
     case many
+    /// #298's model card: 1.05B, GPT-6.2 Sol 924M (88%), Astra 63M (6%),
+    /// DeepSeek 31.5M (3%) and four more of 31.5M together (3%).
+    case billion
     /// A period without usage.
     case none
     /// Today's split (135a) with the costs scaled to this total: large
@@ -75,6 +78,16 @@ enum PanelUsage {
                 return Line(source: sources[index % sources.count], model: model, host: hosts[index % hosts.count],
                             millions: millions, cost: millions * 0.6)
             }
+        case .billion:
+            return [
+                Line(source: "codex", model: "gpt-6.2-sol", host: "MacBook-Pro", millions: 924, cost: 520),
+                Line(source: "codex", model: "gpt-6.2-astra", host: "MacBook-Pro", millions: 63, cost: 41),
+                Line(source: "opencode", model: "deepseek-v4", host: "Mac-Studio", millions: 31.5, cost: 6.30),
+                Line(source: "kimi-code", model: "kimi-k3", host: "Mac-Studio", millions: 12, cost: 3.60),
+                Line(source: "zcode", model: "glm-5.1", host: "Mac-mini", millions: 9.5, cost: 2.40),
+                Line(source: "opencode", model: "qwen4-coder", host: "Mac-mini", millions: 6, cost: 1.20),
+                Line(source: "opencode", model: "minimax-m3", host: "Mac-Studio", millions: 4, cost: 0.80),
+            ]
         case .none:
             return []
         case .spend(let total):

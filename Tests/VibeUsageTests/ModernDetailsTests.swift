@@ -247,8 +247,9 @@ struct ModernDetailsTests {
         // A sliver of a large card still reads as present.
         #expect(tokens(20_000, of: 65_500_000) == "<0.1M")
         // Other totals pick their own unit; under a thousand is a plain count.
-        #expect(tokens(1_500_000_000, of: 2_100_000_000) == "1.5B")
-        #expect(tokens(999_600, of: 999_600) == "1.0M")
+        #expect(tokens(1_500_000_000, of: 21_000_000_000) == "1.5B")
+        #expect(tokens(1_500_000_000, of: 2_100_000_000) == "1.50B")
+        #expect(tokens(999_600, of: 999_600) == "1.00M")
         #expect(tokens(48_000, of: 120_000) == "48.0K")
         #expect(tokens(850, of: 850) == "850")
         #expect(tokens(0, of: 0) == "0")
@@ -256,6 +257,61 @@ struct ModernDetailsTests {
         #expect(DetailsFormat.value(41.2, .cost, cardTotal: 41.2) == "$41.20")
         // The app's general formatter is unchanged.
         #expect(Formatters.formatNumber(700_000) == "700.0K")
+    }
+
+    @Test
+    func aCardUnderTenOfItsUnitReadsToTheHundredth() {
+        func tokens(_ value: Double, of total: Double) -> String {
+            DetailsFormat.value(value, .tokens, cardTotal: total)
+        }
+        // #298: 1.05B of models read 1.1B / 0.9B / 0.1B / <0.1B / <0.1B
+        // beside 88% / 6% / 3% / 3%.
+        let total = 1_050_000_000.0
+        #expect(DetailsFormat.center(total, .tokens) == "1.05B")
+        #expect([924_000_000, 63_000_000, 31_500_000, 31_500_000].map { tokens($0, of: total) }
+            == ["0.92B", "0.06B", "0.03B", "0.03B"])
+        // B: a total that rounds to 1000M opens it; two decimals under 10B,
+        // one from there, none for a figure from 100B up.
+        #expect(DetailsFormat.center(999_499_999, .tokens) == "999M")
+        #expect(DetailsFormat.center(999_500_000, .tokens) == "1.00B")
+        #expect(DetailsFormat.center(9_994_000_000, .tokens) == "9.99B")
+        #expect(DetailsFormat.center(9_995_000_000, .tokens) == "10.0B")
+        #expect(DetailsFormat.center(120_000_000_000, .tokens) == "120B")
+        #expect(tokens(4_000_000, of: total) == "<0.01B")
+        #expect(tokens(6_000_000, of: total) == "0.01B")
+        #expect(tokens(31_500_000, of: 12_000_000_000) == "<0.1B")
+        #expect(tokens(924_000_000, of: 12_000_000_000) == "0.9B")
+        #expect(tokens(31_500_000, of: 120_000_000_000) == "<0.1B")
+        // M and K the same way.
+        #expect(DetailsFormat.center(2_500_000, .tokens) == "2.50M")
+        #expect(tokens(1_234_567, of: 2_500_000) == "1.23M")
+        #expect(tokens(4_000, of: 2_500_000) == "<0.01M")
+        #expect(DetailsFormat.center(9_994_000, .tokens) == "9.99M")
+        #expect(DetailsFormat.center(9_996_000, .tokens) == "10.0M")
+        #expect(DetailsFormat.center(999, .tokens) == "999")
+        #expect(DetailsFormat.center(999.5, .tokens) == "1.00K")
+        #expect(tokens(4, of: 5_000) == "<0.01K")
+        #expect(tokens(1_234, of: 5_000) == "1.23K")
+    }
+
+    @Test
+    func everyFigureAgreesWithItsShareWithinAPoint() {
+        func number(_ text: String) -> Double { Double(text.filter { $0.isNumber || $0 == "." })! }
+        let totals: [Double] = [
+            1_000, 5_000, 9_994, 10_000, 120_000, 999_500, 2_500_000, 9_994_000, 9_996_000, 65_500_000,
+            104_000_000, 999_400_000, 999_500_000, 1_050_000_000, 9_994_000_000, 9_996_000_000,
+            12_000_000_000, 120_000_000_000,
+        ]
+        for total in totals {
+            let center = number(DetailsFormat.center(total, .tokens))
+            // From 1% to the whole card, by half a percent.
+            for step in 2...200 {
+                let share = Double(step) / 200
+                let text = DetailsFormat.value(total * share, .tokens, cardTotal: total)
+                #expect(!text.hasPrefix("<"), "\(text) of \(total)")
+                #expect(abs(number(text) / center - share) <= 0.01, "\(text) of \(total)")
+            }
+        }
     }
 
     @Test

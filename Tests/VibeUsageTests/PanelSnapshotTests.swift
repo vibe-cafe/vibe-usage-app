@@ -413,6 +413,8 @@ struct PanelSnapshotTests {
             Crop(id: "135-cost-6", usage: .spend(123_456.78), distributionMetric: .cost),
             Crop(id: "135-cost-7", usage: .spend(1_234_567.89), distributionMetric: .cost),
             Crop(id: "135-cost-empty", usage: PanelUsage.none, distributionMetric: .cost),
+            // A card over a billion Token: every figure to the hundredth (#298).
+            Crop(id: "298-billion", usage: .billion),
         ]
         let wanted = ProcessInfo.processInfo.environment["VIBE_USAGE_RENDER_SCENES"]
             .map { Set($0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }) }
