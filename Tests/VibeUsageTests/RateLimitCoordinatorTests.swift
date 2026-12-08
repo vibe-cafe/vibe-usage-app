@@ -660,7 +660,7 @@ struct RateLimitCoordinatorTests {
                 nextLive = nil
                 cache = try cached(account, at: now.addingTimeInterval(-age))
                 // The same file says who is signed in (vibe-usage-windows#181).
-                signedIn = ClaudeQuotaAccountScope(email: account, organization: "")
+                signedIn = ClaudeUsageCache.signedInAccount(from: dir.appendingPathComponent("cache.json"))
                 await coordinator.refreshClaude()
                 let expected = account == "a@example.invalid" ? ["Fable"] : []
                 #expect(duringProbe?.modelScopedMeters.map(\.label) == expected)
@@ -743,6 +743,12 @@ struct RateLimitCoordinatorTests {
         #expect(switched.status == .retryableError)
         #expect(switched.sevenDay == nil && switched.planLabel == nil)
         #expect(switched.liveFailure == .claudeTimedOut)
+
+        // A cache still marked as A's is not shown either.
+        let aCache = try reading(a, sevenDay: 47, at: now.addingTimeInterval(-600), cached: true)
+        let staleRead = try await afterFailure(shown: a, signedIn: b, cache: aCache)
+        let stale = try #require(staleRead)
+        #expect(stale.status == .retryableError && stale.sevenDay == nil && stale.planLabel == nil)
 
         // B's own cache takes over, even though it is older than A's reading.
         let bRead = try await afterFailure(shown: a, signedIn: b, cache: bCache)
