@@ -264,12 +264,13 @@ struct SettingsRenderTests {
             return try #require(button(label, in: host), "Missing accessibility button: \(label)")
         }
 
-        // `select` writes through the preference's own UserDefaults instance in the same
-        // call that changes the mode. The test reads the domain through a fresh instance,
-        // which on a loaded runner has returned the previous choice for a moment (#292):
-        // give the saved value up to two seconds to show, as `control(_:)` gives layout.
+        // `select` changes the mode and saves the choice in the same call, so a passing mode
+        // check means the write was made. On CI the saved value has still read as the
+        // previous choice at least 50 ms later (#292); why is not established. Give it up
+        // to ten seconds to show, as `control(_:)` gives layout time. A write that never
+        // lands still fails.
         func saved(_ expected: AppearanceMode) async throws -> String? {
-            let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
             while true {
                 let value = f.defaults.string(forKey: AppearancePreference.key)
                 if value == expected.rawValue || ContinuousClock.now > deadline { return value }
