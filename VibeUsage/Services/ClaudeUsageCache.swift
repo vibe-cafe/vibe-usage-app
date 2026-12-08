@@ -87,6 +87,18 @@ enum ClaudeUsageCache {
         )
     }
 
+    /// Who Claude Code is signed in to now, from the same file as its cache
+    /// (`oauthAccount`), as the process-local scope the probe's `initialize`
+    /// reply is compared with. Nil when the file names no email.
+    static func signedInAccount(from url: URL = configFileURL) -> ClaudeQuotaAccountScope? {
+        guard let data = try? Data(contentsOf: url),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let profile = root["oauthAccount"] as? [String: Any]
+        else { return nil }
+        return ClaudeQuotaAccountScope(
+            email: profile["emailAddress"] as? String, organization: profile["organizationName"] as? String)
+    }
+
     /// `~/.claude.json`, or `$CLAUDE_CONFIG_DIR/.claude.json` when the user has
     /// relocated their Claude profile (same rule Claude Code applies).
     static var configFileURL: URL {
