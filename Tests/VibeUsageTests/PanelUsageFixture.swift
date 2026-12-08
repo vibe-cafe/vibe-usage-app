@@ -16,7 +16,8 @@ enum PanelUsage {
     /// Fifteen models on seven tools and four Macs.
     case many
     /// #298's model card: 1.05B, GPT-6.2 Sol 924M (88%), Astra 63M (6%),
-    /// DeepSeek 31.5M (3%) and four more of 31.5M together (3%).
+    /// DeepSeek 31.5M (3%) and four more of 31.5M together (3%); ZCode's 4M
+    /// reads 「<0.01B」 in the tool card.
     case billion
     /// A period without usage.
     case none
@@ -84,9 +85,9 @@ enum PanelUsage {
                 Line(source: "codex", model: "gpt-6.2-astra", host: "MacBook-Pro", millions: 63, cost: 41),
                 Line(source: "opencode", model: "deepseek-v4", host: "Mac-Studio", millions: 31.5, cost: 6.30),
                 Line(source: "kimi-code", model: "kimi-k3", host: "Mac-Studio", millions: 12, cost: 3.60),
-                Line(source: "zcode", model: "glm-5.1", host: "Mac-mini", millions: 9.5, cost: 2.40),
+                Line(source: "zcode", model: "glm-5.1", host: "Mac-mini", millions: 4, cost: 0.80),
                 Line(source: "opencode", model: "qwen4-coder", host: "Mac-mini", millions: 6, cost: 1.20),
-                Line(source: "opencode", model: "minimax-m3", host: "Mac-Studio", millions: 4, cost: 0.80),
+                Line(source: "opencode", model: "minimax-m3", host: "Mac-Studio", millions: 9.5, cost: 2.40),
             ]
         case .none:
             return []
