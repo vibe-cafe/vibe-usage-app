@@ -264,13 +264,27 @@ struct SettingsRenderTests {
             return try #require(button(label, in: host), "Missing accessibility button: \(label)")
         }
 
+        // `select` writes through the preference's own UserDefaults instance in the same
+        // call that changes the mode. The test reads the domain through a fresh instance,
+        // which on a loaded runner has returned the previous choice for a moment (#292):
+        // give the saved value up to two seconds to show, as `control(_:)` gives layout.
+        func saved(_ expected: AppearanceMode) async throws -> String? {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+            while true {
+                let value = f.defaults.string(forKey: AppearancePreference.key)
+                if value == expected.rawValue || ContinuousClock.now > deadline { return value }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+
         for (label, mode) in [("浅色", AppearanceMode.light), ("深色", .dark), ("跟随系统", .system)] {
             let choice = try await control(label)
             #expect(choice.accessibilityPerformPress?() == true)
             let selected = try await control(label)
             #expect(selected.isAccessibilitySelected?() == true)
             #expect(f.state.appearance.mode == mode)
-            #expect(f.defaults.string(forKey: AppearancePreference.key) == mode.rawValue)
+            let savedValue = try await saved(mode)
+            #expect(savedValue == mode.rawValue)
         }
         #expect(f.reads.usage == 0 && f.reads.activity == 0)
         #expect(f.host.checksStarted == 0 && f.host.surfaces.isEmpty)
