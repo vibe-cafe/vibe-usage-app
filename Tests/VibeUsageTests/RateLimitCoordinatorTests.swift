@@ -742,6 +742,34 @@ struct RateLimitCoordinatorTests {
         #expect(after.sevenDay == shown.sevenDay)
     }
 
+    /// The failure branch applies the rule itself, also when the reason repeats: a
+    /// card that already shows this reason with a 5h past its reset (as when the
+    /// reset passes between the paint and the probe's answer) loses that length.
+    @Test @MainActor
+    func repeatedFailureStillDropsAKeptLengthPastItsReset() async throws {
+        let (state, suite) = selectedAppState([.claudeCode])
+        defer { TestPreferences.remove(suite) }
+        let now = Date()
+        var shown = ProviderRateLimit(
+            provider: .claudeCode,
+            fiveHour: RateLimitWindow(utilization: 64, resetsAt: now.addingTimeInterval(-60),
+                                      windowDuration: ClaudeUsageProbe.fiveHourDuration),
+            status: .ok, fetchedAt: now, dataAsOf: now, source: .live)
+        shown.liveFailure = .claudeTimedOut
+        let coordinator = RateLimitCoordinator(appState: state,
+            claudeNonessentialTrafficDisabled: { false },
+            fetchClaudeLive: {
+                // After the paint: the card as it stood when the reset passed.
+                state.rateLimits = [shown]
+                throw ClaudeUsageProbe.ProbeError.timedOut
+            }, loadClaudeCache: { nil })
+        await coordinator.refreshClaude()
+        let kept = try #require(state.rateLimits.first { $0.provider == .claudeCode })
+        #expect(kept.liveFailure == .claudeTimedOut)
+        #expect(kept.fiveHour?.utilization == 64)
+        #expect(kept.fiveHour?.windowDuration == nil)
+    }
+
     /// The cache paint keeps the card's newer classic windows when the cache is
     /// older; those are not parsed again either.
     @Test @MainActor
