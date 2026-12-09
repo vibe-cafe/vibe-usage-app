@@ -34,7 +34,6 @@ struct RecentUsageStripValues: Equatable {
     var active: String?
     var work: String?
     var amounts: [RecentUsageMetric: Double] = [:]
-    var costRoll = 0
     var selection = RecentUsageRowSelection()
     var hero: RecentUsageMetric
     /// The curve has nothing to draw (「暂无数据」, no exact value to hover).
@@ -214,13 +213,16 @@ struct RecentUsageStripCell: View {
             Group {
                 if let text = numbers.value(metric) {
                     let amount = numbers.amounts[metric]
+                    // One rule for all four figures (#153, #157), whichever curve is shown:
+                    // roll when a new period or filter first shows another text in this
+                    // panel. Opening, an account change, Reduce Motion, a sync, a curve or
+                    // unit click replace the text directly.
                     let roll = numbers.selection.animates && previousSelection != numbers.selection &&
                         previousSelection?.presentation == numbers.selection.presentation &&
                         previousText != nil && previousText != text && !numbers.faded
                     RecentUsageStripNumber(parts: RecentUsageNumber.parts(text), size: size, isMuted: muted,
                                            row: .metric(metric))
-                        .recentUsageRoll(amount: amount, trigger: metric == .cost ? String(numbers.costRoll) : text,
-                                         animated: metric == .cost || roll)
+                        .recentUsageRoll(amount: amount, trigger: text, animated: roll)
                         .onChange(of: numbers, initial: true) { _, latest in
                             if !latest.faded {
                                 previousText = text
