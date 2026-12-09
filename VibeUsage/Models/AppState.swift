@@ -231,6 +231,35 @@ final class AppState {
     /// "cannot resolve" behaviour the app has always had.
     private(set) var usageNames: UsageNames?
 
+    /// The year-end review switch from the latest successful usage answer of
+    /// this account (any period, prefetches included; never a cached answer
+    /// shown again, which could bring back a switch the server has since
+    /// turned off); nil from an older server or a malformed value.
+    var yearReview: YearReview?
+
+    /// The entry the new panel's header and the status item's menu show:
+    /// only while the server says so and an account is linked.
+    var yearReviewEntry: YearReviewEntry? {
+        .make(yearReview, isConfigured: isConfigured, server: usageServer)
+    }
+
+    /// Opens a page in the default browser (the system routes it); tests record it.
+    @ObservationIgnored var openURL: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
+
+    /// Reads the shared config first (a local file, no request): when the CLI
+    /// has moved it to another account or server, that clears the entry and
+    /// nothing opens, rather than the previous server's page.
+    func openYearReview() {
+        reloadConfig()
+        if let entry = yearReviewEntry { openURL(entry.url) }
+    }
+
+    /// A fresh usage answer for the account that asked.
+    private func noteYearReview(_ response: UsageResponse, account: UInt) {
+        guard account == usageAccount else { return }
+        yearReview = response.yearReview
+    }
+
     /// Product name for an upload source, or the source id as reported.
     func toolName(_ source: String) -> String {
         usageNames?.sources[source] ?? source
@@ -826,6 +855,7 @@ final class AppState {
             failedClassicRange = nil
             buckets = []
             usageNames = nil
+            yearReview = nil
         }
         config = latest
         isConfigured = latest?.apiKey != nil
@@ -1026,10 +1056,12 @@ final class AppState {
             if let cached { showUsage(cached, for: range) }
         }
         let task = usageCache.read(range, reuseFor: interval, debounceFailure: onOpen, now: usageNow) {
-            [server = usageServer] in
+            [server = usageServer, account = usageAccount] in
             await self.waitForLaunchNetwork()
             try Task.checkCancellation()
-            return try await self.usageFetcher(server, key, range)
+            let response = try await self.usageFetcher(server, key, range)
+            self.noteYearReview(response, account: account)
+            return response
         } finished: { [weak self] response in
             guard let self else { return }
             self.expireHourlyResults()
@@ -1177,6 +1209,7 @@ final class AppState {
                 hasAnyData = response.hasAnyData
                 loadedUsageRange = queryRange
                 usageNames = response.names
+                yearReview = response.yearReview
             }
         } catch {
             guard generation == usageFetchGeneration else { return }

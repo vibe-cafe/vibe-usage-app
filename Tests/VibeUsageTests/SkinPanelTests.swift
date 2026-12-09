@@ -1537,9 +1537,9 @@ struct SkinPanelTests {
         var opened = 0, quit = 0
         _ = NSApplication.shared
         // Items hold their target weakly: the owner keeps it (the status item's controller in the app).
-        let owner = SkinStatusMenu(restoreDefault: { f.panel.select(nil) },
+        let owner = StatusItemMenu(restoreDefault: { f.panel.select(nil) },
                                    openSettings: { opened += 1 }, quit: { quit += 1 })
-        let menu = owner.make()
+        let menu = owner.make(yearReview: nil, skinSelected: true)
         #expect(menu.items.filter { !$0.isSeparatorItem }.map(\.title) == ["恢复原生面板", "设置…", "退出"])
         menu.performActionForItem(at: 0)
         #expect(f.state.selectedSkinID == nil && f.panel.phase == .base && f.panel.surface == nil)
