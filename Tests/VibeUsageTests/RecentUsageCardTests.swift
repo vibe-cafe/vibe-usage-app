@@ -180,7 +180,11 @@ struct RecentUsageCardTests {
         let state = makeState(reads, domain: domain)
         state.timeRange = .today
         await state.fetchUsageData()
-        let card = Card(state, reduceMotion: reduceMotion)
+        // The integer and the decimal of the figure report the same transition.
+        var costRolls: [ContentTransition] = []
+        let card = Card(state, reduceMotion: reduceMotion, onNumberTransition: { row, transition, animation in
+            if row == .metric(.cost), animation != nil, costRolls.last != transition { costRolls.append(transition) }
+        })
         #expect(try await card.update() == RecentUsageShown(kind: .figures, cost: 5))
 
         reads.holdsWeek = true
@@ -193,7 +197,8 @@ struct RecentUsageCardTests {
         reads.weekRead?.resume()
         reads.weekRead = nil
         try await waitForDashboard { state.buckets.first?.estimatedCost == 125 }
-        #expect(try await card.update() == RecentUsageShown(kind: .figures, cost: 125, rollsCost: !reduceMotion))
+        #expect(try await card.update() == RecentUsageShown(kind: .figures, cost: 125))
+        #expect(costRolls == (reduceMotion ? [] : [.numericText(value: 125)]))
     }
 
     @Test func switchingFromThirtyDaysToTodayAnimatesTheAmountText() async throws {
@@ -325,19 +330,25 @@ struct RecentUsageCardTests {
         let state = makeState(reads, domain: domain)
         state.timeRange = .today
         await state.fetchUsageData()
-        let card = Card(state)
+        var costRolls: [ContentTransition] = []
+        let card = Card(state, onNumberTransition: { row, transition, animation in
+            if row == .metric(.cost), animation != nil, costRolls.last != transition { costRolls.append(transition) }
+        })
         #expect(try await card.update() == RecentUsageShown(kind: .figures, cost: 5))
 
         state.filters.sources = ["codex"]
         #expect(try await card.update() == RecentUsageShown(kind: .figures, cost: 5))
+        #expect(costRolls.isEmpty)
         state.filters.sources = ["claude-code"]
-        #expect(try await card.update() == RecentUsageShown(kind: .figures, cost: 0, rollsCost: true))
+        #expect(try await card.update() == RecentUsageShown(kind: .figures, cost: 0))
+        #expect(costRolls == [.numericText(value: 0)])
 
         reads.account = "another-fixture"
         reads.cost = 9
         state.filters.sources = []
         await state.fetchUsageData()
         #expect(try await card.update() == RecentUsageShown(kind: .figures, cost: 9))
+        #expect(costRolls == [.numericText(value: 0)])
     }
 
     @Test func reopeningRestoresTheOverviewCostWithoutRolling() async throws {
@@ -352,6 +363,79 @@ struct RecentUsageCardTests {
 
         await state.panelWillOpen().value
         #expect(try await card.update() == RecentUsageShown(kind: .figures, cost: 5))
+    }
+
+    /// Two prefetched periods whose four figures all differ: 24H $5.0,
+    /// 10.0K, 2.0K, 0.2h; 7D $41.2, 80.0K, 30.0K, 1.0h. Switching restores
+    /// usage and activity in one update, as a prefetched period does.
+    private func twoCachedPeriods(domain: String) async throws -> AppState {
+        _ = NSApplication.shared
+        let state = AppState(
+            initialConfig: VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test"), loadConfig: { nil },
+            usageFetcher: { _, _, range in
+                let week = range == .days(7)
+                let tokens = week ? 80_000 : 10_000
+                let row = UsageBucket(source: "codex", model: "m", project: "p", hostname: "mac",
+                                      bucketStart: Calendar.current.startOfDay(for: Date()).formatted(.iso8601),
+                                      inputTokens: tokens - (week ? 30_000 : 2_000), outputTokens: 0,
+                                      cacheCreation5mTokens: nil, cacheCreation1hTokens: nil,
+                                      cachedInputTokens: week ? 30_000 : 2_000, reasoningOutputTokens: 0,
+                                      totalTokens: tokens, estimatedCost: week ? 41.2 : 5)
+                return UsageResponse(buckets: [row], hasAnyData: true, names: nil)
+            },
+            activityFetcher: { _, _, range, _, _ in
+                let seconds = range == .days(7) ? 3_750 : 600
+                return UsageActivity(activeSeconds: seconds, workSeconds: seconds, parallel: 1, series: [],
+                                     firstBucketStart: "2020-01-01T00:00:00Z")
+            },
+            quotaDefaults: UserDefaults(suiteName: domain)!,
+            interfaceStyle: InterfaceStylePreference(domain: domain, rollout: .externalTest)
+        )
+        state.applyDefaultTimeRange()
+        await state.panelWillOpen().value
+        try await waitForDashboard { state.activity?.summary?.activeSeconds == 600 }
+        return state
+    }
+
+    /// Whichever curve is shown, a period switch rolls every figure whose
+    /// text changes (费用 rolled only under its own curve until this test).
+    /// Selecting a curve or changing a unit reformats the same amounts and
+    /// rolls nothing.
+    @Test(arguments: RecentUsageMetric.allCases)
+    func aPeriodSwitchRollsAllFourFiguresWhicheverCurveIsShown(hero: RecentUsageMetric) async throws {
+        let domain = TestPreferences.makeDomain("RecentUsageCard")
+        defer { TestPreferences.remove(domain) }
+        let state = try await twoCachedPeriods(domain: domain)
+        state.modernPanel.hero = hero
+        var animated: [RecentUsageRow: ContentTransition] = [:]
+        let card = Card(state, onNumberTransition: { row, transition, animation in
+            if animation == .easeInOut(duration: 0.28) { animated[row] = transition }
+        })
+        #expect(try await card.update()?.cost == 5)
+        #expect(animated.isEmpty)
+
+        state.selectUsagePeriod(.sevenDays)
+        #expect(state.activity?.summary?.activeSeconds == 3_750)
+        #expect(try await card.update()?.cost == 41.2)
+        #expect(animated == [
+            .metric(.cost): .numericText(value: 41.2),
+            .metric(.token): .numericText(value: 80_000),
+            .metric(.cached): .numericText(value: 30_000),
+            .metric(.activeTime): .numericText(value: 3_750),
+        ])
+
+        animated.removeAll()
+        state.modernPanel.clickFigure(.cost)   // the cost curve, or $ → ¥ under it
+        _ = try await card.update()
+        state.modernPanel.clickFigure(.token)  // the Token curve
+        _ = try await card.update()
+        state.modernPanel.clickFigure(.token)  // K → 万
+        _ = try await card.update()
+        state.modernPanel.clickFigure(.cost)
+        _ = try await card.update()
+        state.modernPanel.clickFigure(.cost)   // $ ⇄ ¥
+        _ = try await card.update()
+        #expect(animated.isEmpty)
     }
 
     @Test func aCachedPeriodShowsItsOwnFiguresThroughoutARefresh() async throws {
@@ -385,7 +469,11 @@ struct RecentUsageCardTests {
         await state.panelWillOpen().value
         var shown: [RecentUsageShown] = []
         var activity: [RecentUsageActivityShown] = []
-        let card = Card(state, onShow: { shown.append($0) }, onActivityNumbers: { activity.append($0) })
+        var costRolls: [ContentTransition] = []
+        let card = Card(state, onShow: { shown.append($0) }, onActivityNumbers: { activity.append($0) },
+                        onNumberTransition: { row, transition, animation in
+                            if row == .metric(.cost), animation != nil, costRolls.last != transition { costRolls.append(transition) }
+                        })
         #expect(try await card.update()?.cost == 1)
         shown.removeAll()
         activity.removeAll()
@@ -393,12 +481,12 @@ struct RecentUsageCardTests {
         weekCost = 8
         state.selectUsagePeriod(.sevenDays)
         try await waitForDashboard { finish != nil }
-        #expect(try await card.update() == RecentUsageShown(kind: .figures, cost: 7, rollsCost: true))
+        #expect(try await card.update() == RecentUsageShown(kind: .figures, cost: 7))
         finish?.resume()
         try await waitForDashboard { state.buckets.first?.estimatedCost == 8 }
         #expect(try await card.update() == RecentUsageShown(kind: .figures, cost: 8))
         #expect(shown.allSatisfy { $0.kind == .figures && [7, 8].contains($0.cost) })
-        #expect(shown.filter(\.rollsCost).map(\.cost) == [7])
+        #expect(costRolls == [.numericText(value: 7)])
         #expect(activity.last == RecentUsageActivityShown(active: "0.1h", work: "7m"))
         #expect(activity.allSatisfy { $0.active == "0.1h" && $0.work == "7m" })
     }

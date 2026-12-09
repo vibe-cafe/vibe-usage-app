@@ -29,7 +29,6 @@ struct RecentUsageShown: Equatable {
     enum Kind: Equatable { case loading, unavailable, figures, faded }
     let kind: Kind
     let cost: Double?
-    var rollsCost = false
 }
 
 extension EnvironmentValues {
@@ -70,8 +69,6 @@ struct ModernRecentUsageBody: View {
 
     @State private var keeper = UsageFiguresKeeper()
     @State private var figures = UsageFigures.loading
-    @State private var costRollPending = false
-    @State private var costRoll = 0
     @State private var rowSelection = RecentUsageRowSelection()
     @State private var builtAt = Date()
     @State private var builtRange = TimeRange.today
@@ -151,7 +148,6 @@ struct ModernRecentUsageBody: View {
             rowSelection.revision &+= 1
             rowSelection.animates = allowsRoll
         }
-        let rollsCost = updateCostRoll(selectionChanged: selectionChanged, allowsRoll: allowsRoll, next: next)
         figures = next
         switch figures {
         case .figures(let snapshot, faded: false):
@@ -172,36 +168,9 @@ struct ModernRecentUsageBody: View {
             case .loading: report(RecentUsageShown(kind: .loading, cost: nil))
             case .unavailable: report(RecentUsageShown(kind: .unavailable, cost: nil))
             case .figures(let snapshot, let faded):
-                report(RecentUsageShown(kind: faded ? .faded : .figures, cost: snapshot.total.cost, rollsCost: rollsCost))
+                report(RecentUsageShown(kind: faded ? .faded : .figures, cost: snapshot.total.cost))
             }
         }
-    }
-
-    private func updateCostRoll(selectionChanged: Bool, allowsRoll: Bool, next: UsageFigures) -> Bool {
-        guard allowsRoll, appState.modernPanel.hero == .cost else {
-            costRollPending = false
-            return false
-        }
-        if selectionChanged {
-            costRollPending = visibleCost(in: figures) != nil
-        }
-        // An uncached selection keeps its roll until the read ends. A cached
-        // selection consumes it now, even if the rounded amount stayed the same.
-        if case .figures(_, faded: true) = next { return false }
-        defer { costRollPending = false }
-        guard costRollPending, let oldCost = visibleCost(in: figures), let newCost = visibleCost(in: next),
-              oldCost != newCost else { return false }
-        let units = appState.modernPanel.usage
-        guard RecentUsageNumber.bigCost(oldCost, units: units) !=
-              RecentUsageNumber.bigCost(newCost, units: units) else { return false }
-        costRoll &+= 1
-        return true
-    }
-
-    private func visibleCost(in figures: UsageFigures) -> Double? {
-        guard case .figures(let snapshot, let faded) = figures,
-              !faded || !snapshot.series.isEmpty else { return nil }
-        return snapshot.total.cost
     }
 
     /// The curve of the big number's metric. Active time is drawn over the
@@ -225,7 +194,6 @@ struct ModernRecentUsageBody: View {
         numbers.usageEmpty = usageEmpty
         numbers.activeEmpty = RecentUsageChart.activeEmpty(activity)
         numbers.selection = rowSelection
-        numbers.costRoll = costRoll
         numbers.amounts[.cost] = figures.total?.cost
         numbers.amounts[.token] = figures.total.map { Double($0.totalTokens) }
         numbers.amounts[.cached] = figures.total.map { Double($0.cached) }
