@@ -79,33 +79,48 @@ import Testing
 
     // MARK: AppState
 
+    /// The shared config file the CLI may rewrite, and the server's answers.
+    @MainActor private final class Fixture {
+        var file: VibeUsageConfig? = VibeUsageConfig(apiKey: "fixture", apiUrl: "https://usage.example.com/vibe")
+        /// The switch each usage answer carries.
+        var next: YearReview? = YearReview(year: 2026, show: true)
+        /// Server address and key of each usage read, in order.
+        var usageReads: [String] = []
+        var activityReads = 0
+        var opened: [URL] = []
+        let suite = TestPreferences.makeDomain("YearReview")
+        private(set) var state: AppState!
+
+        init(modern: Bool) {
+            state = AppState(
+                initialConfig: file,
+                loadConfig: { [unowned self] in self.file },
+                usageFetcher: { [unowned self] server, key, _ in
+                    self.usageReads.append("\(server.baseURL) \(key)")
+                    return UsageResponse(buckets: [], hasAnyData: true, names: nil, yearReview: self.next)
+                },
+                activityFetcher: { [unowned self] _, _, _, _, _ in
+                    self.activityReads += 1
+                    return UsageActivity(activeSeconds: 0, workSeconds: 0, parallel: nil, series: [], firstBucketStart: nil)
+                },
+                quotaDefaults: UserDefaults(suiteName: suite)!,
+                interfaceStyle: InterfaceStylePreference(domain: suite, rollout: modern ? .externalTest : .unreleased,
+                                                         appliesAppearancePreference: false)
+            )
+            state.openURL = { [unowned self] in self.opened.append($0) }
+        }
+
+        func tearDown() { TestPreferences.remove(suite) }
+    }
+
     /// Both usage paths (classic and the new panel's) take the switch from
-    /// each answer they show, so the server turning it off withdraws the entry.
+    /// each fresh answer, so the server turning it off withdraws the entry.
     @Test(arguments: [false, true])
     func theEntryFollowsEachUsageAnswer(modern: Bool) async throws {
-        let suite = TestPreferences.makeDomain("YearReview")
-        defer { TestPreferences.remove(suite) }
-        var next: YearReview? = YearReview(year: 2026, show: true)
-        var usageReads = 0, activityReads = 0
-        let config = VibeUsageConfig(apiKey: "fixture", apiUrl: "https://usage.example.com/vibe")
-        let state = AppState(
-            initialConfig: config,
-            loadConfig: { config },
-            usageFetcher: { _, _, _ in
-                usageReads += 1
-                return UsageResponse(buckets: [], hasAnyData: true, names: nil, yearReview: next)
-            },
-            activityFetcher: { _, _, _, _, _ in
-                activityReads += 1
-                return UsageActivity(activeSeconds: 0, workSeconds: 0, parallel: nil, series: [], firstBucketStart: nil)
-            },
-            quotaDefaults: UserDefaults(suiteName: suite)!,
-            interfaceStyle: InterfaceStylePreference(domain: suite, rollout: modern ? .externalTest : .unreleased,
-                                                     appliesAppearancePreference: false)
-        )
+        let f = Fixture(modern: modern)
+        defer { f.tearDown() }
+        let state = f.state!
         #expect(state.usesModernUsageRules == modern)
-        var opened: [URL] = []
-        state.openURL = { opened.append($0) }
         #expect(state.yearReviewEntry == nil)
 
         await state.fetchUsageData()
@@ -114,32 +129,92 @@ import Testing
         // Opening it is the browser's request, not one of ours. (The
         // classic path's activity read finishes on its own; let it settle.)
         try await Task.sleep(for: .milliseconds(100))
-        let reads = (usageReads, activityReads)
+        let reads = (f.usageReads.count, f.activityReads)
         state.openYearReview()
-        #expect(opened.map(\.absoluteString) == ["https://usage.example.com/vibe/usage/2026"])
+        #expect(f.opened.map(\.absoluteString) == ["https://usage.example.com/vibe/usage/2026"])
         try await Task.sleep(for: .milliseconds(100))
-        #expect(usageReads == reads.0 && activityReads == reads.1)
+        #expect(f.usageReads.count == reads.0 && f.activityReads == reads.1)
 
-        next = YearReview(year: 2026, show: false)
+        f.next = YearReview(year: 2026, show: false)
         await state.fetchUsageData()
         #expect(state.yearReviewEntry == nil)
         state.openYearReview()
-        #expect(opened.count == 1)
+        #expect(f.opened.count == 1)
 
-        next = nil
+        f.next = nil
         await state.fetchUsageData()
         #expect(state.yearReview == nil && state.yearReviewEntry == nil)
 
-        next = YearReview(year: 2026, show: true)
+        f.next = YearReview(year: 2026, show: true)
         await state.fetchUsageData()
         #expect(state.yearReviewEntry != nil)
 
-        // Another account or server forgets it until its own answer; signing out hides it.
-        state.applyConfig(VibeUsageConfig(apiKey: "other", apiUrl: "https://usage.example.com/vibe"))
+        // Another key forgets it until the new account's own answer.
+        f.file = VibeUsageConfig(apiKey: "other", apiUrl: "https://usage.example.com/vibe")
+        state.applyConfig(f.file)
         #expect(state.yearReview == nil && state.yearReviewEntry == nil)
         await state.fetchUsageData()
-        #expect(state.yearReviewEntry != nil)
+        #expect(f.usageReads.last == "https://usage.example.com/vibe other")
+        #expect(state.yearReviewEntry?.url.absoluteString == "https://usage.example.com/vibe/usage/2026")
+
+        // Another server with the same key forgets it too.
+        f.file = VibeUsageConfig(apiKey: "other", apiUrl: "https://other.example.com")
+        state.applyConfig(f.file)
+        #expect(state.yearReview == nil && state.yearReviewEntry == nil)
+        await state.fetchUsageData()
+        #expect(f.usageReads.last == "https://other.example.com other")
+        #expect(state.yearReviewEntry?.url.absoluteString == "https://other.example.com/usage/2026")
+
+        // Signing out hides it.
+        f.file = nil
         state.applyConfig(nil)
+        #expect(state.yearReviewEntry == nil)
+    }
+
+    /// The CLI moved the shared config to another server (or account) and the
+    /// app has not read it yet: a click reads it first, the entry goes and
+    /// nothing opens, rather than the previous server's page.
+    @Test(arguments: [false, true])
+    func aClickAfterTheCLIMovedTheConfigOpensNothing(sameKey: Bool) async throws {
+        let f = Fixture(modern: true)
+        defer { f.tearDown() }
+        let state = f.state!
+        await state.fetchUsageData()
+        #expect(state.yearReviewEntry != nil)
+        let reads = f.usageReads.count
+
+        f.file = VibeUsageConfig(apiKey: sameKey ? "fixture" : "other", apiUrl: "https://other.example.com")
+        state.openYearReview()
+        #expect(f.opened.isEmpty)
+        #expect(state.yearReview == nil && state.yearReviewEntry == nil)
+        #expect(state.usageServer.baseURL == "https://other.example.com")
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(f.usageReads.count == reads)
+    }
+
+    /// 7D cached with the entry on, then 24H answers with it off: going back
+    /// to 7D shows its cached figures but keeps the entry off.
+    @Test func aCachedPeriodDoesNotBringBackAWithdrawnEntry() async throws {
+        let f = Fixture(modern: true)
+        defer { f.tearDown() }
+        let state = f.state!
+        state.timeRange = .sevenDays
+        await state.fetchUsageData()
+        #expect(state.yearReviewEntry != nil)
+
+        f.next = YearReview(year: 2026, show: false)
+        state.selectUsagePeriod(.oneDay)
+        try await waitForDashboard { state.loadedUsageRange == .days(1) && state.yearReview?.show == false }
+        #expect(state.yearReviewEntry == nil)
+
+        let reads = f.usageReads.count
+        state.selectUsagePeriod(.sevenDays)
+        #expect(state.loadedUsageRange == .days(7))
+        #expect(state.yearReviewEntry == nil)
+        try await Task.sleep(for: .milliseconds(50))
+        // The cached period is fresh enough not to be read again, and the
+        // entry stays off.
+        #expect(f.usageReads.count == reads)
         #expect(state.yearReviewEntry == nil)
     }
 
