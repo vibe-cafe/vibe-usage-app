@@ -478,6 +478,8 @@ struct PanelScene {
     var selected: ProviderRateLimit.Provider?
     var expanded = false
     var hasUpdate = false
+    /// The year-end review switch every usage answer of the scene carries.
+    var yearReview: YearReview?
     var refreshing: Set<ProviderRateLimit.Provider> = []
     /// The screen's limit; finite values show the scrolling middle.
     var maxHeight: CGFloat = .infinity
@@ -663,6 +665,10 @@ struct PanelScene {
                    quotas: .grokOpenCodeCursorZCodeSignIns),
         PanelScene(id: "68-OpenCode 登录过期-打开后自动显示", subscriptions: [.opencodeGo], recent: .init(),
                    quotas: .openCodeExpired),
+        PanelScene(id: "69-顶栏-年终总结",
+                   yearReview: YearReview(year: 2026, show: true), recent: .init()),
+        PanelScene(id: "70-顶栏-发现更新和年终总结",
+                   hasUpdate: true, yearReview: YearReview(year: 2026, show: true), recent: .init()),
     ]
 }
 
@@ -738,18 +744,23 @@ final class PanelFixture {
         state = AppState(
             initialConfig: config,
             loadConfig: { config },
-            usageFetcher: { _, _, range in
+            usageFetcher: { [yearReview = scene.yearReview] _, _, range in
+                var response: UsageResponse
                 if let recent {
                     try await reads.waitIfHanging()
                     if await reads.fails { throw URLError(.timedOut) }
                     if range == .days(30), let cost = recent.thirtyDaySpend {
-                        return PanelUsage.spend(cost).response(for: range, now: RecentUsageFixtures.now)
+                        response = PanelUsage.spend(cost).response(for: range, now: RecentUsageFixtures.now)
+                    } else {
+                        response = RecentUsageFixtures.response(for: range, empty: reads.empty,
+                                                                peakAtMidnight: reads.peakAtMidnight)
                     }
-                    return RecentUsageFixtures.response(for: range, empty: reads.empty,
-                                                        peakAtMidnight: reads.peakAtMidnight)
+                } else {
+                    guard let usage else { throw URLError(.notConnectedToInternet) }
+                    response = usage.response(for: range, now: now)
                 }
-                guard let usage else { throw URLError(.notConnectedToInternet) }
-                return usage.response(for: range, now: now)
+                response.yearReview = yearReview
+                return response
             },
             activityFetcher: { _, _, range, _, hourly in
                 guard let recent else { throw URLError(.notConnectedToInternet) }

@@ -88,6 +88,38 @@ final class PanelInteractionTests: XCTestCase {
         XCTAssertNil(state.modernPanel.selectedSubscription, "订阅标签的 ×, \(context)")
     }
 
+    /// The year-end review chip after the title (2026-12-09) takes a real
+    /// click in both palettes, opens the configured server's page and goes
+    /// once an answer turns it off.
+    func testYearReviewChipOpensThePageAndFollowsTheServer() async throws {
+        for mode in [AppearanceMode.light, .dark] {
+            let scene = PanelScene(id: "year-review", yearReview: YearReview(year: 2026, show: true), recent: .init())
+            let rig = try await PanelRig(scene, appearance: mode)
+            defer { rig.close() }
+            var opened: [URL] = []
+            rig.state.openURL = { opened.append($0) }
+            // The header's left half holds only the title (text) and the chip;
+            // a removed control leaves its proxy behind, hidden.
+            let chips = {
+                rig.controls { $0.minY < 40 && $0.frame.maxX < 260 && !$0.view.isHidden && !rig.isInScroll($0.view) }
+            }
+            XCTAssertEqual(chips().count, 1, "\(mode)")
+            let chip = try XCTUnwrap(chips().first, "\(mode)")
+            XCTAssertEqual(chip.height, 18, accuracy: 1, "\(mode)")
+            try await rig.click(chip) { !opened.isEmpty }
+            XCTAssertEqual(opened.map(\.absoluteString), ["https://example.test/usage/2026"], "\(mode)")
+
+            rig.state.yearReview = YearReview(year: 2026, show: false)
+            try await rig.waitUntil { chips().isEmpty }
+            XCTAssertTrue(chips().isEmpty, "\(mode)")
+            try await rig.click(chip) { true }
+            XCTAssertEqual(opened.count, 1, "Nothing left where the chip was, \(mode)")
+            rig.state.yearReview = YearReview(year: 2026, show: true)
+            try await rig.waitUntil { chips().count == 1 }
+            XCTAssertEqual(chips().count, 1, "\(mode)")
+        }
+    }
+
     func testFooterUpdateRetryAndQuotaCardInBothPalettes() async throws {
         let previousDelegate = NSApplication.shared.delegate
         let quit = QuitRecorder()

@@ -55,6 +55,19 @@ struct UsageResponse: Codable {
     /// Optional so a server that predates the field still decodes: the lookups
     /// fall back to the raw id, which is what the app showed before.
     let names: UsageNames?
+    /// The year-end review switch (`YearReview`). Missing on older servers;
+    /// a value that does not decode reads as missing and fails nothing else.
+    var yearReview: YearReview? = nil
+}
+
+extension UsageResponse {
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        buckets = try container.decode([UsageBucket].self, forKey: .buckets)
+        hasAnyData = try container.decode(Bool.self, forKey: .hasAnyData)
+        names = try container.decodeIfPresent(UsageNames.self, forKey: .names)
+        yearReview = (try? container.decodeIfPresent(YearReview.self, forKey: .yearReview)) ?? nil
+    }
 }
 
 /// Display names and family rows supplied by the server alongside the usage.

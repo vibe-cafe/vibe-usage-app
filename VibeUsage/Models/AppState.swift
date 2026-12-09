@@ -231,6 +231,23 @@ final class AppState {
     /// "cannot resolve" behaviour the app has always had.
     private(set) var usageNames: UsageNames?
 
+    /// The year-end review switch carried by the latest usage answer shown,
+    /// like `usageNames`; nil from an older server or a malformed value.
+    var yearReview: YearReview?
+
+    /// The entry the new panel's header and the status item's menu show:
+    /// only while the server says so and an account is linked.
+    var yearReviewEntry: YearReviewEntry? {
+        .make(yearReview, isConfigured: isConfigured, server: usageServer)
+    }
+
+    /// Opens a page in the default browser (the system routes it); tests record it.
+    @ObservationIgnored var openURL: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
+
+    func openYearReview() {
+        if let entry = yearReviewEntry { openURL(entry.url) }
+    }
+
     /// Product name for an upload source, or the source id as reported.
     func toolName(_ source: String) -> String {
         usageNames?.sources[source] ?? source
@@ -826,6 +843,7 @@ final class AppState {
             failedClassicRange = nil
             buckets = []
             usageNames = nil
+            yearReview = nil
         }
         config = latest
         isConfigured = latest?.apiKey != nil
@@ -1050,6 +1068,7 @@ final class AppState {
         loadedUsageRange = range
         hasLoadedUsageData = true
         usageNames = response.names
+        yearReview = response.yearReview
     }
 
     private func readModernActivity(_ range: UsageQueryRange, key: String, reuseFor interval: TimeInterval,
@@ -1177,6 +1196,7 @@ final class AppState {
                 hasAnyData = response.hasAnyData
                 loadedUsageRange = queryRange
                 usageNames = response.names
+                yearReview = response.yearReview
             }
         } catch {
             guard generation == usageFetchGeneration else { return }

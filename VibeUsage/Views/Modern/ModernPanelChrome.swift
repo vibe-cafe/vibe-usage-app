@@ -2,8 +2,9 @@ import SwiftUI
 
 // MARK: - Header (136a, 136b)
 
-/// 「Vibe Usage」 (with 「发现更新」 when Sparkle found one) on the left;
-/// 「网页版 ↗」「排行榜 ↗」 (they open the website) and 「设置」 on the right.
+/// 「Vibe Usage」 (with 「发现更新」 when Sparkle found one, then 「2026 年终总结 ↗」
+/// while the server offers the year-end review) on the left; 「网页版 ↗」「排行榜 ↗」
+/// (they open the website) and 「设置」 on the right.
 struct ModernHeaderBar: View {
     @Environment(\.modernTheme) private var theme
     @Environment(AppState.self) private var appState
@@ -34,6 +35,26 @@ struct ModernHeaderBar: View {
                 }
                 .buttonStyle(.plain)
                 .padding(.leading, 8)
+            }
+            if let entry = appState.yearReviewEntry {
+                Button { appState.openYearReview() } label: {
+                    HStack(spacing: 3) {
+                        Text(entry.title)
+                            .font(ModernTheme.text(11, .medium))
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 7, weight: .bold))
+                            .opacity(0.8)
+                    }
+                    .foregroundStyle(theme.text)
+                    .padding(.horizontal, 8)
+                    .frame(height: 18)
+                    .background(Capsule().fill(theme.chip))
+                    .contentShape(Capsule())
+                    .fixedSize()
+                }
+                .buttonStyle(.plain)
+                .padding(.leading, 8)
+                .accessibilityHint("在浏览器中打开")
             }
             Spacer(minLength: 12)
             HStack(spacing: 16) {
