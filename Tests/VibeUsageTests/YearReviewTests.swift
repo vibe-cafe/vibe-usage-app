@@ -143,37 +143,52 @@ import Testing
         #expect(state.yearReviewEntry == nil)
     }
 
-    // MARK: Status item menu (the classic panel's way in)
+    // MARK: Status item menu (the classic panel's way in; always there since 2026-12-09)
 
-    @Test func theStatusMenuLeadsWithTheReviewWhenOffered() throws {
+    private func titles(_ menu: NSMenu) -> [String] {
+        menu.items.map { $0.isSeparatorItem ? "—" : $0.title }
+    }
+
+    /// Off: only 设置… and 退出 (and 恢复原生面板 with a skin). On: 「2026 年终总结」
+    /// and a separator on top. The entry comes from the app state, so an
+    /// unlinked account or a switched-off review gives the plain menu.
+    @Test func theMenuGainsTheReviewOnlyWhileItIsOffered() throws {
         _ = NSApplication.shared
-        let entry = try #require(YearReviewEntry.make(YearReview(year: 2026, show: true), isConfigured: true,
-                                                      server: UsageServer(nil)))
+        let suite = TestPreferences.makeDomain("YearReviewMenu")
+        defer { TestPreferences.remove(suite) }
+        let config = VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test")
+        let state = AppState(initialConfig: config, loadConfig: { config },
+                             quotaDefaults: UserDefaults(suiteName: suite)!,
+                             interfaceStyle: InterfaceStylePreference(domain: suite, rollout: .unreleased,
+                                                                      appliesAppearancePreference: false))
         var reviews = 0, restores = 0, settings = 0, quits = 0
         let owner = StatusItemMenu(restoreDefault: { restores += 1 }, openSettings: { settings += 1 },
                                    quit: { quits += 1 }, openYearReview: { reviews += 1 })
-        func titles(_ menu: NSMenu) -> [String] { menu.items.filter { !$0.isSeparatorItem }.map(\.title) }
 
-        let plain = owner.make(yearReview: entry, skinSelected: false)
-        #expect(titles(plain) == ["2026 年终总结", "设置…", "退出"])
-        #expect(plain.items[0].keyEquivalent.isEmpty && plain.items[1].isSeparatorItem)
+        for review in [nil, YearReview(year: 2026, show: false)] {
+            state.yearReview = review
+            #expect(titles(owner.make(yearReview: state.yearReviewEntry, skinSelected: false)) == ["设置…", "—", "退出"])
+            #expect(titles(owner.make(yearReview: state.yearReviewEntry, skinSelected: true))
+                == ["恢复原生面板", "设置…", "—", "退出"])
+        }
+
+        state.yearReview = YearReview(year: 2026, show: true)
+        let plain = owner.make(yearReview: state.yearReviewEntry, skinSelected: false)
+        #expect(titles(plain) == ["2026 年终总结", "—", "设置…", "—", "退出"])
+        #expect(plain.items[0].keyEquivalent.isEmpty)
         plain.performActionForItem(at: 0)
-        #expect(reviews == 1 && restores == 0)
+        plain.performActionForItem(at: 2)
+        plain.performActionForItem(at: 4)
+        #expect(reviews == 1 && settings == 1 && quits == 1 && restores == 0)
 
-        let skin = owner.make(yearReview: entry, skinSelected: true)
-        #expect(titles(skin) == ["2026 年终总结", "恢复原生面板", "设置…", "退出"])
+        let skin = owner.make(yearReview: state.yearReviewEntry, skinSelected: true)
+        #expect(titles(skin) == ["2026 年终总结", "—", "恢复原生面板", "设置…", "—", "退出"])
         skin.performActionForItem(at: 2)
         #expect(restores == 1 && reviews == 1)
 
-        // Without the review the skin's menu is exactly as before.
-        #expect(titles(owner.make(yearReview: nil, skinSelected: true)) == StatusItemMenu.titles)
+        // Signed out: the review goes, the menu stays.
+        state.applyConfig(nil)
+        #expect(titles(owner.make(yearReview: state.yearReviewEntry, skinSelected: false)) == ["设置…", "—", "退出"])
         withExtendedLifetime(owner) {}
-    }
-
-    @Test func theReviewGivesTheStatusItemItsMenuClicks() {
-        let base = NSEvent.EventTypeMask.leftMouseUp
-        #expect(StatusItemClick.mask(base: base, hasMenu: true) == [.leftMouseUp, .rightMouseUp])
-        #expect(StatusItemClick.action(type: .rightMouseUp, modifiers: [], hasMenu: true) == .showMenu)
-        #expect(StatusItemClick.action(type: .leftMouseUp, modifiers: [], hasMenu: true) == .togglePanel)
     }
 }

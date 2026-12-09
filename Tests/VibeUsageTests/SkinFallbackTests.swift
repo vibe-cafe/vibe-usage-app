@@ -9,36 +9,33 @@ import Testing
 @Suite struct SkinFallbackTests {
     // MARK: Status item
 
-    /// No skin selected (or web skins off): exactly today's behavior. The
-    /// button keeps its own events, so a right click never reaches it, and a
-    /// left click, Control-click included, opens or closes the panel.
-    @Test func withoutASkinTheStatusItemBehavesAsBefore() {
+    /// The menu is always there (maintainer 2026-12-09, with the year-end
+    /// review): the right button reaches the action, and a right or
+    /// Control click opens only the menu, with or without a skin.
+    @Test func aRightOrControlClickAlwaysOpensTheMenu() {
         let base = NSEvent.EventTypeMask.leftMouseUp
-        #expect(StatusItemClick.mask(base: base, hasMenu: false) == base)
-        for modifiers: NSEvent.ModifierFlags in [[], [.control], [.option], [.command]] {
-            #expect(StatusItemClick.action(type: .leftMouseUp, modifiers: modifiers, hasMenu: false) == .togglePanel)
+        #expect(StatusItemClick.mask(base: base) == [.leftMouseUp, .rightMouseUp])
+        #expect(StatusItemClick.action(type: .rightMouseUp, modifiers: []) == .showMenu)
+        #expect(StatusItemClick.action(type: .rightMouseUp, modifiers: [.option]) == .showMenu)
+        #expect(StatusItemClick.action(type: .leftMouseUp, modifiers: [.control]) == .showMenu)
+    }
+
+    /// The left button opens or closes the panel as it always did.
+    @Test func aLeftClickStillOpensOrClosesThePanel() {
+        for modifiers: NSEvent.ModifierFlags in [[], [.option], [.command], [.shift]] {
+            #expect(StatusItemClick.action(type: .leftMouseUp, modifiers: modifiers) == .togglePanel)
         }
-        #expect(StatusItemClick.action(type: nil, modifiers: [], hasMenu: false) == .togglePanel)
+        #expect(StatusItemClick.action(type: nil, modifiers: []) == .togglePanel)
     }
 
-    @Test func withASkinARightOrControlClickOpensOnlyTheMenu() {
-        let base = NSEvent.EventTypeMask.leftMouseUp
-        #expect(StatusItemClick.mask(base: base, hasMenu: true) == [.leftMouseUp, .rightMouseUp])
-        #expect(StatusItemClick.action(type: .rightMouseUp, modifiers: [], hasMenu: true) == .showMenu)
-        #expect(StatusItemClick.action(type: .leftMouseUp, modifiers: [.control], hasMenu: true) == .showMenu)
-        #expect(StatusItemClick.action(type: .leftMouseUp, modifiers: [], hasMenu: true) == .togglePanel)
-        #expect(StatusItemClick.action(type: .leftMouseUp, modifiers: [.option], hasMenu: true) == .togglePanel)
-    }
-
-    @Test func aRealStatusButtonKeepsItsOwnEventsWithoutASkin() {
+    @Test func aRealStatusButtonTakesTheRightButtonOnTopOfItsOwnEvents() {
         _ = NSApplication.shared
         let button = NSStatusBarButton(frame: NSRect(x: 0, y: 0, width: 22, height: 22))
         let base = NSEvent.EventTypeMask(rawValue: UInt64(button.sendAction(on: .leftMouseUp)))
-        button.sendAction(on: base)
-        // The mask the controller sets is the default, read back unchanged.
-        let previous = button.sendAction(on: StatusItemClick.mask(base: base, hasMenu: false))
-        #expect(NSEvent.EventTypeMask(rawValue: UInt64(previous)) == base)
-        #expect(!base.contains(.rightMouseUp))
+        #expect(base.contains(.leftMouseUp) && !base.contains(.rightMouseUp))
+        button.sendAction(on: StatusItemClick.mask(base: base))
+        let set = NSEvent.EventTypeMask(rawValue: UInt64(button.sendAction(on: base)))
+        #expect(set == base.union(.rightMouseUp))
     }
 
     // MARK: Keys

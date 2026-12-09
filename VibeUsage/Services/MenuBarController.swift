@@ -453,23 +453,21 @@ enum MenuBarStatusImage {
     }
 }
 
-/// What a click on the status item does (#195). Without a menu (no skin
-/// selected and no year-end review offered) nothing changes: the button acts
-/// on the release of the left button (a Control-click included) and opens or
-/// closes the panel. With one, the right button reaches the action too, and a
-/// right or Control click opens the native menu instead, leaving the panel as
-/// it is.
+/// What a click on the status item does (#195; always since the year-end
+/// review, maintainer 2026-12-09). The right button reaches the action too
+/// (added to the button's own default), and a right or Control click opens
+/// the native menu, leaving the panel as it is. Any other click on the left
+/// button opens or closes the panel, as it always did.
 enum StatusItemClick: Equatable {
     case togglePanel, showMenu
 
     /// The events the button acts on; `base` is the button's own default.
-    static func mask(base: NSEvent.EventTypeMask, hasMenu: Bool) -> NSEvent.EventTypeMask {
-        hasMenu ? base.union(.rightMouseUp) : base
+    static func mask(base: NSEvent.EventTypeMask) -> NSEvent.EventTypeMask {
+        base.union(.rightMouseUp)
     }
 
-    static func action(type: NSEvent.EventType?, modifiers: NSEvent.ModifierFlags, hasMenu: Bool) -> Self {
-        guard hasMenu else { return .togglePanel }
-        return type == .rightMouseUp || modifiers.contains(.control) ? .showMenu : .togglePanel
+    static func action(type: NSEvent.EventType?, modifiers: NSEvent.ModifierFlags) -> Self {
+        type == .rightMouseUp || modifiers.contains(.control) ? .showMenu : .togglePanel
     }
 }
 
@@ -503,10 +501,11 @@ enum PanelKey: Equatable {
 }
 
 /// The status item's menu (#195), native, so it works whatever a skin's
-/// page does, a hung one included. It exists while a skin is selected or the
-/// server offers the year-end review (the classic panel's only way in: it
-/// gains no visible part). 「2026 年终总结」 opens the review in the browser.
-/// 「恢复原生面板」 (with a skin) clears the choice (saved: the default panel
+/// page does, a hung one included. Always 「设置…」 and 「退出」; 「恢复原生面板」
+/// while a skin is selected; 「2026 年终总结」 and a separator on top while
+/// the server offers the year-end review to a linked account (the classic
+/// panel's only way in: it gains no visible part), which opens the review in
+/// the browser. 「恢复原生面板」 clears the choice (saved: the default panel
 /// after a relaunch too), unlike the skin's own `useDefaultPanel`, which
 /// only leaves this open.
 @MainActor
@@ -529,7 +528,7 @@ final class StatusItemMenu: NSObject, NSMenuDelegate {
         self.didClose = didClose
     }
 
-    func make(yearReview: YearReviewEntry? = nil, skinSelected: Bool = true) -> NSMenu {
+    func make(yearReview: YearReviewEntry?, skinSelected: Bool) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.delegate = self
@@ -619,8 +618,6 @@ final class MenuBarController: NSObject {
     private let skins: SkinFeature
     private var skinPanel: SkinPanel? { skins.panel }
     private var skinResizeScheduled = false
-    /// The events the status button acts on by default (the left button's release).
-    private var baseClickMask: NSEvent.EventTypeMask = .leftMouseUp
     private lazy var statusMenu = StatusItemMenu(
         restoreDefault: { [weak self] in self?.skinPanel?.select(nil) },
         openSettings: { [weak self] in self?.openSettings() },
@@ -630,8 +627,6 @@ final class MenuBarController: NSObject {
     )
     /// A skin owns the panel choice (its menu offers 「恢复原生面板」).
     private var skinSelected: Bool { skinPanel != nil && appState.selectedSkinID != nil }
-    /// The status item has a menu: a skin is selected or the year-end review is offered.
-    private var statusItemHasMenu: Bool { skinSelected || appState.yearReviewEntry != nil }
 
     init(appState: AppState, updaterViewModel: UpdaterViewModel, skins: SkinFeature = SkinFeature()) {
         self.appState = appState
@@ -644,7 +639,6 @@ final class MenuBarController: NSObject {
         observeStateChanges()
         observeInterfaceStyle()
         observeSkinSize()
-        observeStatusMenu()
 
         // Popup sits at .popUpMenu level (above everything) normally. Lower to
         // .normal while Settings is visible so clicking/dragging Settings can
@@ -719,8 +713,9 @@ final class MenuBarController: NSObject {
         guard let button = statusItem.button else { return }
         button.target = self
         button.action = #selector(handleClick(_:))
-        // observeStatusMenu restores the button's original mask without a menu.
-        baseClickMask = NSEvent.EventTypeMask(rawValue: UInt64(button.sendAction(on: .leftMouseUp)))
+        // The button's own default, plus the right button for the menu.
+        let base = NSEvent.EventTypeMask(rawValue: UInt64(button.sendAction(on: .leftMouseUp)))
+        button.sendAction(on: StatusItemClick.mask(base: base))
         button.setAccessibilityLabel("Vibe Usage")
         // The picture is drawn as tall as the button; a display with a
         // taller or shorter menu bar redraws it, so it stays on whole pixels.
@@ -817,18 +812,6 @@ final class MenuBarController: NSObject {
         }
     }
 
-    /// With a menu (a skin selected, or the year-end review offered) the
-    /// right button reaches the action too; without one the button keeps
-    /// exactly its own events.
-    private func observeStatusMenu() {
-        guard let button = statusItem.button else { return }
-        withObservationTracking {
-            button.sendAction(on: StatusItemClick.mask(base: baseClickMask, hasMenu: statusItemHasMenu))
-        } onChange: { [weak self] in
-            Task { @MainActor in self?.observeStatusMenu() }
-        }
-    }
-
     private func scheduleSkinResize() {
         guard !skinResizeScheduled else { return }
         skinResizeScheduled = true
@@ -859,8 +842,7 @@ final class MenuBarController: NSObject {
 
     @objc private func handleClick(_ sender: NSStatusBarButton) {
         let event = NSApp.currentEvent
-        if StatusItemClick.action(type: event?.type, modifiers: event?.modifierFlags ?? [],
-                                  hasMenu: statusItemHasMenu) == .showMenu {
+        if StatusItemClick.action(type: event?.type, modifiers: event?.modifierFlags ?? []) == .showMenu {
             showStatusMenu()
             return
         }
