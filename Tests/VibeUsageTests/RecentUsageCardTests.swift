@@ -358,11 +358,15 @@ struct RecentUsageCardTests {
         state.timeRange = .today
         state.modernPanel.selectedSubscription = .claudeCode
         await state.fetchUsageData()
-        let card = Card(state)
+        var animated: Set<RecentUsageRow> = []
+        let card = Card(state, onNumberTransition: { row, _, animation in
+            if animation != nil { animated.insert(row) }
+        })
         #expect(try await card.update() == RecentUsageShown(kind: .figures, cost: 0))
 
         await state.panelWillOpen().value
         #expect(try await card.update() == RecentUsageShown(kind: .figures, cost: 5))
+        #expect(animated.isEmpty)
     }
 
     /// Two prefetched periods whose four figures all differ: 24H $5.0,
@@ -407,9 +411,13 @@ struct RecentUsageCardTests {
         defer { TestPreferences.remove(domain) }
         let state = try await twoCachedPeriods(domain: domain)
         state.modernPanel.hero = hero
+        // Any animation counts, so a curve or unit click cannot slip one in.
         var animated: [RecentUsageRow: ContentTransition] = [:]
+        var animations: [Animation] = []
         let card = Card(state, onNumberTransition: { row, transition, animation in
-            if animation == .easeInOut(duration: 0.28) { animated[row] = transition }
+            guard let animation else { return }
+            animated[row] = transition
+            animations.append(animation)
         })
         #expect(try await card.update()?.cost == 5)
         #expect(animated.isEmpty)
@@ -423,6 +431,7 @@ struct RecentUsageCardTests {
             .metric(.cached): .numericText(value: 30_000),
             .metric(.activeTime): .numericText(value: 3_750),
         ])
+        #expect(animations.allSatisfy { $0 == .easeInOut(duration: 0.28) })
 
         animated.removeAll()
         state.modernPanel.clickFigure(.cost)   // the cost curve, or $ → ¥ under it

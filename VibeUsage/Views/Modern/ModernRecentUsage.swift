@@ -279,7 +279,7 @@ struct ModernRecentUsageBody: View {
     }
 }
 extension View {
-    func recentUsageRoll(amount: Double?, trigger: some Equatable, animated: Bool = true) -> some View {
+    func recentUsageRoll(amount: Double?, trigger: some Equatable, animated: Bool) -> some View {
         contentTransition(amount.map { .numericText(value: $0) } ?? .identity)
             .animation(animated ? .easeInOut(duration: 0.28) : nil, value: trigger)
             .transaction { $0.animation = nil }
