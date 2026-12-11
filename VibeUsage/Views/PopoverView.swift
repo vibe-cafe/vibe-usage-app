@@ -55,8 +55,7 @@ struct PopoverView: View {
             // unlinked user can also configure ZCode or export diagnostics.
             headerBar
                 .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 8)
+                .frame(height: Self.headerHeight)
 
             Divider()
                 .background(palette.rule)
@@ -138,8 +137,7 @@ struct PopoverView: View {
             // Header
             headerBar
                 .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 8)
+                .frame(height: Self.headerHeight)
 
             Divider()
                 .background(palette.rule)
@@ -166,7 +164,9 @@ struct PopoverView: View {
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(height: 560)
+            // The scroll view takes what the header and footer leave of the
+            // window, so the whole stack is exactly the window's height.
+            .frame(maxHeight: .infinity)
 
             Divider()
                 .background(palette.rule)
@@ -174,9 +174,19 @@ struct PopoverView: View {
             // Footer
             footerBar
                 .padding(.horizontal, 16)
-                .padding(.vertical, 8)
+                .frame(height: Self.footerHeight)
         }
+        // The window's own height. Until 2026-12-11 the scroll view was a
+        // fixed 560 pt and the stack came to 635 pt, so the window cut the
+        // header's top and the footer's bottom (or, where AppKit followed
+        // the host's minimum size, grew to 635 pt).
+        .frame(height: PopoverPanelSize.classicHeight)
     }
+
+    /// The header's and footer's bands: their content is centered in them,
+    /// with equal space above and below.
+    static let headerHeight: CGFloat = 42
+    static let footerHeight: CGFloat = 31
 
     private var dashboardContent: some View {
         ZStack(alignment: .top) {
