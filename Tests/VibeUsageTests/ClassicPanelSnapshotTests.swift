@@ -3,7 +3,8 @@ import SwiftUI
 import Testing
 @testable import VibeUsage
 
-/// Fixture-only classic panels in a 520 × 620 window matching each appearance.
+/// Fixture-only classic panels in a window matching each appearance: 520 ×
+/// 620, signed out 520 wide at the content's own height (#303).
 struct ClassicPanelSnapshotTests {
     private enum Scene: String, CaseIterable {
         case normal = "01-四个订阅-24H"
@@ -169,7 +170,8 @@ struct ClassicPanelSnapshotTests {
                 .transformEnvironment(\.controlActiveState) { if scene.isKey { $0 = .key } }
                 .environment(fixture.state)
                 .environmentObject(fixture.updater)
-            let host = OffscreenHost(view, size: CGSize(width: 520, height: 620),
+            // Signed out, the window takes the content's own height (#303).
+            let host = OffscreenHost(view, size: CGSize(width: 520, height: try await fixture.classicWindowHeight()),
                                      appearance: appearance == .light ? .aqua : .darkAqua)
             try await host.settle()
             if scene == .customDates {

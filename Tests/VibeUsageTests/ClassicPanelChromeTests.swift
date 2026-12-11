@@ -3,11 +3,11 @@ import SwiftUI
 import Testing
 @testable import VibeUsage
 
-/// The classic panel in `MenuBarController`'s window (a borderless 520 × 620
+/// The classic panel in `MenuBarController`'s window (a borderless
 /// `PopoverPanel` whose content view pins an `NSHostingView` with `.minSize` /
-/// `.maxSize`, the classic size applied after the first layout), drawn off
-/// screen at 2×. The header and footer must sit whole inside the window,
-/// each centered in its band.
+/// `.maxSize`; after the first layout it takes 520 × 620, or the signed-out
+/// view's reported height), drawn off screen at 2×. The header and footer
+/// must sit whole inside the window, each centered in its band.
 ///
 /// Two roots. `.shipped` is what `MenuBarController` really builds: every
 /// shipped build hands `PanelRootView` a skin panel even with no skin
@@ -25,12 +25,20 @@ struct ClassicPanelChromeTests {
         case empty = "暂无数据-无订阅卡-不满一屏"
         case scrolledToEnd = "分布图-滚到底"
         case unlinked = "未登录"
+        case unlinkedWaiting = "未登录-等待浏览器确认"
+        case unlinkedFailed = "未登录-登录失败"
 
         var panel: PanelScene {
             var panel = PanelScene(id: rawValue, lastSyncMinutesAgo: nil, recent: .init(), styleRollout: .released)
             switch self {
             case .noSubscriptions, .empty: panel.showQuotaSection = false
             case .unlinked: panel.linked = false
+            case .unlinkedWaiting:
+                panel.linked = false
+                panel.signIn = .waiting
+            case .unlinkedFailed:
+                panel.linked = false
+                panel.signIn = .failed
             default: break
             }
             return panel
@@ -40,7 +48,7 @@ struct ClassicPanelChromeTests {
     @Test @MainActor func headerAndFooterSitWholeAndCentered() async throws {
         for root in ClassicPanelWindow.Root.allCases {
             for appearance in [AppearanceMode.dark, .light] {
-                for scene in Scene.allCases where scene != .unlinked {
+                for scene in Scene.allCases where scene.panel.linked {
                     let window = try await ClassicPanelWindow(scene.panel, root: root, appearance: appearance,
                                                              scrolledToEnd: scene == .scrolledToEnd,
                                                              hasNoData: scene == .empty)
@@ -62,27 +70,63 @@ struct ClassicPanelChromeTests {
         }
     }
 
-    /// The unlinked view keeps its own height and has no footer; its header
-    /// is the dashboard's and is centered the same way.
-    @Test @MainActor func unlinkedHeaderIsCentered() async throws {
+    /// Signed out, the window takes the content's own height (#303): idle,
+    /// waiting for the browser and failed, against the window's top edge with
+    /// nothing transparent. Until 2026-12-11 the shipped root centered the
+    /// content in a 620 pt window, with 151 pt (idle) of empty window above
+    /// and below it. The header is the dashboard's, centered the same way.
+    @Test @MainActor func signedOutWindowTakesTheContentsHeight() async throws {
         for root in ClassicPanelWindow.Root.allCases {
             for appearance in [AppearanceMode.dark, .light] {
-                let window = try await ClassicPanelWindow(Scene.unlinked.panel, root: root, appearance: appearance,
-                                                         scrolledToEnd: false, hasNoData: false)
-                defer { window.close() }
-                let label = "\(root) \(appearance)"
-                let chrome = try #require(ChromeMeasurement(try window.bitmap()), "\(label)")
-                #expect(chrome.headerRule - chrome.top == 2 * Int(PopoverView.headerHeight), "\(label) \(chrome)")
-                #expect(abs(chrome.header.top - chrome.header.bottom) <= 1, "\(label) header \(chrome.header)")
+                for scene in Scene.allCases where !scene.panel.linked {
+                    let window = try await ClassicPanelWindow(scene.panel, root: root, appearance: appearance,
+                                                             scrolledToEnd: false, hasNoData: false)
+                    defer { window.close() }
+                    let label = "\(root) \(appearance) \(scene.rawValue)"
+                    let reported = try #require(window.reportedSignedOutHeight, "\(label)")
+                    #expect(reported > 200 && reported < PopoverPanelSize.classicHeight, "\(label) \(reported)")
+                    #expect(window.panel.frame.size == NSSize(width: 520, height: reported), "\(label)")
+                    let chrome = try #require(ChromeMeasurement(try window.bitmap()), "\(label)")
+                    #expect(chrome.transparentPixels == 0, "\(label)")
+                    #expect(chrome.top == 0 && chrome.headerRule == 2 * Int(PopoverView.headerHeight), "\(label) \(chrome)")
+                    #expect(abs(chrome.header.top - chrome.header.bottom) <= 1, "\(label) header \(chrome.header)")
+                }
             }
+        }
+    }
+
+    /// Signing in while the panel shows takes the window to the dashboard's
+    /// 620 pt and signing out back to the signed-out height, each on the next
+    /// report, with the top edge (under the icon) where it was.
+    @Test @MainActor func signingInAndOutMovesOnlyTheBottomEdge() async throws {
+        for root in ClassicPanelWindow.Root.allCases {
+            let window = try await ClassicPanelWindow(Scene.unlinkedWaiting.panel, root: root, appearance: .dark,
+                                                     scrolledToEnd: false, hasNoData: false)
+            defer { window.close() }
+            let top = window.panel.frame.maxY
+            let signedOut = window.panel.frame.height
+            window.state.deviceLink.cancel()
+            window.state.isConfigured = true
+            try await window.followReportedHeight()
+            #expect(window.reportedSignedOutHeight == nil, "\(root)")
+            #expect(window.panel.frame.height == PopoverPanelSize.classicHeight && window.panel.frame.maxY == top, "\(root)")
+            let signedIn = try #require(ChromeMeasurement(try window.bitmap()), "\(root)")
+            #expect(signedIn.transparentPixels == 0 && signedIn.top == 0 && signedIn.footer != nil, "\(root) \(signedIn)")
+
+            window.state.isConfigured = false
+            try await window.followReportedHeight()
+            let back = try #require(window.reportedSignedOutHeight, "\(root)")
+            #expect(back < signedOut, "\(root): idle \(back), waiting was \(signedOut)")
+            #expect(window.panel.frame.height == back && window.panel.frame.maxY == top, "\(root)")
+            let signedOutAgain = try #require(ChromeMeasurement(try window.bitmap()), "\(root)")
+            #expect(signedOutAgain.transparentPixels == 0 && signedOutAgain.top == 0, "\(root) \(signedOutAgain)")
         }
     }
 
     /// `VIBE_USAGE_RENDER_CLASSIC_CHROME=<dir>`: the scenes above, on both
     /// roots, dark and light, as PNGs at 2×, with the window's size and the
     /// measured gaps printed in points. `发行版-带皮肤环境/` is what users
-    /// see; under `无皮肤环境/` the window follows the content (the unlinked
-    /// view's window is its own 318 pt there, not the shipped 620 pt).
+    /// see; `无皮肤环境/` is a launch with skins switched off.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VIBE_USAGE_RENDER_CLASSIC_CHROME"] != nil))
     @MainActor func renderChrome() async throws {
         let output = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["VIBE_USAGE_RENDER_CLASSIC_CHROME"]),
@@ -125,6 +169,14 @@ private final class ClassicPanelWindow {
     let panel: PopoverPanel
     private let host: NSView
     private let fixture: PanelFixture
+    private let report = Report()
+
+    private final class Report { var signedOutHeight: CGFloat? }
+
+    var state: AppState { fixture.state }
+    /// The classic view's last report: its signed-out height, nil once the
+    /// dashboard shows.
+    var reportedSignedOutHeight: CGFloat? { report.signedOutHeight }
     private let skin: SkinPanel?
     private let skinLibrary = FileManager.default.temporaryDirectory
         .appending(path: "ClassicPanelChrome-\(UUID().uuidString)")
@@ -151,7 +203,8 @@ private final class ClassicPanelWindow {
         case .withoutSkins:
             skin = nil
         }
-        let view = PanelRootView(layout: ModernPanelLayout())
+        let report = report
+        let view = PanelRootView(layout: ModernPanelLayout(), onClassicHeightChange: { report.signedOutHeight = $0 })
             .environment(\.skinPanel, skin)
             .environment(fixture.state)
             .environmentObject(fixture.updater)
@@ -177,14 +230,28 @@ private final class ClassicPanelWindow {
         content.wantsLayer = true
         try await settle()
         // What `positionPanel` does on every open: the classic size, after
-        // the host's first layout.
-        animator.panelWillOpen(panel, size: PopoverPanelSize.target(skin: nil, style: .classic, modernHeight: 0,
-                                                                     maxHeight: .infinity))
+        // the host's first layout delivered the signed-out height.
+        animator.panelWillOpen(panel, size: size)
         try await settle()
         if scrolledToEnd {
             try scrollToEnd()
             try await settle()
         }
+    }
+
+    /// `MenuBarController.panelSize(for:)` for the classic panel.
+    private var size: NSSize {
+        PopoverPanelSize.target(skin: nil, style: .classic, modernHeight: 0,
+                                classicSignedOutHeight: state.isConfigured ? nil : report.signedOutHeight,
+                                maxHeight: .infinity)
+    }
+
+    /// What `MenuBarController.classicHeightDidChange` does with a new report
+    /// while the panel shows: the new size, at once, keeping the top edge.
+    func followReportedHeight() async throws {
+        try await settle()
+        animator.apply(panel, size: size, disclosureStart: nil, canAnimate: false, cap: .infinity)
+        try await settle()
     }
 
     func close() {

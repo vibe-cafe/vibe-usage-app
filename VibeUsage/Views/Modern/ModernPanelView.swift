@@ -30,8 +30,11 @@ struct PanelRootView: View {
     let layout: ModernPanelLayout
     /// Nil while web skins are switched off (`SkinFeature`).
     @Environment(\.skinPanel) private var skin
-    /// The new panel's preferred height; the classic panel is fixed-size.
+    /// The new panel's preferred height.
     var onModernHeightChange: (CGFloat) -> Void = { _ in }
+    /// The classic panel's signed-out height, nil while its dashboard shows
+    /// (`PopoverView.onSignedOutHeightChange`).
+    var onClassicHeightChange: (CGFloat?) -> Void = { _ in }
 
     var body: some View {
         // With skins enabled, the window supplies the viewport even before selection.
@@ -47,7 +50,7 @@ struct PanelRootView: View {
             if (skin?.phase ?? .base) == .base {
                 switch appState.interfaceStyle.current {
                 case .classic:
-                    PopoverView()
+                    PopoverView(onSignedOutHeightChange: onClassicHeightChange)
                         .environment(\.classicPalette, appState.appearance.windowOverride(for: .classicPanel) == .light ? .light : .dark)
                 case .modern:
                     ModernPanelView(maxHeight: layout.maxHeight, followsWindow: true,
