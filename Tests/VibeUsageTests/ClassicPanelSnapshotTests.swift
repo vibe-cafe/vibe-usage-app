@@ -21,6 +21,9 @@ struct ClassicPanelSnapshotTests {
         case unlinkedFailed = "13-未登录-登录失败"
         case unlinkedKey = "14-未登录-面板在焦点"
         case unlinkedWaitingKey = "15-未登录-等待浏览器确认-面板在焦点"
+        case noSubscriptions = "16-无订阅卡"
+        case empty = "17-暂无数据"
+        case emptyNoSubscriptions = "18-暂无数据-无订阅卡"
 
         /// An off-screen window is never key, so the other scenes show the
         /// inactive panel (as behind the browser during a sign-in); these
@@ -44,6 +47,7 @@ struct ClassicPanelSnapshotTests {
             case .syncing: panel.syncStatus = .syncing
             case .syncError: panel.syncStatus = .error("同步出错：连接超时")
             case .customDates: panel.recent?.range = .custom
+            case .noSubscriptions, .emptyNoSubscriptions: panel.showQuotaSection = false
             default: break
             }
             return panel
@@ -156,6 +160,8 @@ struct ClassicPanelSnapshotTests {
             try #require(fixture.state.interfaceStyle.current == .classic)
             try await fixture.prepare()
             if scene == .cost { fixture.state.chartMode = .cost }
+            // An account with nothing recorded yet: 「暂无数据」 in place of the dashboard.
+            if scene == .empty || scene == .emptyNoSubscriptions { fixture.state.hasAnyData = false }
             fixture.state.selectQuotaTab(scene.panel.subscriptions[0])
             let view = PopoverView(initiallyOpenFilter: scene == .filter ? .source : nil,
                                    initiallyHoveredBar: scene == .trendTooltip ? 8 : nil)
