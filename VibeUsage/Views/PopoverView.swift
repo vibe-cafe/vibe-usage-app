@@ -29,10 +29,12 @@ struct PopoverView: View {
         }
         .frame(width: 520)
         .background(palette.panel)
-        // Against the window's top edge, under the menu-bar icon, should the
-        // window be taller for a moment (the turn before it follows a new
-        // height): never centered with empty window above it.
-        .frame(maxHeight: .infinity, alignment: .top)
+        // Against the window's top edge, under the menu-bar icon, whatever
+        // height the window has for the turn before it follows a new one:
+        // taller, the empty part is below; shorter (the code appearing, a
+        // sign-in landing), the content is cut at the bottom, never centered
+        // with its header out of sight. As the new panel's root.
+        .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
         // The quota tooltip is drawn here — the panel's topmost layer — because
         // the card that opens it sits inside the horizontal card scroller and
         // this popover's vertical `ScrollView`, both of which clip their

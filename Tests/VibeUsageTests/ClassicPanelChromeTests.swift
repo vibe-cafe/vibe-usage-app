@@ -102,6 +102,8 @@ struct ClassicPanelChromeTests {
     /// 620 pt and signing out back to the signed-out height, by themselves
     /// (`ClassicPanelSizing.report`, as shipped: the test only changes the
     /// account and waits), with the top edge (under the icon) where it was.
+    /// In the turn before each resize lands, the content starts at the
+    /// window's top edge whether it is taller or shorter than the window.
     @Test @MainActor func signingInAndOutMovesOnlyTheBottomEdge() async throws {
         for root in ClassicPanelWindow.Root.allCases {
             let window = try await ClassicPanelWindow(Scene.unlinkedWaiting.panel, root: root, appearance: .dark,
@@ -112,6 +114,13 @@ struct ClassicPanelChromeTests {
             #expect(window.sizeAtOpen.height == signedOut, "\(root)")
             window.state.deviceLink.cancel()
             window.state.isConfigured = true
+            // The turn before the window follows: the 620 pt dashboard in the
+            // shorter signed-out window starts at its top edge, header in
+            // sight, cut at the bottom (never centered).
+            window.layOut()
+            #expect(window.panel.frame.height == signedOut, "\(root): already resized, nothing to check")
+            let landing = try #require(ChromeMeasurement(try window.bitmap()), "\(root)")
+            #expect(landing.top == 0 && landing.headerRule == 2 * Int(PopoverView.headerHeight), "\(root) \(landing)")
             try await window.settle()
             #expect(window.reportedSignedOutHeight == nil, "\(root)")
             #expect(window.panel.frame.height == PopoverPanelSize.classicHeight && window.panel.frame.maxY == top, "\(root)")
@@ -119,6 +128,10 @@ struct ClassicPanelChromeTests {
             #expect(signedIn.transparentPixels == 0 && signedIn.top == 0 && signedIn.footer != nil, "\(root) \(signedIn)")
 
             window.state.isConfigured = false
+            // The turn before: the signed-out view at the top of the 620 pt window.
+            window.layOut()
+            let leaving = try #require(ChromeMeasurement(try window.bitmap()), "\(root)")
+            #expect(leaving.top == 0 && leaving.headerRule == 2 * Int(PopoverView.headerHeight), "\(root) \(leaving)")
             try await window.settle()
             let back = try #require(window.reportedSignedOutHeight, "\(root)")
             #expect(back < signedOut, "\(root): idle \(back), waiting was \(signedOut)")
@@ -258,6 +271,12 @@ private final class ClassicPanelWindow {
         animator.stop()
         fixture.tearDown()
         try? FileManager.default.removeItem(at: skinLibrary)
+    }
+
+    /// One synchronous layout pass, no run-loop turn: what the window shows
+    /// before the sizing's resize lands.
+    func layOut() {
+        host.layoutSubtreeIfNeeded()
     }
 
     /// A few layout passes and run-loop turns: SwiftUI's reports and the
