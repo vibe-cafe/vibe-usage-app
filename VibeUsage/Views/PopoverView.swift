@@ -177,9 +177,10 @@ struct PopoverView: View {
                 .frame(height: Self.footerHeight)
         }
         // The window's own height. Until 2026-12-11 the scroll view was a
-        // fixed 560 pt and the stack came to 635 pt, so the window cut the
-        // header's top and the footer's bottom (or, where AppKit followed
-        // the host's minimum size, grew to 635 pt).
+        // fixed 560 pt and the stack came to 635 pt: with a skin panel in
+        // the environment (every build since 0.10.0) the root takes the
+        // window's 620 pt and the window cut 7.5 pt off the header's top and
+        // the footer's bottom; without one the window grew to 635 pt.
         .frame(height: PopoverPanelSize.classicHeight)
     }
 

@@ -8,11 +8,14 @@ import Testing
 /// `.minSize` / `.maxSize`), drawn off screen at 2×. The header and footer
 /// must sit whole inside the window, each centered in its band.
 ///
-/// Until 2026-12-11 the dashboard's stack (header, a fixed 560 pt scroll
-/// view, footer) was 15 pt taller than the window, which cut 7.5 pt off the
-/// top and the bottom: the header's buttons sat 4 pt below the window's top
-/// edge and 7.5 pt above its rule, the footer's text 9.5 pt below its rule
-/// and 1.5 pt above the window's bottom edge.
+/// Both roots are checked. Shipped builds hand `PanelRootView` a skin panel
+/// even with no skin selected (`SkinFeatureEnvironment`), and the root then
+/// lets the window decide the height; without skins (an ineligible launch)
+/// the content's own size reaches the window. Until 2026-12-11 the
+/// dashboard's stack (header, a fixed 560 pt scroll view, footer) was 635 pt:
+/// on the shipped root the 620 pt window cut 7.5 pt off its top and bottom
+/// (header buttons 4 pt below the top edge, footer text 1.5 pt above the
+/// bottom edge); without skins the window grew to 635 pt.
 struct ClassicPanelChromeTests {
     private enum Scene: String, CaseIterable {
         case subscriptions = "四个订阅-滚动前"
@@ -33,42 +36,65 @@ struct ClassicPanelChromeTests {
     }
 
     @Test @MainActor func headerAndFooterSitWholeAndCentered() async throws {
-        for appearance in [AppearanceMode.dark, .light] {
-            for scene in Scene.allCases where scene != .unlinked {
-                let window = try await ClassicPanelWindow(scene.panel, appearance: appearance,
-                                                         scrolledToEnd: scene == .scrolledToEnd, hasNoData: scene == .empty)
-                defer { window.close() }
-                let label = "\(appearance) \(scene.rawValue)"
-                #expect(window.panel.frame.size == NSSize(width: 520, height: PopoverPanelSize.classicHeight), "\(label)")
-                let chrome = try #require(ChromeMeasurement(try window.bitmap()), "\(label)")
-                #expect(chrome.transparentPixels == 0, "\(label)")
-                // One pixel at 2× of slack for antialiased edges.
-                #expect(abs(chrome.header.top - chrome.header.bottom) <= 1, "\(label) header \(chrome.header)")
-                #expect(abs(chrome.footer.top - chrome.footer.bottom) <= 1, "\(label) footer \(chrome.footer)")
+        for root in ClassicPanelWindow.Root.allCases {
+            for appearance in [AppearanceMode.dark, .light] {
+                for scene in Scene.allCases where scene != .unlinked {
+                    let window = try await ClassicPanelWindow(scene.panel, root: root, appearance: appearance,
+                                                             scrolledToEnd: scene == .scrolledToEnd,
+                                                             hasNoData: scene == .empty)
+                    defer { window.close() }
+                    let label = "\(root) \(appearance) \(scene.rawValue)"
+                    #expect(window.panel.frame.size == NSSize(width: 520, height: PopoverPanelSize.classicHeight), "\(label)")
+                    let chrome = try #require(ChromeMeasurement(try window.bitmap()), "\(label)")
+                    #expect(chrome.transparentPixels == 0, "\(label)")
+                    #expect(chrome.top == 0 && chrome.headerRule == 2 * Int(PopoverView.headerHeight), "\(label) \(chrome)")
+                    // One pixel at 2× of slack for antialiased edges.
+                    #expect(abs(chrome.header.top - chrome.header.bottom) <= 1, "\(label) header \(chrome.header)")
+                    let footer = try #require(chrome.footer, "\(label)")
+                    #expect(abs(footer.top - footer.bottom) <= 1, "\(label) footer \(footer)")
+                }
             }
         }
     }
 
-    /// `VIBE_USAGE_RENDER_CLASSIC_CHROME=<dir>`: the scenes above, dark and
-    /// light, as PNGs at 2×, with the measured gaps printed in points.
+    /// The unlinked view keeps its own height and has no footer; its header
+    /// is the dashboard's and is centered the same way.
+    @Test @MainActor func unlinkedHeaderIsCentered() async throws {
+        for root in ClassicPanelWindow.Root.allCases {
+            for appearance in [AppearanceMode.dark, .light] {
+                let window = try await ClassicPanelWindow(Scene.unlinked.panel, root: root, appearance: appearance,
+                                                         scrolledToEnd: false, hasNoData: false)
+                defer { window.close() }
+                let label = "\(root) \(appearance)"
+                let chrome = try #require(ChromeMeasurement(try window.bitmap()), "\(label)")
+                #expect(chrome.headerRule - chrome.top == 2 * Int(PopoverView.headerHeight), "\(label) \(chrome)")
+                #expect(abs(chrome.header.top - chrome.header.bottom) <= 1, "\(label) header \(chrome.header)")
+            }
+        }
+    }
+
+    /// `VIBE_USAGE_RENDER_CLASSIC_CHROME=<dir>`: the scenes above, on both
+    /// roots, dark and light, as PNGs at 2×, with the window's size and the
+    /// measured gaps printed in points.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VIBE_USAGE_RENDER_CLASSIC_CHROME"] != nil))
     @MainActor func renderChrome() async throws {
-        let root = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["VIBE_USAGE_RENDER_CLASSIC_CHROME"]),
-                       isDirectory: true)
-        for appearance in [AppearanceMode.dark, .light] {
-            let directory = root.appendingPathComponent(appearance == .dark ? "深色" : "浅色", isDirectory: true)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            for scene in Scene.allCases {
-                let window = try await ClassicPanelWindow(scene.panel, appearance: appearance,
-                                                         scrolledToEnd: scene == .scrolledToEnd, hasNoData: scene == .empty)
-                defer { window.close() }
-                let bitmap = try window.bitmap()
-                try #require(bitmap.representation(using: .png, properties: [:]))
-                    .write(to: directory.appendingPathComponent(scene.rawValue + ".png"))
-                if let chrome = ChromeMeasurement(bitmap) {
-                    print("classic chrome \(appearance) \(scene.rawValue): window \(window.panel.frame.size), \(chrome)")
-                } else {
-                    print("classic chrome \(appearance) \(scene.rawValue): window \(window.panel.frame.size), no rules found")
+        let output = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["VIBE_USAGE_RENDER_CLASSIC_CHROME"]),
+                         isDirectory: true)
+        for root in ClassicPanelWindow.Root.allCases {
+            for appearance in [AppearanceMode.dark, .light] {
+                let directory = output.appendingPathComponent(root.rawValue, isDirectory: true)
+                    .appendingPathComponent(appearance == .dark ? "深色" : "浅色", isDirectory: true)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                for scene in Scene.allCases {
+                    let window = try await ClassicPanelWindow(scene.panel, root: root, appearance: appearance,
+                                                             scrolledToEnd: scene == .scrolledToEnd,
+                                                             hasNoData: scene == .empty)
+                    defer { window.close() }
+                    let bitmap = try window.bitmap()
+                    try #require(bitmap.representation(using: .png, properties: [:]))
+                        .write(to: directory.appendingPathComponent(scene.rawValue + ".png"))
+                    let chrome = ChromeMeasurement(bitmap).map(String.init(describing:)) ?? "no header rule found"
+                    print("classic chrome \(root.rawValue) \(appearance) \(scene.rawValue): window \(window.panel.frame.size), \(chrome)")
                 }
             }
         }
@@ -79,13 +105,26 @@ struct ClassicPanelChromeTests {
 /// ordered in.
 @MainActor
 private final class ClassicPanelWindow {
+    enum Root: String, CaseIterable, CustomStringConvertible {
+        /// What every shipped build gets: a skin panel, no skin selected
+        /// (`.base`), so the root takes the window's height.
+        case shipped = "发行版-带皮肤环境"
+        /// Skins switched off: no skin panel in the environment.
+        case withoutSkins = "无皮肤环境"
+
+        var description: String { rawValue }
+    }
+
     let panel: PopoverPanel
     private let host: NSView
     private let fixture: PanelFixture
+    private let skin: SkinPanel?
+    private let skinLibrary = FileManager.default.temporaryDirectory
+        .appending(path: "ClassicPanelChrome-\(UUID().uuidString)")
     private let animator = PanelHeightAnimator()
 
     /// `hasNoData`: an account with nothing recorded yet (「暂无数据」).
-    init(_ scene: PanelScene, appearance: AppearanceMode, scrolledToEnd: Bool, hasNoData: Bool) async throws {
+    init(_ scene: PanelScene, root: Root, appearance: AppearanceMode, scrolledToEnd: Bool, hasNoData: Bool) async throws {
         _ = NSApplication.shared
         fixture = PanelFixture(scene, appliesAppearance: true)
         fixture.state.appearance.select(appearance)
@@ -94,10 +133,22 @@ private final class ClassicPanelWindow {
         if hasNoData { fixture.state.hasAnyData = false }
         if scene.linked { fixture.state.lastSyncTime = Date().addingTimeInterval(-11 * 60) }
         if let first = scene.subscriptions.first { fixture.state.selectQuotaTab(first) }
-        let root = PanelRootView(layout: ModernPanelLayout())
+        switch root {
+        case .shipped:
+            let skin = SkinPanel(appState: fixture.state,
+                                 library: SkinLibrary(root: skinLibrary, builtIns: BuiltInSkins.folders(includingFixtures: false),
+                                                      interface: .current),
+                                 host: StubSkinHost())
+            try #require(skin.phase == .base && skin.stagedSize == nil)
+            self.skin = skin
+        case .withoutSkins:
+            skin = nil
+        }
+        let view = PanelRootView(layout: ModernPanelLayout())
+            .environment(\.skinPanel, skin)
             .environment(fixture.state)
             .environmentObject(fixture.updater)
-        let hosting = NSHostingView(rootView: root)
+        let hosting = NSHostingView(rootView: view)
         hosting.translatesAutoresizingMaskIntoConstraints = false
         hosting.sizingOptions = [.minSize, .maxSize]
         host = hosting
@@ -132,6 +183,7 @@ private final class ClassicPanelWindow {
     func close() {
         animator.stop()
         fixture.tearDown()
+        try? FileManager.default.removeItem(at: skinLibrary)
     }
 
     private func settle() async throws {
@@ -171,8 +223,9 @@ private final class ClassicPanelWindow {
 }
 
 /// Header and footer gaps on a 2× render, in pixels: the ink (anything that
-/// differs from the panel's color in RGB) between the window's top edge and
-/// the header's rule, and between the footer's rule and the bottom edge.
+/// differs from the panel's color in RGB) between the panel's top edge (its
+/// first opaque row) and the header's rule, and between the footer's rule
+/// and the bottom edge.
 private struct ChromeMeasurement: CustomStringConvertible {
     struct Gaps: CustomStringConvertible {
         var top, bottom, left, right: Int
@@ -182,13 +235,18 @@ private struct ChromeMeasurement: CustomStringConvertible {
     }
 
     var header: Gaps
-    var footer: Gaps
-    /// The header rule's top and the footer rule's bottom, in pixels.
-    var rules: (Int, Int)
+    /// Nil without a second full-width rule (the unlinked view).
+    var footer: Gaps?
+    /// The panel's first opaque row and the header rule's top, in pixels.
+    var top: Int
+    var headerRule: Int
+    var footerRule: Int?
     var transparentPixels: Int
 
     var description: String {
-        "header [\(header)], footer [\(footer)], rules at \(Double(rules.0) / 2) pt and \(Double(rules.1) / 2) pt, transparent pixels \(transparentPixels)"
+        let footerText = footer.map { "footer [\($0)], footer rule ends \(Double((footerRule ?? 0) + 1) / 2) pt" } ?? "no footer"
+        return "panel top \(Double(top) / 2) pt, header [\(header)], header rule at \(Double(headerRule) / 2) pt, "
+            + "\(footerText), transparent pixels \(transparentPixels)"
     }
 
     init?(_ rep: NSBitmapImageRep) {
@@ -202,36 +260,43 @@ private struct ChromeMeasurement: CustomStringConvertible {
         func distance(_ a: (Int, Int, Int, Int), _ b: (Int, Int, Int, Int)) -> Int {
             max(abs(a.0 - b.0), abs(a.1 - b.1), abs(a.2 - b.2))
         }
-        // The panel's color: 3 pt in from the left, half way down (the
-        // scroll view's leading padding).
-        let panel = pixel(6, height / 2)
         var transparent = 0
         for y in 0..<height {
             for x in 0..<width where pixel(x, y).3 < 255 { transparent += 1 }
         }
-        // A rule: one color across the whole width, not the panel's.
+        guard let top = (0..<height).first(where: { pixel(6, $0).3 == 255 }) else { return nil }
+        // The panel's color: 3 pt in from the left, 2 pt into the panel.
+        let panel = pixel(6, top + 4)
+        // A rule: one opaque color across the whole width, not the panel's.
         func isRule(_ y: Int) -> Bool {
             let first = pixel(0, y)
             guard first.3 == 255, distance(first, panel) > 3 else { return false }
             return (0..<width).allSatisfy { distance(pixel($0, y), first) <= 3 }
         }
-        guard let headerRule = (0..<height).first(where: isRule),
-              let footerRule = (0..<height).reversed().first(where: isRule), footerRule > headerRule + 2 else { return nil }
         func gaps(_ rows: Range<Int>) -> Gaps? {
-            var (top, bottom, left, right) = (Int.max, Int.min, Int.max, Int.min)
+            var (minY, maxY, minX, maxX) = (Int.max, Int.min, Int.max, Int.min)
             for y in rows {
                 for x in 0..<width where pixel(x, y).3 == 255 && distance(pixel(x, y), panel) > 14 {
-                    (top, bottom) = (min(top, y), max(bottom, y))
-                    (left, right) = (min(left, x), max(right, x))
+                    (minY, maxY) = (min(minY, y), max(maxY, y))
+                    (minX, maxX) = (min(minX, x), max(maxX, x))
                 }
             }
-            guard top <= bottom else { return nil }
-            return Gaps(top: top - rows.lowerBound, bottom: rows.upperBound - 1 - bottom, left: left, right: width - 1 - right)
+            guard minY <= maxY else { return nil }
+            return Gaps(top: minY - rows.lowerBound, bottom: rows.upperBound - 1 - maxY, left: minX, right: width - 1 - maxX)
         }
-        guard let header = gaps(0..<headerRule), let footer = gaps((footerRule + 1)..<height) else { return nil }
+        guard let headerRule = (top..<height).first(where: isRule), let header = gaps(top..<headerRule) else { return nil }
+        self.top = top
+        self.headerRule = headerRule
         self.header = header
-        self.footer = footer
-        rules = (headerRule, footerRule + 1)
+        // The footer's rule: the last one, below the header's own band.
+        if let last = (0..<height).reversed().first(where: isRule), last > headerRule + 2,
+           let bottom = (last..<height).last(where: { pixel(6, $0).3 == 255 }) {
+            footerRule = last
+            footer = gaps((last + 1)..<(bottom + 1))
+        } else {
+            footerRule = nil
+            footer = nil
+        }
         transparentPixels = transparent
     }
 }
