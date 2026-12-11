@@ -3,15 +3,17 @@ import SwiftUI
 import Testing
 @testable import VibeUsage
 
-/// The classic panel set up as `MenuBarController` sets it up (a borderless
-/// 520 × 620 `PopoverPanel` whose content view pins an `NSHostingView` with
-/// `.minSize` / `.maxSize`), drawn off screen at 2×. The header and footer
-/// must sit whole inside the window, each centered in its band.
+/// The classic panel in `MenuBarController`'s window (a borderless 520 × 620
+/// `PopoverPanel` whose content view pins an `NSHostingView` with `.minSize` /
+/// `.maxSize`, the classic size applied after the first layout), drawn off
+/// screen at 2×. The header and footer must sit whole inside the window,
+/// each centered in its band.
 ///
-/// Both roots are checked. Shipped builds hand `PanelRootView` a skin panel
-/// even with no skin selected (`SkinFeatureEnvironment`), and the root then
-/// lets the window decide the height; without skins (an ineligible launch)
-/// the content's own size reaches the window. Until 2026-12-11 the
+/// Two roots. `.shipped` is what `MenuBarController` really builds: every
+/// shipped build hands `PanelRootView` a skin panel even with no skin
+/// selected (`SkinFeatureEnvironment`), and the root then lets the window
+/// decide the height. `.withoutSkins` is an ineligible launch (skins switched
+/// off), where the content's own size reaches the window. Until 2026-12-11 the
 /// dashboard's stack (header, a fixed 560 pt scroll view, footer) was 635 pt:
 /// on the shipped root the 620 pt window cut 7.5 pt off its top and bottom
 /// (header buttons 4 pt below the top edge, footer text 1.5 pt above the
@@ -48,10 +50,13 @@ struct ClassicPanelChromeTests {
                     let chrome = try #require(ChromeMeasurement(try window.bitmap()), "\(label)")
                     #expect(chrome.transparentPixels == 0, "\(label)")
                     #expect(chrome.top == 0 && chrome.headerRule == 2 * Int(PopoverView.headerHeight), "\(label) \(chrome)")
-                    // One pixel at 2× of slack for antialiased edges.
+                    // One pixel at 2× of slack for antialiased edges. The
+                    // footer's ink (25 px) cannot split its 62 px band
+                    // evenly (19 / 18 today), so it gets three: a glyph a
+                    // pixel off must not fail it, and the old 19 / 3 still does.
                     #expect(abs(chrome.header.top - chrome.header.bottom) <= 1, "\(label) header \(chrome.header)")
                     let footer = try #require(chrome.footer, "\(label)")
-                    #expect(abs(footer.top - footer.bottom) <= 1, "\(label) footer \(footer)")
+                    #expect(abs(footer.top - footer.bottom) <= 3, "\(label) footer \(footer)")
                 }
             }
         }
@@ -75,7 +80,9 @@ struct ClassicPanelChromeTests {
 
     /// `VIBE_USAGE_RENDER_CLASSIC_CHROME=<dir>`: the scenes above, on both
     /// roots, dark and light, as PNGs at 2×, with the window's size and the
-    /// measured gaps printed in points.
+    /// measured gaps printed in points. `发行版-带皮肤环境/` is what users
+    /// see; under `无皮肤环境/` the window follows the content (the unlinked
+    /// view's window is its own 318 pt there, not the shipped 620 pt).
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VIBE_USAGE_RENDER_CLASSIC_CHROME"] != nil))
     @MainActor func renderChrome() async throws {
         let output = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["VIBE_USAGE_RENDER_CLASSIC_CHROME"]),
