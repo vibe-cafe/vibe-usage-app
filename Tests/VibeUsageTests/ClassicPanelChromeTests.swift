@@ -130,6 +130,7 @@ struct ClassicPanelChromeTests {
             window.state.isConfigured = false
             // The turn before: the signed-out view at the top of the 620 pt window.
             window.layOut()
+            #expect(window.panel.frame.height == PopoverPanelSize.classicHeight, "\(root): already resized, nothing to check")
             let leaving = try #require(ChromeMeasurement(try window.bitmap()), "\(root)")
             #expect(leaving.top == 0 && leaving.headerRule == 2 * Int(PopoverView.headerHeight), "\(root) \(leaving)")
             try await window.settle()
