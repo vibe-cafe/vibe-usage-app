@@ -85,6 +85,9 @@ struct ClassicPanelChromeTests {
                     let label = "\(root) \(appearance) \(scene.rawValue)"
                     let reported = try #require(window.reportedSignedOutHeight, "\(label)")
                     #expect(reported > 200 && reported < PopoverPanelSize.classicHeight, "\(label) \(reported)")
+                    // The open itself, before any later turn: `positionPanel`'s
+                    // synchronous pass must already have the height.
+                    #expect(window.sizeAtOpen == NSSize(width: 520, height: reported), "\(label)")
                     #expect(window.panel.frame.size == NSSize(width: 520, height: reported), "\(label)")
                     let chrome = try #require(ChromeMeasurement(try window.bitmap()), "\(label)")
                     #expect(chrome.transparentPixels == 0, "\(label)")
@@ -96,8 +99,9 @@ struct ClassicPanelChromeTests {
     }
 
     /// Signing in while the panel shows takes the window to the dashboard's
-    /// 620 pt and signing out back to the signed-out height, each on the next
-    /// report, with the top edge (under the icon) where it was.
+    /// 620 pt and signing out back to the signed-out height, by themselves
+    /// (`ClassicPanelSizing.report`, as shipped: the test only changes the
+    /// account and waits), with the top edge (under the icon) where it was.
     @Test @MainActor func signingInAndOutMovesOnlyTheBottomEdge() async throws {
         for root in ClassicPanelWindow.Root.allCases {
             let window = try await ClassicPanelWindow(Scene.unlinkedWaiting.panel, root: root, appearance: .dark,
@@ -105,16 +109,17 @@ struct ClassicPanelChromeTests {
             defer { window.close() }
             let top = window.panel.frame.maxY
             let signedOut = window.panel.frame.height
+            #expect(window.sizeAtOpen.height == signedOut, "\(root)")
             window.state.deviceLink.cancel()
             window.state.isConfigured = true
-            try await window.followReportedHeight()
+            try await window.settle()
             #expect(window.reportedSignedOutHeight == nil, "\(root)")
             #expect(window.panel.frame.height == PopoverPanelSize.classicHeight && window.panel.frame.maxY == top, "\(root)")
             let signedIn = try #require(ChromeMeasurement(try window.bitmap()), "\(root)")
             #expect(signedIn.transparentPixels == 0 && signedIn.top == 0 && signedIn.footer != nil, "\(root) \(signedIn)")
 
             window.state.isConfigured = false
-            try await window.followReportedHeight()
+            try await window.settle()
             let back = try #require(window.reportedSignedOutHeight, "\(root)")
             #expect(back < signedOut, "\(root): idle \(back), waiting was \(signedOut)")
             #expect(window.panel.frame.height == back && window.panel.frame.maxY == top, "\(root)")
@@ -169,14 +174,15 @@ private final class ClassicPanelWindow {
     let panel: PopoverPanel
     private let host: NSView
     private let fixture: PanelFixture
-    private let report = Report()
-
-    private final class Report { var signedOutHeight: CGFloat? }
+    /// `MenuBarController`'s sizing for the classic window, the same object.
+    private let sizing: ClassicPanelSizing
+    /// The size the window opened at, read straight after the open.
+    private(set) var sizeAtOpen: NSSize = .zero
 
     var state: AppState { fixture.state }
     /// The classic view's last report: its signed-out height, nil once the
     /// dashboard shows.
-    var reportedSignedOutHeight: CGFloat? { report.signedOutHeight }
+    var reportedSignedOutHeight: CGFloat? { sizing.reportedSignedOutHeight }
     private let skin: SkinPanel?
     private let skinLibrary = FileManager.default.temporaryDirectory
         .appending(path: "ClassicPanelChrome-\(UUID().uuidString)")
@@ -203,8 +209,15 @@ private final class ClassicPanelWindow {
         case .withoutSkins:
             skin = nil
         }
-        let report = report
-        let view = PanelRootView(layout: ModernPanelLayout(), onClassicHeightChange: { report.signedOutHeight = $0 })
+        let state = fixture.state
+        let rootSkin = self.skin
+        let sizing = ClassicPanelSizing(
+            animator: animator,
+            isConfigured: { state.isConfigured },
+            isInCharge: { rootSkin?.size == nil && state.interfaceStyle.current == .classic }
+        )
+        self.sizing = sizing
+        let view = PanelRootView(layout: ModernPanelLayout(), onClassicHeightChange: { sizing.report($0) })
             .environment(\.skinPanel, skin)
             .environment(fixture.state)
             .environmentObject(fixture.updater)
@@ -228,30 +241,17 @@ private final class ClassicPanelWindow {
             hosting.bottomAnchor.constraint(equalTo: content.bottomAnchor),
         ])
         content.wantsLayer = true
-        try await settle()
-        // What `positionPanel` does on every open: the classic size, after
-        // the host's first layout delivered the signed-out height.
-        animator.panelWillOpen(panel, size: size)
+        sizing.panel = panel
+        sizing.host = hosting
+        // What `positionPanel` does on every open, with nothing laid out
+        // before it: the shipped synchronous pass and size.
+        animator.panelWillOpen(panel, size: sizing.sizeForOpen())
+        sizeAtOpen = panel.frame.size
         try await settle()
         if scrolledToEnd {
             try scrollToEnd()
             try await settle()
         }
-    }
-
-    /// `MenuBarController.panelSize(for:)` for the classic panel.
-    private var size: NSSize {
-        PopoverPanelSize.target(skin: nil, style: .classic, modernHeight: 0,
-                                classicSignedOutHeight: state.isConfigured ? nil : report.signedOutHeight,
-                                maxHeight: .infinity)
-    }
-
-    /// What `MenuBarController.classicHeightDidChange` does with a new report
-    /// while the panel shows: the new size, at once, keeping the top edge.
-    func followReportedHeight() async throws {
-        try await settle()
-        animator.apply(panel, size: size, disclosureStart: nil, canAnimate: false, cap: .infinity)
-        try await settle()
     }
 
     func close() {
@@ -260,7 +260,9 @@ private final class ClassicPanelWindow {
         try? FileManager.default.removeItem(at: skinLibrary)
     }
 
-    private func settle() async throws {
+    /// A few layout passes and run-loop turns: SwiftUI's reports and the
+    /// sizing's resizes on the next turn land.
+    func settle() async throws {
         for _ in 0..<3 {
             host.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(30))

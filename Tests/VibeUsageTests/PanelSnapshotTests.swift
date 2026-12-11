@@ -1153,12 +1153,6 @@ final class OffscreenHost<Content: View> {
         return collect(in: host)
     }
 
-    /// A new content size, as `MenuBarController` gives the window a new height.
-    func resize(to size: CGSize) {
-        window.setContentSize(size)
-        host.frame = NSRect(origin: .zero, size: size)
-    }
-
     /// Scrolls the panel's middle (the one `NSScrollView`) to its end.
     func scrollToEnd() {
         func find(_ view: NSView) -> NSScrollView? {
