@@ -1,7 +1,7 @@
 import Foundation
 
 enum AppConfig {
-    static let version = "0.10.1"
+    static let version = "0.10.2"
     static let interfaceStyleReleased = true
     /// The appearance preference (浅色 / 深色 / 跟随系统) drives both native panels, Settings and skins.
     /// Open since the 外观 page shipped (#245); closing it keeps the panels and Settings dark
