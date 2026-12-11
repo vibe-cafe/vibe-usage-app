@@ -65,17 +65,19 @@ enum MenuBarPanelGeometry {
 /// The size the popover panel should have.
 enum PopoverPanelSize {
     static let baseWidth: CGFloat = 520
-    /// The classic panel's fixed height.
+    /// The classic dashboard's fixed height.
     static let classicHeight: CGFloat = 620
 
     /// A skin's own size while it owns the panel (its manifest's width; its
     /// height capped by the screen like the new panel's), else the base
-    /// style's: classic 520 × 620, the new panel 520 wide at the height its
-    /// content asked for.
-    static func target(skin: CGSize?, style: InterfaceStyle, modernHeight: CGFloat, maxHeight: CGFloat) -> NSSize {
+    /// style's: classic 520 × 620 (the signed-out view at its own height,
+    /// `classicSignedOutHeight`, #303), the new panel 520 wide at the height
+    /// its content asked for.
+    static func target(skin: CGSize?, style: InterfaceStyle, modernHeight: CGFloat,
+                       classicSignedOutHeight: CGFloat? = nil, maxHeight: CGFloat) -> NSSize {
         if let skin { return NSSize(width: skin.width, height: min(skin.height, maxHeight)) }
         switch style {
-        case .classic: return NSSize(width: baseWidth, height: classicHeight)
+        case .classic: return NSSize(width: baseWidth, height: classicSignedOutHeight ?? classicHeight)
         case .modern: return NSSize(width: baseWidth, height: min(modernHeight, maxHeight))
         }
     }
@@ -263,6 +265,64 @@ final class PanelHeightAnimator: NSObject {
 
     @objc private func tick(_ link: CADisplayLink) {
         step(at: link.targetTimestamp)
+    }
+}
+
+/// The classic panel's window height (#303): 620 pt for the dashboard, the
+/// signed-out view's own height while signed out, which `PopoverView`
+/// reports (nil once the dashboard shows). `MenuBarController` owns one for
+/// its window; `ClassicPanelChromeTests` drives the same object with an
+/// off-screen window, so the open and the follow-up resizes are the shipped
+/// code.
+@MainActor
+final class ClassicPanelSizing {
+    weak var panel: NSWindow?
+    weak var host: NSView?
+    private let animator: PanelHeightAnimator
+    private let isConfigured: @MainActor () -> Bool
+    /// False while something else decides the window's size: a skin owns
+    /// the panel, or the new panel shows.
+    private let isInCharge: @MainActor () -> Bool
+    private(set) var reportedSignedOutHeight: CGFloat?
+    private var resizeScheduled = false
+
+    init(animator: PanelHeightAnimator, isConfigured: @escaping @MainActor () -> Bool,
+         isInCharge: @escaping @MainActor () -> Bool) {
+        self.animator = animator
+        self.isConfigured = isConfigured
+        self.isInCharge = isInCharge
+    }
+
+    /// The signed-out height the window takes now: nil while signed in, so a
+    /// report left from before a sign-in never shrinks the dashboard.
+    var signedOutHeight: CGFloat? { isConfigured() ? nil : reportedSignedOutHeight }
+
+    var size: NSSize {
+        PopoverPanelSize.target(skin: nil, style: .classic, modernHeight: 0,
+                                classicSignedOutHeight: signedOutHeight, maxHeight: .infinity)
+    }
+
+    /// Before an open: one synchronous pass lets the signed-out view report
+    /// its height (the report only records it), so the panel opens at its
+    /// final size.
+    func sizeForOpen() -> NSSize {
+        host?.layoutSubtreeIfNeeded()
+        return size
+    }
+
+    /// `PopoverView`'s report. The window follows on the next run-loop turn,
+    /// keeping its top edge: resizing it inside SwiftUI's update would
+    /// re-enter its layout (see Popover Panel Sizing).
+    func report(_ height: CGFloat?) {
+        reportedSignedOutHeight = height
+        guard !resizeScheduled else { return }
+        resizeScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.resizeScheduled = false
+            guard self.isInCharge(), let panel = self.panel else { return }
+            self.animator.apply(panel, size: self.size, disclosureStart: nil, canAnimate: false, cap: .infinity)
+        }
     }
 }
 
@@ -614,6 +674,12 @@ final class MenuBarController: NSObject {
     private var modernResizeScheduled = false
     /// Moves the window with the cards when 「其余 N 个」 or 「详情」 opens or closes.
     private let heightAnimator = PanelHeightAnimator()
+    /// The classic window's height: signed out, the content's own (#303).
+    private lazy var classicSizing = ClassicPanelSizing(
+        animator: heightAnimator,
+        isConfigured: { [unowned self] in appState.isConfigured },
+        isInCharge: { [unowned self] in skinPanel?.size == nil && appState.interfaceStyle.current == .classic }
+    )
     /// The skin branch; nil while web skins are switched off (`SkinFeature`).
     private let skins: SkinFeature
     private var skinPanel: SkinPanel? { skins.panel }
@@ -953,9 +1019,11 @@ final class MenuBarController: NSObject {
         // root never imposes a minimum height, so the pinning constraints can
         // always follow the window.
         let rootView = AnyView(
-            PanelRootView(layout: modernLayout) { [weak self] height in
+            PanelRootView(layout: modernLayout, onModernHeightChange: { [weak self] height in
                 self?.modernHeightDidChange(height)
-            }
+            }, onClassicHeightChange: { [weak self] height in
+                self?.classicSizing.report(height)
+            })
             .modifier(SkinFeatureEnvironment(skins: skins))
             .environment(appState)
             .environmentObject(updaterViewModel)
@@ -966,6 +1034,7 @@ final class MenuBarController: NSObject {
             host.sizingOptions = [.minSize, .maxSize]
         }
         panelHost = host
+        classicSizing.host = host
 
         let isModern = appState.interfaceStyle.current == .modern
         let initialHeight = isModern ? (modernPreferredHeight ?? Self.panelHeight) : Self.panelHeight
@@ -999,6 +1068,7 @@ final class MenuBarController: NSObject {
         }
 
         self.panel = panel
+        classicSizing.panel = panel
         followPanelAppearance()
         return panel
     }
@@ -1022,12 +1092,17 @@ final class MenuBarController: NSObject {
             topGap: Self.panelTopGap,
             bottomInset: Self.panelEdgeInset
         )
-        if skinPanel?.size == nil, appState.interfaceStyle.current == .modern {
-            // A synchronous pass reports the current content's height (the
-            // report only records it; nothing resizes inside the layout).
-            panelHost?.layoutSubtreeIfNeeded()
+        let size: NSSize
+        if skinPanel?.size == nil, appState.interfaceStyle.current == .classic {
+            size = classicSizing.sizeForOpen()
+        } else {
+            if skinPanel?.size == nil {
+                // A synchronous pass reports the current content's height (the
+                // report only records it; nothing resizes inside the layout).
+                panelHost?.layoutSubtreeIfNeeded()
+            }
+            size = panelSize(for: panel)
         }
-        let size = panelSize(for: panel)
         let topLeft = MenuBarPanelGeometry.topLeftPoint(
             anchorFrame: placement.anchor,
             panelSize: size,
@@ -1061,7 +1136,9 @@ final class MenuBarController: NSObject {
     private func panelSize(for panel: NSWindow) -> NSSize {
         PopoverPanelSize.target(
             skin: skinPanel?.size, style: appState.interfaceStyle.current,
-            modernHeight: modernPreferredHeight ?? panel.frame.height, maxHeight: modernLayout.maxHeight
+            modernHeight: modernPreferredHeight ?? panel.frame.height,
+            classicSignedOutHeight: classicSizing.signedOutHeight,
+            maxHeight: modernLayout.maxHeight
         )
     }
 

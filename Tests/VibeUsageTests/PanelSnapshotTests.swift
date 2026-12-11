@@ -438,8 +438,8 @@ struct PanelSnapshotTests {
         }
     }
 
-    /// The classic panel without a linked account, at its 520 × 620 size,
-    /// in the three sign-in steps it shares with the new panel.
+    /// The classic panel without a linked account, 520 wide at its own
+    /// height (#303), in the three sign-in steps it shares with the new panel.
     @Test(.enabled(if: PanelSnapshot.isEnabled))
     @MainActor func renderClassicSignIn() async throws {
         let bundle = try #require(PanelTestResources.bundle)
@@ -455,7 +455,7 @@ struct PanelSnapshotTests {
                 PanelRootView(layout: ModernPanelLayout())
                     .environment(fixture.state)
                     .environmentObject(fixture.updater),
-                size: CGSize(width: ModernTheme.panelWidth, height: 620)
+                size: CGSize(width: ModernTheme.panelWidth, height: try await fixture.classicWindowHeight())
             )
             try await host.settle()
             try await host.settle()
@@ -882,6 +882,23 @@ final class PanelFixture {
         reads.release()
         state.deviceLink.cancel()
         TestPreferences.remove(suite)
+    }
+}
+
+extension PanelFixture {
+    /// The height `MenuBarController` gives this fixture's classic window:
+    /// 620 pt, or the signed-out view's own height (#303), as reported by
+    /// the view after a layout.
+    @MainActor func classicWindowHeight() async throws -> CGFloat {
+        guard !state.isConfigured else { return PopoverPanelSize.classicHeight }
+        final class Report { var height: CGFloat? }
+        let report = Report()
+        let host = OffscreenHost(PanelRootView(layout: ModernPanelLayout(), onClassicHeightChange: { report.height = $0 })
+            .environment(state).environmentObject(updater),
+            size: CGSize(width: PopoverPanelSize.baseWidth, height: PopoverPanelSize.classicHeight))
+        try await host.settle()
+        return PopoverPanelSize.target(skin: nil, style: .classic, modernHeight: 0,
+                                       classicSignedOutHeight: report.height, maxHeight: .infinity).height
     }
 }
 

@@ -873,7 +873,7 @@ struct PopoverPanelResizeTests {
     }
 
     /// Which size the panel takes: a skin's own (height capped by the
-    /// screen), else the base style's.
+    /// screen), else the base style's (classic signed out at its own height).
     @Test func targetSizeFollowsTheSkinElseTheBaseStyle() {
         let skin = CGSize(width: 640, height: 420)
         #expect(PopoverPanelSize.target(skin: skin, style: .classic, modernHeight: 500, maxHeight: 900)
@@ -886,5 +886,13 @@ struct PopoverPanelResizeTests {
                 == NSSize(width: 520, height: 500))
         #expect(PopoverPanelSize.target(skin: nil, style: .modern, modernHeight: 1_200, maxHeight: 900)
                 == NSSize(width: 520, height: 900))
+        // Signed out, the classic window takes the content's height (#303);
+        // a skin still wins, and the new panel ignores it.
+        #expect(PopoverPanelSize.target(skin: nil, style: .classic, modernHeight: 500, classicSignedOutHeight: 318,
+                                        maxHeight: 900) == NSSize(width: 520, height: 318))
+        #expect(PopoverPanelSize.target(skin: skin, style: .classic, modernHeight: 500, classicSignedOutHeight: 318,
+                                        maxHeight: 900) == NSSize(width: 640, height: 420))
+        #expect(PopoverPanelSize.target(skin: nil, style: .modern, modernHeight: 500, classicSignedOutHeight: 318,
+                                        maxHeight: 900) == NSSize(width: 520, height: 500))
     }
 }

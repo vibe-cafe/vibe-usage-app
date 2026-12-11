@@ -9,6 +9,9 @@ struct PopoverView: View {
     /// Initial interaction states for off-screen renders.
     var initiallyOpenFilter: FilterDimension?
     var initiallyHoveredBar: Int?
+    /// The signed-out content's own height while it shows, nil once the
+    /// dashboard (620 pt) does: the window takes this height (#303).
+    var onSignedOutHeightChange: (CGFloat?) -> Void = { _ in }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -18,12 +21,20 @@ struct PopoverView: View {
                     // Keep this content at its ideal height so the quota cards
                     // cannot absorb that space after the flow is cancelled.
                     .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onSignedOutHeightChange($0) }
             } else {
                 dashboardView
+                    .onAppear { onSignedOutHeightChange(nil) }
             }
         }
         .frame(width: 520)
         .background(palette.panel)
+        // Against the window's top edge, under the menu-bar icon, whatever
+        // height the window has for the turn before it follows a new one:
+        // taller, the empty part is below; shorter (the code appearing, a
+        // sign-in landing), the content is cut at the bottom, never centered
+        // with its header out of sight. As the new panel's root.
+        .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
         // The quota tooltip is drawn here — the panel's topmost layer — because
         // the card that opens it sits inside the horizontal card scroller and
         // this popover's vertical `ScrollView`, both of which clip their

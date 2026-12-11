@@ -11,7 +11,8 @@ import Testing
 ///
 ///     VIBE_USAGE_RENDER_STYLE_REMINDERS=<dir> swift test --filter InterfaceStyleReminderRenderTests
 ///
-/// The classic scenes use light and dark host windows at 520 × 620 pt.
+/// The classic scenes use light and dark host windows 520 pt wide, 620 pt
+/// tall (signed out: the content's own height, #303).
 /// The new panel scenes use a dark window. Both use `PanelFixture` and
 /// `RecentUsageFixtures` with isolated preferences and a fixture config.
 struct InterfaceStyleReminderRenderTests {
@@ -114,7 +115,8 @@ struct InterfaceStyleReminderRenderTests {
     /// desktop tone matching the appearance, in a window of that appearance.
     @MainActor
     private static func renderClassic(fixture: PanelFixture, dark: Bool) async throws -> Data {
-        let size = CGSize(width: 520, height: 620)
+        // Signed out, the window takes the content's own height (#303).
+        let size = CGSize(width: 520, height: try await fixture.classicWindowHeight())
         let framed = PanelRootView(layout: ModernPanelLayout())
             .environment(fixture.state)
             .environmentObject(fixture.updater)
