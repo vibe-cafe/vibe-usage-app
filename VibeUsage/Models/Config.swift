@@ -74,15 +74,16 @@ enum ConfigManager {
 
     /// What 「重置配置」 keeps in the shared config: this Mac's upload hostname
     /// and the two cuts that decide under which model name its history was
-    /// uploaded. The CLI's `init` keeps the same keys; without them the next
-    /// link picks a new hostname or cut and uploads part of the history a
-    /// second time under other names (vibe-cafe/vibe-usage#163).
+    /// uploaded. The CLI's `init` keeps these three too (and `codexExtraHome`
+    /// and `extraRoots`, which a reset removes); without them the next link
+    /// picks a new hostname or cut and uploads part of the history a second
+    /// time under other names (vibe-cafe/vibe-usage#163).
     static let keysKeptOnReset = ["hostname", "kikiStartAt", "magpieStartAt"]
 
     /// 「重置配置」: remove the key and everything else, keeping only
     /// `keysKeptOnReset`. The file is deleted when none of them is there, when
-    /// it cannot be read, or when the smaller file cannot be written, so a
-    /// reset never leaves the key behind.
+    /// it cannot be read, or when the smaller file cannot be written; only if
+    /// that delete fails too can the old file, key included, remain.
     static func reset(at configFile: URL) {
         let existing = try? Data(contentsOf: configFile)
         guard let kept = existing.flatMap(keptOnReset) else {

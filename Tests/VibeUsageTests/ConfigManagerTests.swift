@@ -47,8 +47,8 @@ final class ConfigManagerTests: XCTestCase {
             "apiKey": "vbu_old",
             "apiUrl": "https://old.example",
             "hostname": "private-workstation",
-            "magpieStartAt": "2026-11-06T10:30:00.000Z",
-            "kikiStartAt": "none",
+            "magpieStartAt": "none",
+            "kikiStartAt": "2026-11-20T08:30:00.000Z",
             "codexExtraHome": "/tmp/extra-codex",
             "extraRoots": ["codex": ["/tmp/orca-home"]],
             "lastUploadProject": true,
@@ -62,8 +62,8 @@ final class ConfigManagerTests: XCTestCase {
         )
         XCTAssertEqual(Set(kept.keys), ["hostname", "magpieStartAt", "kikiStartAt"])
         XCTAssertEqual(kept["hostname"] as? String, "private-workstation")
-        XCTAssertEqual(kept["magpieStartAt"] as? String, "2026-11-06T10:30:00.000Z")
-        XCTAssertEqual(kept["kikiStartAt"] as? String, "none")
+        XCTAssertEqual(kept["magpieStartAt"] as? String, "none")
+        XCTAssertEqual(kept["kikiStartAt"] as? String, "2026-11-20T08:30:00.000Z")
         let mode = try FileManager.default.attributesOfItem(atPath: configFile.path)[.posixPermissions] as? NSNumber
         XCTAssertEqual(mode?.intValue, 0o600)
         // Signed out: no key, so the app and the CLI both read it as not configured.
@@ -77,8 +77,8 @@ final class ConfigManagerTests: XCTestCase {
         let result = try XCTUnwrap(JSONSerialization.jsonObject(with: relinked) as? [String: Any])
         XCTAssertEqual(result["apiKey"] as? String, "vbu_new")
         XCTAssertEqual(result["hostname"] as? String, "private-workstation")
-        XCTAssertEqual(result["magpieStartAt"] as? String, "2026-11-06T10:30:00.000Z")
-        XCTAssertEqual(result["kikiStartAt"] as? String, "none")
+        XCTAssertEqual(result["magpieStartAt"] as? String, "none")
+        XCTAssertEqual(result["kikiStartAt"] as? String, "2026-11-20T08:30:00.000Z")
     }
 
     func testResetDeletesAConfigWithNothingToKeep() throws {
