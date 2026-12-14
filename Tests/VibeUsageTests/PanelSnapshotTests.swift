@@ -428,24 +428,24 @@ struct PanelSnapshotTests {
             themes.append((.light, light))
         }
         for (theme, directory) in themes {
-        for crop in crops where wanted?.contains(crop.id) ?? true {
-            let fixture = PanelFixture(PanelScene(id: crop.id, title: crop.id, usage: crop.usage, distributionMetric: crop.distributionMetric))
-            defer { fixture.tearDown() }
-            try await fixture.prepare()
-            // A new period whose response has not come back yet.
-            var fade: (@MainActor (AppState) -> Void)?
-            if crop.faded {
-                fade = { state in
-                    state.timeRange = .sevenDays
-                    state.isLoadingData = true
+            for crop in crops where wanted?.contains(crop.id) ?? true {
+                let fixture = PanelFixture(PanelScene(id: crop.id, title: crop.id, usage: crop.usage, distributionMetric: crop.distributionMetric))
+                defer { fixture.tearDown() }
+                try await fixture.prepare()
+                // A new period whose response has not come back yet.
+                var fade: (@MainActor (AppState) -> Void)?
+                if crop.faded {
+                    fade = { state in
+                        state.timeRange = .sevenDays
+                        state.isLoadingData = true
+                    }
                 }
+                let png = try await PanelSnapshot.renderDetails(fixture: fixture, openRemainder: crop.open,
+                                                                viewport: crop.viewport, theme: theme, change: fade)
+                let url = directory.appendingPathComponent("\(crop.id).png")
+                try png.write(to: url)
+                print("[panel-snapshot] \(crop.id) → \(url.path)")
             }
-            let png = try await PanelSnapshot.renderDetails(fixture: fixture, openRemainder: crop.open,
-                                                            viewport: crop.viewport, theme: theme, change: fade)
-            let url = directory.appendingPathComponent("\(crop.id).png")
-            try png.write(to: url)
-            print("[panel-snapshot] \(crop.id) → \(url.path)")
-        }
         }
     }
 

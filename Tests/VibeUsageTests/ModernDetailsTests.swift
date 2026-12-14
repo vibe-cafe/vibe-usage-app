@@ -338,6 +338,8 @@ struct ModernDetailsTests {
                 let ratio = number(text) / center
                 let shown = DetailsFormat.share(value / total)
                 #expect(!text.hasPrefix("<"), "\(text) of \(total)")
+                // Never longer than five characters (1.20B, 12.2M, 999K, 850).
+                #expect(text.count <= 5, "\(text) of \(total)")
                 // Three significant figures: within half a percent of the
                 // row's own value (a plain count is exact)...
                 #expect(abs(number(text) - value) <= value * 0.005 + 0.5, "\(text) of \(total)")
