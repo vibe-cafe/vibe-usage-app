@@ -543,6 +543,18 @@ enum SystemProxy {
         return resolved
     }
 
+    /// Every URL goes direct under the fixed settings, with no PAC and no
+    /// automatic discovery: known at once on the calling thread, with no
+    /// PAC run and no connection. Lets most users' update checks through
+    /// without the refuse-then-check round (`UpdaterViewModel`).
+    static func routesAreDirectAtOnce(_ urls: [URL], settings: [String: Any]?) -> Bool {
+        guard let settings,
+              ((settings["ProxyAutoConfigEnable"] as? NSNumber)?.intValue ?? 0) == 0,
+              ((settings["ProxyAutoDiscoveryEnable"] as? NSNumber)?.intValue ?? 0) == 0
+        else { return false }
+        return urls.allSatisfy { route(for: $0, settings: settings, evaluatingPAC: false) == .direct }
+    }
+
     /// One request to our own server (usage, active time, the device
     /// sign-in): pinned to its system route like `data(for:)`, so a proxy that
     /// fails mid-request fails it instead of letting it go direct; and not

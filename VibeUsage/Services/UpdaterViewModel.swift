@@ -52,11 +52,16 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
     /// - Parameters:
     ///   - routeIsReady: Whether every route an update check reaches can be
     ///     followed right now (`SystemProxy.followableRoutes`).
+    ///   - routesAreDirectAtOnce: Whether the fixed settings send every one of
+    ///     them direct, with no PAC (`SystemProxy.routesAreDirectAtOnce`).
     ///   - recoveryTiming: The waits while a background check is held (tests).
     ///   - runBackgroundCheck: Starts the held background check (tests: a stand-in).
     init(
         defaults: UserDefaults, updater: SPUUpdater? = nil,
         routeIsReady: @escaping @MainActor ([URL]) async -> Bool = { await SystemProxy.followableRoutes(for: $0) != nil },
+        routesAreDirectAtOnce: @escaping @MainActor ([URL]) -> Bool = {
+            SystemProxy.routesAreDirectAtOnce($0, settings: SystemProxy.currentSettings())
+        },
         recoveryTiming: RouteRecovery.Timing? = nil,
         now: @escaping () -> Date = Date.init,
         runBackgroundCheck: @escaping @MainActor (SPUUpdater) -> Void = { $0.checkForUpdatesInBackground() }
@@ -66,6 +71,7 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
         updateChannel = selected
         effectiveChannel = selected
         self.routeIsReady = routeIsReady
+        self.routesAreDirectAtOnce = routesAreDirectAtOnce
         self.recoveryTiming = recoveryTiming
         self.now = now
         self.runBackgroundCheck = runBackgroundCheck
@@ -133,9 +139,10 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
                 userInfo: [NSLocalizedDescriptionKey: "自动检查更新已关闭"]
             )
         }
-        // The route was confirmed just now: this check goes ahead, so nothing
-        // is owed any more.
-        if routeIsFreshlyReady {
+        // The route was confirmed just now, or the fixed settings send it all
+        // direct (no PAC: known at once, most users): this check goes ahead,
+        // so nothing is owed any more.
+        if routeIsFreshlyReady || routesAreDirectAtOnce(updateRouteURLs) {
             dropOwedBackgroundCheck()
             return
         }
@@ -190,6 +197,7 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
     static let downloadHosts = ["objects.githubusercontent.com", "release-assets.githubusercontent.com"]
 
     private let routeIsReady: @MainActor ([URL]) async -> Bool
+    private let routesAreDirectAtOnce: @MainActor ([URL]) -> Bool
     private let recoveryTiming: RouteRecovery.Timing?
     private let now: () -> Date
     private let runBackgroundCheck: @MainActor (SPUUpdater) -> Void

@@ -179,6 +179,27 @@ struct UpdateChannelTests {
         #expect(updateCheckError(.updates, updater: driver, delegate: model)?.code == 2)
     }
 
+    /// With no PAC and fixed settings that send all three URLs direct (most
+    /// users), a background check goes ahead at once: no refusal, no route
+    /// check, nothing owed. A proxy in the settings goes the usual way.
+    @Test func directSettingsLetABackgroundCheckThroughAtOnce() async throws {
+        defer { TestPreferences.remove(domain) }
+        let host = try UpdateTestHost(domain: domain)
+        let driver = host.makeUpdater()
+        let route = UpdateRouteStandIn(ready: true)
+        route.directAtOnce = true
+        let model = route.model(host: host, updater: driver)
+
+        #expect(updateCheckError(.updatesInBackground, updater: driver, delegate: model) == nil)
+        #expect(updateCheckError(.updates, updater: driver, delegate: model) == nil)
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(route.asked.isEmpty && route.backgroundChecks == 0 && !model.owesBackgroundCheck)
+
+        route.directAtOnce = false
+        #expect(updateCheckError(.updatesInBackground, updater: driver, delegate: model)?.code == 2)
+        try await waitForDashboard { route.backgroundChecks == 1 }
+    }
+
     /// The routes asked follow the channel in use.
     @Test func theRouteAskedFollowsTheChannel() throws {
         defer { TestPreferences.remove(domain) }
@@ -293,6 +314,8 @@ struct UpdateChannelTests {
 @MainActor
 final class UpdateRouteStandIn {
     var ready: Bool
+    /// The fixed settings send everything direct (no PAC): no route check.
+    var directAtOnce = false
     var now = Date(timeIntervalSince1970: 1_800_000_000)
     /// Runs while the routes are asked (a channel switch in the meantime).
     var onAsk: (@MainActor () -> Void)?
@@ -309,6 +332,7 @@ final class UpdateRouteStandIn {
                 self.onAsk?()
                 return self.ready
             },
+            routesAreDirectAtOnce: { [unowned self] _ in self.directAtOnce },
             recoveryTiming: RouteRecovery.Timing(
                 sleep: { _ in try? await Task.sleep(for: .milliseconds(1)) },
                 watchProxy: { _ in {} }

@@ -174,6 +174,26 @@ struct ServerRouteTests {
         #expect(await SystemProxy.followableRoutes(for: urls, routes: routes([.direct])) == nil)
     }
 
+    /// Known at once only with no PAC, no automatic discovery and fixed
+    /// settings that send every URL direct.
+    @Test @MainActor
+    func directAtOnceOnlyWithoutPACAndWithEveryURLDirect() {
+        let urls = UpdaterViewModel.downloadHosts.map { URL(string: "https://\($0)/")! }
+            + [URL(string: UpdaterViewModel.stableFeedURL)!]
+        #expect(SystemProxy.routesAreDirectAtOnce(urls, settings: [:]))
+        #expect(SystemProxy.routesAreDirectAtOnce(urls, settings: FakeProxySettings.http(7890, except: [
+            "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com",
+        ]).dictionary))
+        #expect(!SystemProxy.routesAreDirectAtOnce(urls, settings: FakeProxySettings.http(7890).dictionary))
+        #expect(!SystemProxy.routesAreDirectAtOnce(urls, settings: FakeProxySettings.http(7890, except: ["github.com"]).dictionary))
+        #expect(!SystemProxy.routesAreDirectAtOnce(urls, settings: FakeProxySettings.socks(7891).dictionary))
+        #expect(!SystemProxy.routesAreDirectAtOnce(urls, settings: FakeProxySettings.pacScript(
+            #"function FindProxyForURL(u, h) { return "DIRECT"; }"#).dictionary))
+        #expect(!SystemProxy.routesAreDirectAtOnce(urls, settings: FakeProxySettings.pacURL("http://127.0.0.1:1/p.pac").dictionary))
+        #expect(!SystemProxy.routesAreDirectAtOnce(urls, settings: ["ProxyAutoDiscoveryEnable": 1]))
+        #expect(!SystemProxy.routesAreDirectAtOnce(urls, settings: nil))
+    }
+
     // MARK: - The dashboard
 
     /// A login launch whose wait for the proxy ran out no longer sends as
