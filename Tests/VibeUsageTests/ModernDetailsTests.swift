@@ -279,9 +279,10 @@ struct ModernDetailsTests {
     @Test
     func aBillionCardsSmallRowsReadAtTheirOwnSize() {
         func tokens(_ value: Double) -> String { DetailsFormat.value(value, .tokens) }
-        // #307 (0.10.2, models of a 1.22B card). Before: 1.20B 98% · 0.01B 1%
-        // · 0.01B <1% · 其余 2 个 <0.01B <1% (Kimi K3.1 Pro and GPT-6.1 Terra
-        // <0.01B <1% each).
+        // #307's report (0.10.2, models of a 1.22B card) read 1.20B 98% ·
+        // 0.01B 1% · 0.01B <1% · 其余 2 个 <0.01B <1% (Kimi K3.1 Pro and
+        // GPT-6.1 Terra <0.01B <1% each). The figures below are built from its
+        // shares; the old rule read this sample's 其余 2 个 (5.9M) as 0.01B.
         let astra = 1_196_300_000.0, luna = 12_200_000.0, deepSeek = 5_500_000.0
         let kimi = 4_900_000.0, terra = 1_000_000.0
         let total = astra + luna + deepSeek + kimi + terra
@@ -317,38 +318,73 @@ struct ModernDetailsTests {
         }
         let totals: [Double] = [
             1_000, 5_000, 9_994, 10_000, 120_000, 999_500, 2_500_000, 9_994_000, 9_996_000, 65_500_000,
-            104_000_000, 999_400_000, 999_500_000, 1_050_000_000, 1_219_900_000, 9_994_000_000, 9_996_000_000,
-            12_000_000_000, 120_000_000_000,
+            104_000_000, 999_400_000, 999_500_000, 1_015_010_000, 1_050_000_000, 1_219_900_000, 9_994_000_000,
+            9_996_000_000, 12_000_000_000, 120_000_000_000,
         ]
+        // From a hundred-thousandth of the card to the whole of it.
+        var shares: [Double] = []
+        var step = 0.00001
+        while step < 1 {
+            shares.append(step)
+            step *= 1.07
+        }
+        shares.append(1)
         for total in totals {
             let center = number(DetailsFormat.center(total, .tokens))
-            // From a hundred-thousandth of the card to the whole of it.
-            var share = 0.00001
-            while share <= 1 {
+            for share in shares {
                 let value = (total * share).rounded()
-                if value >= 1 {
-                    let text = DetailsFormat.value(value, .tokens)
-                    #expect(!text.hasPrefix("<"), "\(text) of \(total)")
-                    // Three significant figures: within half a percent of the
-                    // row's own value (a plain count is exact)...
-                    #expect(abs(number(text) - value) <= value * 0.005 + 0.5, "\(text) of \(total)")
-                    // ...and over the center within a point of its share.
-                    #expect(abs(number(text) / center - value / total) <= 0.01, "\(text) of \(total)")
+                guard value >= 1 else { continue }
+                let text = DetailsFormat.value(value, .tokens)
+                let ratio = number(text) / center
+                let shown = DetailsFormat.share(value / total)
+                #expect(!text.hasPrefix("<"), "\(text) of \(total)")
+                // Three significant figures: within half a percent of the
+                // row's own value (a plain count is exact)...
+                #expect(abs(number(text) - value) <= value * 0.005 + 0.5, "\(text) of \(total)")
+                // ...over the center within a point of the exact share...
+                #expect(abs(ratio - value / total) <= 0.01, "\(text) of \(total)")
+                // ...and of the share the row shows, rounded to a whole
+                // percent, within a point and a half (#298 read 0.9B beside
+                // 88% of 1.1B: six points).
+                if shown == "<1%" {
+                    #expect(ratio < 0.01, "\(text) \(shown) of \(total)")
+                } else {
+                    #expect(abs(ratio - Double(shown.dropLast())! / 100) <= 0.015, "\(text) \(shown) of \(total)")
                 }
-                share *= 1.07
             }
+            // A card of one row reads the center's figure and 100%.
+            #expect(DetailsFormat.value(total, .tokens) == DetailsFormat.center(total, .tokens))
+            #expect(DetailsFormat.share(total / total) == "100%")
         }
     }
 
     @Test
-    func theRemainderRowAndItsListReadAlike() {
-        // 「其余 N 个」 is the sum of the rows its list opens to, each written
-        // the same way, so the sum can be checked by eye.
+    func aFigureOverTheCenterCanMissTheShownShareByJustOverAPoint() {
+        // Where the center, the row and the whole percent all round the
+        // other way: 979M of 1.02B is 95.98%, shown 97% (979,490,000 of
+        // 1,015,010,000 is 96.50%). The old rule read 0.98B: 96.08%.
+        let total = 1_015_010_000.0, value = 979_490_000.0
+        #expect(DetailsFormat.center(total, .tokens) == "1.02B")
+        #expect(DetailsFormat.value(value, .tokens) == "979M")
+        #expect(DetailsFormat.share(value / total) == "97%")
+        let gap = abs(979.0 / 1020 - 0.97)
+        #expect(gap > 0.01 && gap <= 0.015)
+    }
+
+    @Test
+    func theRemainderRowIsTheExactSumWrittenLikeItsList() {
+        // 「其余 N 个」 is the exact sum of the rows its list opens to, written
+        // the same way, so by eye they agree up to the last digit's rounding.
         let collapsed = [4_900_000.0, 1_000_000, 40_000]
         let total = 1_219_940_000.0
         #expect(DetailsFormat.value(collapsed.reduce(0, +), .tokens) == "5.94M")
         #expect(collapsed.map { DetailsFormat.value($0, .tokens) } == ["4.90M", "1.00M", "40.0K"])
         #expect(DetailsFormat.share(collapsed.reduce(0, +) / total) == "<1%")
+        // 4.94M and 1.00M shown, 5.95M for their sum (5,949,800): one step of
+        // the last digit apart.
+        let uneven = [4_944_900.0, 1_004_900]
+        #expect(uneven.map { DetailsFormat.value($0, .tokens) } == ["4.94M", "1.00M"])
+        #expect(DetailsFormat.value(uneven.reduce(0, +), .tokens) == "5.95M")
     }
 
     @Test

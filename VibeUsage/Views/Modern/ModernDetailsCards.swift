@@ -626,7 +626,8 @@ enum DetailsFormat {
     /// K, M or B by the figure itself, a figure that would read 1000 of a
     /// unit taking the next; two decimals under 10 of the unit, one under
     /// 100, none from there (1.05B, 12.2M, 104M): three significant figures,
-    /// so a figure over the center stays within a point of its share (#298).
+    /// so a figure over the center agrees with its share to about a point
+    /// (#298).
     /// Under a thousand, the plain count.
     static func tokens(_ value: Double) -> String {
         let divisor: Double
