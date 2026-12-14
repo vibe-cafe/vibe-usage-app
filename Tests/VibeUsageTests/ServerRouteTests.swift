@@ -31,17 +31,18 @@ struct ServerRouteTests {
     }
 
     /// A proxy that answers carries the request (HTTP, SOCKS, a PAC's
-    /// proxy); the server is never reached directly. The stand-in proxy
-    /// answers 502, so the request itself fails.
+    /// proxy). The stand-in proxy answers 502, so the request itself fails.
+    /// The target is a name that never resolves (`ServerRouteTests.elsewhere`):
+    /// under fixed proxy settings the system sends loopback addresses direct
+    /// (seen on macOS 26 in CI), so a fixed proxy is only exercised for a
+    /// server that is not on this Mac.
     @Test(arguments: ServerRequest.allCases)
     func aProxyThatAnswersCarriesTheRequest(_ request: ServerRequest) async throws {
-        let server = try await LocalUsageServer.start()
-        defer { server.stop() }
         let http = try await StandInProxy.start()
         let socks = try await StandInProxy.start()
         let pac = try await StandInProxy.start()
         defer { http.stop(); socks.stop(); pac.stop() }
-        let target = UsageServer(server.baseURL)
+        let target = Self.elsewhere
 
         _ = try? await request.send(to: target, transport: SettingsBox(.http(http.port)).transport)
         _ = try? await request.send(to: target, transport: SettingsBox(.socks(socks.port)).transport)
@@ -49,11 +50,10 @@ struct ServerRouteTests {
             "function FindProxyForURL(u, h) { return \"PROXY 127.0.0.1:\(pac.port)\"; }"
         )).transport)
 
-        #expect(server.apiPaths.isEmpty)
         // The route check's own connection (opened and closed, no bytes) is
         // recorded as an empty chunk.
         func received(_ proxy: StandInProxy) throws -> Data { try #require(proxy.firstChunks().first { !$0.isEmpty }) }
-        let line = "\(request.method) \(server.baseURL)\(request.path)"
+        let line = "\(request.method) \(target.baseURL)\(request.path)"
         #expect(String(decoding: try received(http), as: UTF8.self).hasPrefix(line))
         #expect(try received(socks).first == 0x05) // SOCKS5 greeting
         #expect(String(decoding: try received(pac), as: UTF8.self).hasPrefix(line))
@@ -61,12 +61,14 @@ struct ServerRouteTests {
 
     /// Every unsure route holds the request: nothing reaches the server, and
     /// nothing goes direct. `URLSession.shared` sends all the PAC cases direct
-    /// (measured 2026-12-14).
+    /// (measured 2026-12-14). A PAC applies to the local server too; fixed
+    /// proxies do not (loopback goes direct under them, the system's rule),
+    /// so they are checked for a server elsewhere, where they must hold too.
     @Test(arguments: ServerRequest.allCases)
     func anUnsureRouteHoldsTheRequest(_ request: ServerRequest) async throws {
         let server = try await LocalUsageServer.start()
         defer { server.stop() }
-        let unsure: [FakeProxySettings] = [
+        let pac: [FakeProxySettings] = [
             // The PAC names a proxy that is not running.
             .pacScript(#"function FindProxyForURL(u, h) { return "PROXY 127.0.0.1:1"; }"#),
             // Also with its own fallback: the first answer is the route.
@@ -76,17 +78,26 @@ struct ServerRouteTests {
             .pacScript("function ("),
             .pacURL("\(server.baseURL)/missing.pac"),
             .pacURL("http://127.0.0.1:1/proxy.pac"),
-            // Fixed proxies that are not running.
-            .http(1),
-            .socks(1),
         ]
-        for setting in unsure {
+        // Fixed proxies that are not running.
+        let fixed: [FakeProxySettings] = [.http(1), .socks(1)]
+        for setting in pac {
             await #expect(throws: SystemProxy.RouteNotReady.self, "\(setting)") {
                 try await request.send(to: UsageServer(server.baseURL), transport: SettingsBox(setting).transport)
             }
         }
+        for setting in pac + fixed {
+            await #expect(throws: SystemProxy.RouteNotReady.self, "\(setting), server elsewhere") {
+                try await request.send(to: Self.elsewhere, transport: SettingsBox(setting).transport)
+            }
+        }
         #expect(server.apiPaths.isEmpty)
     }
+
+    /// A server that is not on this Mac, by a name that never resolves: the
+    /// tests only look at what reaches the stand-in proxy, or at a request
+    /// held before anything is sent.
+    static let elsewhere = UsageServer("http://vibe-usage-server.invalid")
 
     /// The shipped entry points (default transport, the live sign-in
     /// service, `AppState`'s default readers) go through the pinned route:
@@ -130,20 +141,19 @@ struct ServerRouteTests {
 
     /// The route is read for every request: a proxy switched from A to B
     /// carries the next request on B, never A (each route has its session).
+    /// A server elsewhere, as fixed proxies leave loopback direct.
     @Test func aProxySwitchedFromAToBIsFollowed() async throws {
-        let server = try await LocalUsageServer.start()
         let a = try await StandInProxy.start()
         let b = try await StandInProxy.start()
-        defer { server.stop(); a.stop(); b.stop() }
+        defer { a.stop(); b.stop() }
         let settings = SettingsBox(.http(a.port))
         func requests(_ proxy: StandInProxy) -> Int { proxy.firstChunks().filter { !$0.isEmpty }.count }
 
-        _ = try? await ServerRequest.usage.send(to: UsageServer(server.baseURL), transport: settings.transport)
+        _ = try? await ServerRequest.usage.send(to: Self.elsewhere, transport: settings.transport)
         #expect(requests(a) == 1 && requests(b) == 0)
         settings.current = .http(b.port)
-        _ = try? await ServerRequest.usage.send(to: UsageServer(server.baseURL), transport: settings.transport)
+        _ = try? await ServerRequest.usage.send(to: Self.elsewhere, transport: settings.transport)
         #expect(requests(a) == 1 && requests(b) == 1)
-        #expect(server.apiPaths.isEmpty)
     }
 
     /// A custom server follows its own route: a PAC that sends it direct is
@@ -268,7 +278,8 @@ struct ServerRouteTests {
     func unlinkingStopsTheHeldRead() async throws {
         let server = try await LocalUsageServer.start()
         defer { server.stop() }
-        let settings = SettingsBox(.http(1))
+        // The PAC's proxy is down (a fixed proxy would leave the local server direct).
+        let settings = SettingsBox(.pacScript(#"function FindProxyForURL(u, h) { return "PROXY 127.0.0.1:1"; }"#))
         let f = HeldReadFixture(server: server, settings: settings, style: .modern)
         defer { f.clean() }
         let state = f.state
