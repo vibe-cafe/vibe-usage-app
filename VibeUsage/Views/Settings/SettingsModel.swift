@@ -368,7 +368,7 @@ final class SettingsModel {
     }
 
     func resetConfig(configPath: URL, skinStorage: SkinStorage) {
-        try? FileManager.default.removeItem(at: configPath)
+        ConfigManager.reset(at: configPath)
         // The local sync summaries go with the app's data.
         appState.syncHistory.clear()
         skinStorage.removeAll()

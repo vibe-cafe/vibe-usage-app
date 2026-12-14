@@ -72,6 +72,50 @@ enum ConfigManager {
         )
     }
 
+    /// What 「重置配置」 keeps in the shared config: this Mac's upload hostname
+    /// and the two cuts that decide under which model name its history was
+    /// uploaded. The CLI's `init` keeps the same keys; without them the next
+    /// link picks a new hostname or cut and uploads part of the history a
+    /// second time under other names (vibe-cafe/vibe-usage#163).
+    static let keysKeptOnReset = ["hostname", "kikiStartAt", "magpieStartAt"]
+
+    /// 「重置配置」: remove the key and everything else, keeping only
+    /// `keysKeptOnReset`. The file is deleted when none of them is there, when
+    /// it cannot be read, or when the smaller file cannot be written, so a
+    /// reset never leaves the key behind.
+    static func reset(at configFile: URL) {
+        let existing = try? Data(contentsOf: configFile)
+        guard let kept = existing.flatMap(keptOnReset) else {
+            try? FileManager.default.removeItem(at: configFile)
+            return
+        }
+        do {
+            try kept.write(to: configFile, options: .atomic)
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0o600],
+                ofItemAtPath: configFile.path
+            )
+        } catch {
+            try? FileManager.default.removeItem(at: configFile)
+        }
+    }
+
+    /// The config a reset leaves, or nil when nothing is to be kept.
+    static func keptOnReset(_ existingData: Data) -> Data? {
+        guard let object = try? JSONSerialization.jsonObject(with: existingData),
+              let existing = object as? [String: Any] else {
+            return nil
+        }
+        let kept = existing.filter { key, value in
+            keysKeptOnReset.contains(key) && !(value is NSNull)
+        }
+        guard !kept.isEmpty else { return nil }
+        return try? JSONSerialization.data(
+            withJSONObject: kept,
+            options: [.prettyPrinted, .sortedKeys]
+        )
+    }
+
     /// Check if config exists and has an API key
     static var isConfigured: Bool {
         load()?.apiKey != nil
