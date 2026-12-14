@@ -88,6 +88,25 @@ struct ServerRouteTests {
         #expect(server.apiPaths.isEmpty)
     }
 
+    /// A held request carries the system's own error for a refused
+    /// connection, which the device sign-in's existing line shows; the
+    /// sentence approved for Sparkle's alert is not used for it.
+    @Test func aHeldRequestReadsAsTheSystemsConnectionFailure() async throws {
+        let server = try await LocalUsageServer.start()
+        defer { server.stop() }
+        do {
+            try await ServerRequest.deviceCode.send(to: UsageServer(server.baseURL),
+                                                    transport: SettingsBox(.pacScript("function (")).transport)
+            Issue.record("sent on an unsure route")
+        } catch let error as SystemProxy.RouteNotReady {
+            let underlying = error.underlying as NSError
+            #expect(underlying.domain == NSURLErrorDomain && underlying.code == NSURLErrorCannotConnectToHost)
+            #expect(error.localizedDescription == underlying.localizedDescription)
+            #expect(error.localizedDescription != SystemProxy.RouteNotReady.message)
+        }
+        #expect(server.apiPaths.isEmpty)
+    }
+
     /// A custom server follows its own route: a PAC that sends it direct is
     /// the user's rule even when everything else goes through a proxy.
     @Test(arguments: ServerRequest.allCases)

@@ -252,23 +252,26 @@ struct DeviceLinkFlowTests {
     }
 
     /// #146: while the route to the server cannot be followed nothing is
-    /// sent. A code request fails with the existing line and can be tried
-    /// again; a held poll is tried again at the next interval, so a code
-    /// already shown still links once the route is back.
+    /// sent. A code request fails with the existing network-failure line
+    /// (the system's own text, no new copy) and can be tried again; a held
+    /// poll is tried again at the next interval, so a code already shown
+    /// still links once the route is back.
     @Test func aHeldRouteFailsTheCodeRequestAndRetriesPolls() async {
-        let held = FakeServer(codes: [.failure(SystemProxy.RouteNotReady())])
+        let refused = URLError(.cannotConnectToHost, userInfo: [NSLocalizedDescriptionKey: "未能连接到服务器。"])
+        let notReady = SystemProxy.RouteNotReady(underlying: refused)
+        let held = FakeServer(codes: [.failure(notReady)])
         let recorder = Recorder()
         let flow = makeFlow(held, recorder)
         flow.start()
         await until { flow.failureReason != nil }
-        #expect(flow.failureReason == "无法连接服务端：代理未就绪，稍后再试")
+        #expect(flow.failureReason == "无法连接服务端：未能连接到服务器。")
         #expect(recorder.opened.isEmpty && held.polls.isEmpty)
 
         let fake = FakeServer(
             codes: [.success(Self.device(interval: 0))],
             replies: [
-                .failure(SystemProxy.RouteNotReady()),
-                .failure(SystemProxy.RouteNotReady()),
+                .failure(notReady),
+                .failure(notReady),
                 .success(Self.reply(apiKey: "vbu_fixture")),
             ]
         )

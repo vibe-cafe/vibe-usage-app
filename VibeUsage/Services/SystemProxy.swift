@@ -482,12 +482,36 @@ enum SystemProxy {
     // MARK: - Our own server and update checks (#146)
 
     /// Thrown instead of sending when a route cannot be followed right now
-    /// (`followableRoutes`). Nothing went out. Its text is the one Sparkle's
-    /// alert shows for a manual update check in the same state; the device
-    /// sign-in's existing failure line puts it after 「无法连接服务端：」.
+    /// (`followableRoutes`). Nothing went out. Its text is the system's own
+    /// for a connection that cannot be made (「未能连接到服务器。」), so the
+    /// device sign-in's existing failure line reads as for any network
+    /// failure and no copy is added.
     struct RouteNotReady: LocalizedError, Sendable {
+        /// Sparkle's alert for a manual update check on an unsure route (the
+        /// one sentence the plan approved, for that alert only).
         static let message = "代理未就绪，稍后再试"
-        var errorDescription: String? { Self.message }
+        let underlying: any Error
+        var errorDescription: String? { underlying.localizedDescription }
+
+        static func make() async -> RouteNotReady { RouteNotReady(underlying: await connectFailure.value) }
+
+        /// The system's error for a refused connection, read once per run by
+        /// trying the closed local port directly (`failClosedHost`, the same
+        /// port fail-closed requests use): an empty request that leaves
+        /// nothing on the network. A bare `URLError` has no text.
+        private static let connectFailure = Task<any Error, Never> {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.connectionProxyDictionary = SystemProxy.configuration(for: .direct).connectionProxyDictionary
+            configuration.timeoutIntervalForRequest = 2
+            let session = URLSession(configuration: configuration)
+            defer { session.invalidateAndCancel() }
+            do {
+                _ = try await session.data(from: URL(string: "http://\(SystemProxy.failClosedHost):\(SystemProxy.failClosedPort)/")!)
+                return URLError(.cannotConnectToHost)
+            } catch {
+                return error
+            }
+        }
     }
 
     /// The routes of `urls` when every one of them can be followed right now:
@@ -530,7 +554,7 @@ enum SystemProxy {
     ) async throws -> (Data, URLResponse) {
         guard let url = request.url,
               let route = await followableRoutes(for: [url], routes: resolve, accepts: accepts)?.first
-        else { throw RouteNotReady() }
+        else { throw await RouteNotReady.make() }
         try Task.checkCancellation()
         return try await PinnedSessions.shared.session(for: route).data(for: request)
     }
