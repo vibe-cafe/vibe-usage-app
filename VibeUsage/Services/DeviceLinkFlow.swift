@@ -39,7 +39,7 @@ struct DeviceLinkService: Sendable {
     /// be reached and a held poll is retried like a dropped one. No copy of
     /// its own (the plan approved 「代理未就绪，稍后再试」 for Sparkle only).
     static func asConnectionFailure<Response: Sendable>(
-        _ request: () async throws -> Response
+        _ request: @Sendable () async throws -> Response
     ) async throws -> Response {
         do {
             return try await request()
