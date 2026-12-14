@@ -97,7 +97,7 @@ private struct ModernDetailsGrid: View {
                     let metric = appState.modernPanel.distributionMetric
                     let ranking = snapshot.ranking(open, by: metric)
                     if !ranking.collapsed.isEmpty {
-                        remainderList(Array(ranking.collapsed), metric: metric, cardTotal: ranking.total,
+                        remainderList(Array(ranking.collapsed), metric: metric,
                                       trigger: proxy[anchor], in: proxy)
                     }
                 }
@@ -135,7 +135,7 @@ private struct ModernDetailsGrid: View {
     /// part of the panel's scrolling middle that is on screen, so a scrolled
     /// panel on a short screen never hides it: above the row when it does not
     /// fit below; a long one scrolls.
-    private func remainderList(_ rows: [UsageRanking.Row], metric: MetricMode, cardTotal: Double,
+    private func remainderList(_ rows: [UsageRanking.Row], metric: MetricMode,
                                trigger: CGRect, in proxy: GeometryProxy) -> some View {
         // The scroll view's visible bounds in the grid's space; the whole
         // grid when it is not in one (the off-screen crops).
@@ -146,7 +146,7 @@ private struct ModernDetailsGrid: View {
         dismissal.list = frame.intersection(visible).offsetBy(dx: origin.x, dy: origin.y)
         dismissal.trigger = trigger.intersection(visible).offsetBy(dx: origin.x, dy: origin.y)
         let scrolls = frame.height < RemainderListPlacement.height(rows: rows.count)
-        return ModernRemainderList(rows: rows, metric: metric, cardTotal: cardTotal, scrolls: scrolls)
+        return ModernRemainderList(rows: rows, metric: metric, scrolls: scrolls)
             .frame(width: frame.width, height: frame.height)
             .offset(x: frame.minX, y: frame.minY)
     }
@@ -334,8 +334,7 @@ private struct ModernDetailCard: View {
         VStack(spacing: 0) {
             if let figures {
                 ForEach(Array(figures.listed.enumerated()), id: \.offset) { _, row in
-                    ModernDetailRow(row: row, metric: metric, cardTotal: figures.total,
-                                    namesAreDynamic: namesAreDynamic)
+                    ModernDetailRow(row: row, metric: metric, namesAreDynamic: namesAreDynamic)
                 }
                 if let remainder, !figures.collapsed.isEmpty {
                     remainderRow(figures, remainder)
@@ -352,7 +351,7 @@ private struct ModernDetailCard: View {
             ModernDetailRowLayout(
                 swatch: theme.swatch(.gray),
                 name: Text("其余 ") + Text("\(figures.collapsed.count)").font(ModernTheme.mono(13, .medium)) + Text(" 个"),
-                value: DetailsFormat.value(figures.remainderValue, metric, cardTotal: figures.total),
+                value: DetailsFormat.value(figures.remainderValue, metric),
                 share: figures.total > 0 ? figures.remainderValue / figures.total : 0
             )
             .contentShape(Rectangle())
@@ -404,8 +403,6 @@ private struct ModernDetailRow: View {
     @Environment(\.modernTheme) private var theme
     let row: UsageRanking.Row
     let metric: MetricMode
-    /// The card's total, whose unit every Token figure of the card takes.
-    let cardTotal: Double
     let namesAreDynamic: Bool
     /// The remainder list's rows: gray swatches, full-strength names.
     var swatch: Color?
@@ -414,7 +411,7 @@ private struct ModernDetailRow: View {
         ModernDetailRowLayout(
             swatch: swatch ?? theme.swatch(row.color),
             name: Text(row.name),
-            value: DetailsFormat.value(row.value, metric, cardTotal: cardTotal),
+            value: DetailsFormat.value(row.value, metric),
             share: row.share,
             truncatesInMiddle: namesAreDynamic
         )
@@ -468,7 +465,6 @@ private struct ModernRemainderList: View {
     @Environment(\.modernTheme) private var theme
     let rows: [UsageRanking.Row]
     let metric: MetricMode
-    let cardTotal: Double
     let scrolls: Bool
 
     var body: some View {
@@ -497,8 +493,7 @@ private struct ModernRemainderList: View {
     private var list: some View {
         VStack(spacing: 0) {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                ModernDetailRow(row: row, metric: metric, cardTotal: cardTotal, namesAreDynamic: true,
-                                swatch: theme.swatch(.gray))
+                ModernDetailRow(row: row, metric: metric, namesAreDynamic: true, swatch: theme.swatch(.gray))
             }
         }
         .padding(.top, RemainderListPlacement.verticalPadding)
@@ -616,49 +611,35 @@ private extension ModernTheme {
 }
 
 enum DetailsFormat {
-    /// A figure of the card's metric. Token figures all take the unit and
-    /// the decimals of the card's total, so one card reads in one unit
-    /// (135a: 0.7M under 62.2M); cost keeps the app's format.
-    static func value(_ value: Double, _ metric: MetricMode, cardTotal: Double) -> String {
+    /// A figure of the card's metric. Token figures are written the way the
+    /// ring's center writes the total, each in its own unit (135a's 62.2M,
+    /// 135b's 104M and 98.8M), so a small row keeps three figures beside a
+    /// large card (#307: 12.2M, 5.50M and 40.0K under 1.22B rather than
+    /// 0.01B and <0.01B); cost keeps the app's format.
+    static func value(_ value: Double, _ metric: MetricMode) -> String {
         switch metric {
-        case .tokens: tokens(value, unit: TokenUnit(total: cardTotal))
+        case .tokens: tokens(value)
         case .cost: Formatters.formatCost(value)
         }
     }
 
-    struct TokenUnit {
+    /// K, M or B by the figure itself, a figure that would read 1000 of a
+    /// unit taking the next; two decimals under 10 of the unit, one under
+    /// 100, none from there (1.05B, 12.2M, 104M): three significant figures,
+    /// so a figure over the center stays within a point of its share (#298).
+    /// Under a thousand, the plain count.
+    static func tokens(_ value: Double) -> String {
         let divisor: Double
         let suffix: String
-        /// Two when the total reads under 10 of its unit, one otherwise, so
-        /// a step of the last digit stays within 1% of the card, as fine as
-        /// the share column (#298: 1.05B, 0.92B, 0.06B rather than 1.1B,
-        /// 0.9B, 0.1B).
-        let decimals: Int
-
-        /// K, M or B by the total; nil below a thousand. A total that would
-        /// read 1000 of a unit takes the next one.
-        init?(total: Double) {
-            switch total {
-            case 999_500_000...: (divisor, suffix) = (1e9, "B")
-            case 999_500...: (divisor, suffix) = (1e6, "M")
-            case 999.5...: (divisor, suffix) = (1e3, "K")
-            default: return nil
-            }
-            decimals = total / divisor < 9.995 ? 2 : 1
+        switch value {
+        case 999_500_000...: (divisor, suffix) = (1e9, "B")
+        case 999_500...: (divisor, suffix) = (1e6, "M")
+        case 999.5...: (divisor, suffix) = (1e3, "K")
+        default: return "\(Int(value.rounded()))"
         }
-    }
-
-    /// The unit's decimals, none from 100 up (135b: 104M, 98.8M, 1.0M). A
-    /// value too small for the last digit reads as present rather than as
-    /// zero (<0.1M, <0.01B): about half a percent of the card at most.
-    static func tokens(_ value: Double, unit: TokenUnit?) -> String {
-        guard let unit else { return "\(Int(value.rounded()))" }
-        let scaled = value / unit.divisor
-        let step = unit.decimals == 2 ? 0.01 : 0.1
-        if value > 0 && scaled < step / 2 {
-            return "<" + String(format: "%.\(unit.decimals)f", step) + unit.suffix
-        }
-        return String(format: "%.\(scaled >= 99.95 ? 0 : unit.decimals)f", scaled) + unit.suffix
+        let scaled = value / divisor
+        let decimals = scaled < 9.995 ? 2 : scaled < 99.95 ? 1 : 0
+        return String(format: "%.\(decimals)f", scaled) + suffix
     }
 
     /// The ring's center: the card's total, with cost on 近期消耗's
@@ -667,7 +648,7 @@ enum DetailsFormat {
     /// six-figure spend stays at full size inside the ticks. Rows keep
     /// `value`'s cents.
     static func center(_ total: Double, _ metric: MetricMode) -> String {
-        let text = value(total, metric, cardTotal: total)
+        let text = value(total, metric)
         guard metric == .cost else { return text }
         let parts = RecentUsageNumber.parts(text, dropsCentsFromHundred: true)
         // Cents kept: as formatted. Dropped: the sign and the whole dollars.

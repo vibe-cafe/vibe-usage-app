@@ -413,11 +413,21 @@ struct PanelSnapshotTests {
             Crop(id: "135-cost-6", usage: .spend(123_456.78), distributionMetric: .cost),
             Crop(id: "135-cost-7", usage: .spend(1_234_567.89), distributionMetric: .cost),
             Crop(id: "135-cost-empty", usage: PanelUsage.none, distributionMetric: .cost),
-            // A card over a billion Token: every figure to the hundredth (#298).
+            // A card over a billion Token (#298), its small rows at their own
+            // size (#307), and a card in thousands.
             Crop(id: "298-billion", usage: .billion),
+            Crop(id: "307-billion", usage: .billionSmallRows, open: .model),
+            Crop(id: "307-thousand", usage: .thousands),
         ]
         let wanted = ProcessInfo.processInfo.environment["VIBE_USAGE_RENDER_SCENES"]
             .map { Set($0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }) }
+        var themes: [(ModernTheme, URL)] = [(.dark, directory)]
+        if ProcessInfo.processInfo.environment["VIBE_USAGE_RENDER_PANEL_LIGHT"] == "1" {
+            let light = directory.appendingPathComponent("浅色", isDirectory: true)
+            try FileManager.default.createDirectory(at: light, withIntermediateDirectories: true)
+            themes.append((.light, light))
+        }
+        for (theme, directory) in themes {
         for crop in crops where wanted?.contains(crop.id) ?? true {
             let fixture = PanelFixture(PanelScene(id: crop.id, title: crop.id, usage: crop.usage, distributionMetric: crop.distributionMetric))
             defer { fixture.tearDown() }
@@ -431,10 +441,11 @@ struct PanelSnapshotTests {
                 }
             }
             let png = try await PanelSnapshot.renderDetails(fixture: fixture, openRemainder: crop.open,
-                                                            viewport: crop.viewport, change: fade)
+                                                            viewport: crop.viewport, theme: theme, change: fade)
             let url = directory.appendingPathComponent("\(crop.id).png")
             try png.write(to: url)
             print("[panel-snapshot] \(crop.id) → \(url.path)")
+        }
         }
     }
 
@@ -1069,7 +1080,7 @@ enum PanelSnapshot {
     /// width on the panel's background. `change` runs after a first pass,
     /// for states that need a previous one (the faded figures of 134r).
     static func renderDetails(fixture: PanelFixture, openRemainder: UsageRanking.Dimension? = nil,
-                              viewport: CGFloat? = nil,
+                              viewport: CGFloat? = nil, theme: ModernTheme = .dark,
                               change: (@MainActor (AppState) -> Void)? = nil) async throws -> Data {
         let grid = ModernDetailsSection(openRemainder: openRemainder)
             .padding(.horizontal, ModernTheme.textInset)
@@ -1085,13 +1096,14 @@ enum PanelSnapshot {
                 grid
             }
         }
-        .background(ModernTheme.dark.panel)
-        .environment(\.colorScheme, .dark)
+        .background(theme.panel)
+        .environment(\.modernTheme, theme)
+        .environment(\.colorScheme, theme == .light ? .light : .dark)
         .environment(fixture.state)
         .padding(margin)
         .background(board)
         let size = CGSize(width: ModernTheme.panelWidth + 2 * margin, height: (viewport ?? fullHeight) + 2 * margin)
-        let host = OffscreenHost(details, size: size)
+        let host = OffscreenHost(details, size: size, appearance: theme == .light ? .aqua : .darkAqua)
         try await host.settle()
         try await host.settle()
         if let change {
