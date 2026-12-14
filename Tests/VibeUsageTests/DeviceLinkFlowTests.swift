@@ -252,19 +252,33 @@ struct DeviceLinkFlowTests {
     }
 
     /// #146: while the route to the server cannot be followed nothing is
-    /// sent. A code request fails with the existing network-failure line
-    /// (the system's own text, no new copy) and can be tried again; a held
-    /// poll is tried again at the next interval, so a code already shown
-    /// still links once the route is back.
-    @Test func aHeldRouteFailsTheCodeRequestAndRetriesPolls() async {
+    /// sent. The live service turns the held request into the refused
+    /// connection it carries, so the code request fails with exactly the
+    /// line an unreachable server gives (no new copy) and can be tried
+    /// again; a held poll is tried again at the next interval, so a code
+    /// already shown still links once the route is back.
+    @Test func aHeldRouteFailsTheCodeRequestAndRetriesPolls() async throws {
         let refused = URLError(.cannotConnectToHost, userInfo: [NSLocalizedDescriptionKey: "未能连接到服务器。"])
         let notReady = SystemProxy.RouteNotReady(underlying: refused)
-        let held = FakeServer(codes: [.failure(notReady)])
+        let rethrown = await #expect(throws: URLError.self) {
+            try await DeviceLinkService.asConnectionFailure { () async throws -> Int in throw notReady }
+        }
+        #expect(rethrown?.code == .cannotConnectToHost)
+        #expect(try await DeviceLinkService.asConnectionFailure { 7 } == 7)
+
+        // The same line as a plain refused connection, never the Sparkle sentence.
+        let unreachable = FakeServer(codes: [.failure(refused)])
+        let plain = makeFlow(unreachable, Recorder())
+        plain.start()
+        await until { plain.failureReason != nil }
+        let held = FakeServer(codes: [.failure(rethrown ?? refused)])
         let recorder = Recorder()
         let flow = makeFlow(held, recorder)
         flow.start()
         await until { flow.failureReason != nil }
+        #expect(flow.failureReason == plain.failureReason)
         #expect(flow.failureReason == "无法连接服务端：未能连接到服务器。")
+        #expect(!(flow.failureReason ?? "").contains("代理未就绪"))
         #expect(recorder.opened.isEmpty && held.polls.isEmpty)
 
         let fake = FakeServer(

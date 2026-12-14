@@ -482,10 +482,11 @@ enum SystemProxy {
     // MARK: - Our own server and update checks (#146)
 
     /// Thrown instead of sending when a route cannot be followed right now
-    /// (`followableRoutes`). Nothing went out. Its text is the system's own
-    /// for a connection that cannot be made (「未能连接到服务器。」), so the
-    /// device sign-in's existing failure line reads as for any network
-    /// failure and no copy is added.
+    /// (`followableRoutes`). Nothing went out. It carries the system's own
+    /// error for a refused connection (`underlying`), which the device
+    /// sign-in rethrows (`DeviceLinkService.asConnectionFailure`) so its
+    /// existing failure line reads as for any unreachable server; no copy is
+    /// added.
     struct RouteNotReady: LocalizedError, Sendable {
         /// Sparkle's alert for a manual update check on an unsure route (the
         /// one sentence the plan approved, for that alert only).

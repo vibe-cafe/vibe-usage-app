@@ -7,7 +7,8 @@ import Observation
 struct DeviceLinkService: Sendable {
     /// `POST /api/usage/device/code` on the configured server. Both requests
     /// follow the system route, pinned; while it cannot be followed nothing
-    /// is sent (`SystemProxy.RouteNotReady`, #146).
+    /// is sent and the attempt fails as a refused connection
+    /// (`asConnectionFailure`, #146).
     var requestCode: @Sendable (_ server: UsageServer, _ clientName: String, _ hostname: String?) async throws
         -> DeviceCodeResponse
     /// `POST /api/usage/device/poll`.
@@ -20,13 +21,32 @@ struct DeviceLinkService: Sendable {
     var hostname: @MainActor @Sendable () -> String?
 
     static let live = DeviceLinkService(
-        requestCode: { try await requestDeviceCode(server: $0, clientName: $1, hostname: $2) },
-        poll: { try await pollDeviceCode(server: $0, deviceCode: $1) },
+        requestCode: { server, name, host in
+            try await DeviceLinkService.asConnectionFailure { try await requestDeviceCode(server: server, clientName: name, hostname: host) }
+        },
+        poll: { server, code in
+            try await DeviceLinkService.asConnectionFailure { try await pollDeviceCode(server: server, deviceCode: code) }
+        },
         sleep: { try await Task.sleep(nanoseconds: $0) },
         now: { Date() },
         openURL: { _ = NSWorkspace.shared.open($0) },
         hostname: { Host.current().localizedName?.replacingOccurrences(of: ".local", with: "") }
     )
+
+    /// A request held because its route could not be followed (#146) reaches
+    /// the sign-in as a plain refused connection (the system's own error),
+    /// so the existing failure line reads exactly as when the server cannot
+    /// be reached and a held poll is retried like a dropped one. No copy of
+    /// its own (the plan approved 「代理未就绪，稍后再试」 for Sparkle only).
+    static func asConnectionFailure<Response: Sendable>(
+        _ request: () async throws -> Response
+    ) async throws -> Response {
+        do {
+            return try await request()
+        } catch let held as SystemProxy.RouteNotReady {
+            throw held.underlying
+        }
+    }
 }
 
 /// Links this Mac to a Vibe Usage account with the device flow: ask the
