@@ -49,11 +49,26 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
         observeUpdater(controller.updater)
     }
 
-    init(defaults: UserDefaults, updater: SPUUpdater? = nil) {
+    /// - Parameters:
+    ///   - routeIsReady: Whether every route an update check reaches can be
+    ///     followed right now (`SystemProxy.followableRoutes`).
+    ///   - recoveryTiming: The waits while a background check is held (tests).
+    ///   - runBackgroundCheck: Starts the held background check (tests: a stand-in).
+    init(
+        defaults: UserDefaults, updater: SPUUpdater? = nil,
+        routeIsReady: @escaping @MainActor ([URL]) async -> Bool = { await SystemProxy.followableRoutes(for: $0) != nil },
+        recoveryTiming: RouteRecovery.Timing? = nil,
+        now: @escaping () -> Date = Date.init,
+        runBackgroundCheck: @escaping @MainActor (SPUUpdater) -> Void = { $0.checkForUpdatesInBackground() }
+    ) {
         self.defaults = defaults
         let selected = defaults.string(forKey: "updateChannel").flatMap(UpdateChannel.init(rawValue:)) ?? .stable
         updateChannel = selected
         effectiveChannel = selected
+        self.routeIsReady = routeIsReady
+        self.recoveryTiming = recoveryTiming
+        self.now = now
+        self.runBackgroundCheck = runBackgroundCheck
         super.init()
         if let updater { observeUpdater(updater) }
     }
@@ -70,6 +85,8 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
 
     func setAutomaticallyChecksForUpdates(_ enabled: Bool) {
         updater?.automaticallyChecksForUpdates = enabled
+        // Turned off: a background check held for the route is not made up.
+        if !enabled { dropOwedBackgroundCheck() }
     }
 
     func selectUpdateChannel(_ channel: UpdateChannel) {
@@ -83,6 +100,11 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
     func sessionDidChange(_ active: Bool) {
         sessionInProgress = active
         applyChannelWhenIdle()
+        // A background check owed while Sparkle was ending the held session:
+        // on a later turn, once Sparkle's own callback has returned.
+        if !active, owesBackgroundCheck {
+            Task { self.runOwedBackgroundCheck() }
+        }
     }
 
     private func applyChannelWhenIdle() {
@@ -91,9 +113,11 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
         if effectiveChannel == .stable, availableUpdate?.channel != nil { availableUpdate = nil }
     }
 
+    static let previewFeedURL = "https://github.com/vibe-cafe/vibe-usage-app/releases/latest/download/preview-appcast.xml"
+    static let stableFeedURL = "https://github.com/vibe-cafe/vibe-usage-app/releases/latest/download/appcast.xml"
+
     func feedURLString(for updater: SPUUpdater) -> String? {
-        effectiveChannel == .preview
-            ? "https://github.com/vibe-cafe/vibe-usage-app/releases/latest/download/preview-appcast.xml" : nil
+        effectiveChannel == .preview ? Self.previewFeedURL : nil
     }
 
     func allowedChannels(for updater: SPUUpdater) -> Set<String> {
@@ -109,6 +133,24 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
                 userInfo: [NSLocalizedDescriptionKey: "自动检查更新已关闭"]
             )
         }
+        // The route was confirmed just now: this check goes ahead, so nothing
+        // is owed any more.
+        if routeIsFreshlyReady {
+            dropOwedBackgroundCheck()
+            return
+        }
+        // Not confirmed (or not followable): nothing is sent. A background
+        // check is made up once the route can be followed; a manual one says
+        // so in Sparkle's own alert.
+        if updateCheck == .updatesInBackground {
+            owesBackgroundCheck = true
+            confirmRoute()
+        }
+        throw NSError(
+            domain: "VibeUsage.UpdateCheck",
+            code: 2,
+            userInfo: [NSLocalizedDescriptionKey: Self.routeNotReadyMessage]
+        )
     }
 
     func checkForUpdates() {
@@ -121,7 +163,109 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
         ActivationCoordinator.shared.updateModalVisibilityDidChange(true)
         // Activate explicitly so Sparkle's windows come forward from the nonactivating panel.
         NSApp.activate(ignoringOtherApps: true)
-        updater.checkForUpdates()
+        // The route first (PAC included); Sparkle's permission callback reads
+        // the answer and either checks or shows 「代理未就绪，稍后再试」.
+        Task {
+            await refreshRouteVerdict()
+            updater.checkForUpdates()
+        }
+    }
+
+    // MARK: - Route gate (#146)
+
+    /// Sparkle connects by itself, with the system's default route, which
+    /// goes direct when a PAC cannot be read or names a proxy that is down.
+    /// So before every check the routes it will take are confirmed: the feed
+    /// on github.com and the two hosts GitHub redirects release files to,
+    /// each direct or through a proxy that answers. A background check that
+    /// cannot be confirmed is held and made up once (`RouteRecovery`); a
+    /// manual one shows `routeNotReadyMessage`. Sparkle's own connections
+    /// start a moment after the answer; a proxy that drops in that moment is
+    /// not covered (recorded in the plan, third-party code unchanged).
+    static var routeNotReadyMessage: String { SystemProxy.RouteNotReady.message }
+    /// How long a confirmed route lets Sparkle's next check go ahead.
+    static let routeVerdictLifetime: TimeInterval = 10
+    static let downloadHosts = ["objects.githubusercontent.com", "release-assets.githubusercontent.com"]
+
+    private let routeIsReady: @MainActor ([URL]) async -> Bool
+    private let recoveryTiming: RouteRecovery.Timing?
+    private let now: () -> Date
+    private let runBackgroundCheck: @MainActor (SPUUpdater) -> Void
+    private var routeReadyAt: Date?
+    private var routeCheck: Task<Void, Never>?
+    private var recovery: RouteRecovery?
+    /// Sparkle wanted a background check while the route was unsure.
+    private(set) var owesBackgroundCheck = false
+
+    /// The feed of the channel in use and the release file hosts.
+    var updateRouteURLs: [URL] {
+        let stable = Bundle.main.infoDictionary?["SUFeedURL"] as? String ?? Self.stableFeedURL
+        let feed = effectiveChannel == .preview ? Self.previewFeedURL : stable
+        return ([feed] + Self.downloadHosts.map { "https://\($0)/" }).compactMap(URL.init(string:))
+    }
+
+    var isWaitingForRoute: Bool { recovery?.isWaiting ?? false }
+
+    private var routeIsFreshlyReady: Bool {
+        guard let routeReadyAt else { return false }
+        let age = now().timeIntervalSince(routeReadyAt)
+        return age >= 0 && age < Self.routeVerdictLifetime
+    }
+
+    /// Asks for the routes now and keeps the answer for the next check.
+    @discardableResult
+    func refreshRouteVerdict() async -> Bool {
+        let ready = await routeIsReady(updateRouteURLs)
+        routeReadyAt = ready ? now() : nil
+        return ready
+    }
+
+    /// One route check for a held background check; while unsure, waits
+    /// with `RouteRecovery` (only while something is owed).
+    private func confirmRoute() {
+        guard routeCheck == nil, !isWaitingForRoute else { return }
+        routeCheck = Task {
+            let ready = await refreshRouteVerdict()
+            routeCheck = nil
+            if ready {
+                runOwedBackgroundCheck()
+            } else if owesBackgroundCheck {
+                waitForRoute()
+            }
+        }
+    }
+
+    private func waitForRoute() {
+        let recovery = self.recovery ?? RouteRecovery(timing: recoveryTiming ?? .live) { [weak self] in
+            await self?.refreshRouteVerdict() ?? false
+        } onReady: { [weak self] in
+            self?.runOwedBackgroundCheck()
+        }
+        self.recovery = recovery
+        recovery.start()
+    }
+
+    private func runOwedBackgroundCheck() {
+        guard owesBackgroundCheck, let updater else { return }
+        // Turned off meanwhile: not made up (the existing rule).
+        guard updater.automaticallyChecksForUpdates else {
+            dropOwedBackgroundCheck()
+            return
+        }
+        // Sparkle is still ending the held session, or another one runs:
+        // `sessionDidChange(false)` comes back here.
+        guard !updater.sessionInProgress else { return }
+        guard routeIsFreshlyReady else {
+            confirmRoute()
+            return
+        }
+        owesBackgroundCheck = false
+        runBackgroundCheck(updater)
+    }
+
+    private func dropOwedBackgroundCheck() {
+        owesBackgroundCheck = false
+        recovery?.stop()
     }
 
     // Sparkle's update UI (the "update available" window, progress windows,

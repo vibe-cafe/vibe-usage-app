@@ -62,7 +62,9 @@ extension LoginLaunch {
     /// such a launch goes ahead at once and the vendor reads that would go
     /// out direct pause on a wrong egress (`EgressCheck`) until a later read
     /// sees the proxy. A proxy that never answers just runs out the limit;
-    /// requests sent to it afterwards fail instead of going direct.
+    /// requests sent to it afterwards fail instead of going direct, and the
+    /// dashboard's reads of our server are not sent at all while their route
+    /// is unsure: they wait for it (`RouteRecovery`, #146).
     static func waitForProxy(
         urls: [URL],
         limit: TimeInterval = proxyWaitLimit,

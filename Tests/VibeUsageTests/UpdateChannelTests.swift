@@ -41,11 +41,13 @@ struct UpdateChannelTests {
         #expect(!host.makeUpdater().automaticallyChecksForUpdates)
     }
 
-    @Test func turningOffAutomaticChecksAfterChangingChannelsRejectsOnlyBackgroundChecks() throws {
+    @Test func turningOffAutomaticChecksAfterChangingChannelsRejectsOnlyBackgroundChecks() async throws {
         defer { TestPreferences.remove(domain) }
         let host = try UpdateTestHost(domain: domain)
         let driver = host.makeUpdater()
-        let model = UpdaterViewModel(defaults: host.defaults, updater: driver)
+        let route = UpdateRouteStandIn(ready: true)
+        let model = route.model(host: host, updater: driver)
+        await model.refreshRouteVerdict()
 
         model.selectUpdateChannel(.preview)
         model.setAutomaticallyChecksForUpdates(false)
@@ -57,20 +59,132 @@ struct UpdateChannelTests {
         #expect(allowsUpdateCheck(.updates, updater: driver, delegate: model))
     }
 
+    // MARK: - Route gate (#146)
+
+    /// A background check whose route cannot be confirmed (a PAC that
+    /// cannot be read, a proxy that is down) is not made: Sparkle's
+    /// permission callback refuses it, the route is checked again with the
+    /// usual waits, and once it can be followed one background check runs,
+    /// which the callback then lets through.
+    @Test func aBackgroundCheckOnAnUnsureRouteIsHeldAndMadeUpOnce() async throws {
+        defer { TestPreferences.remove(domain) }
+        let host = try UpdateTestHost(domain: domain)
+        let driver = host.makeUpdater()
+        let route = UpdateRouteStandIn(ready: false)
+        let model = route.model(host: host, updater: driver)
+
+        #expect(updateCheckError(.updatesInBackground, updater: driver, delegate: model)?.code == 2)
+        #expect(model.owesBackgroundCheck)
+        try await waitForDashboard { model.isWaitingForRoute && route.asked.count >= 3 }
+        #expect(route.backgroundChecks == 0)
+        // A second refusal meanwhile makes no second wait.
+        #expect(updateCheckError(.updatesInBackground, updater: driver, delegate: model)?.code == 2)
+
+        route.ready = true
+        try await waitForDashboard { route.backgroundChecks == 1 }
+        #expect(!model.owesBackgroundCheck && !model.isWaitingForRoute)
+        #expect(updateCheckError(.updatesInBackground, updater: driver, delegate: model) == nil)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(route.backgroundChecks == 1)
+
+        // The feed and both release file hosts, every time.
+        let hosts = route.asked.map { Set($0.compactMap(\.host)) }
+        #expect(hosts.allSatisfy { $0 == ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"] })
+        #expect(route.asked.last?.first?.absoluteString == UpdaterViewModel.stableFeedURL)
+    }
+
+    /// A route that is fine still answers through the same path: the first
+    /// background check is refused while the route is asked, then runs.
+    @Test func aBackgroundCheckOnAFollowableRouteRunsAtOnce() async throws {
+        defer { TestPreferences.remove(domain) }
+        let host = try UpdateTestHost(domain: domain)
+        let driver = host.makeUpdater()
+        let route = UpdateRouteStandIn(ready: true)
+        let model = route.model(host: host, updater: driver)
+
+        #expect(updateCheckError(.updatesInBackground, updater: driver, delegate: model)?.code == 2)
+        try await waitForDashboard { route.backgroundChecks == 1 }
+        #expect(route.asked.count == 1 && !model.isWaitingForRoute && !model.owesBackgroundCheck)
+        #expect(updateCheckError(.updatesInBackground, updater: driver, delegate: model) == nil)
+    }
+
+    /// A manual check on an unsure route shows Sparkle's alert with
+    /// 「代理未就绪，稍后再试」 and owes nothing; once the route is confirmed
+    /// it goes ahead. A confirmation lasts only a moment.
+    @Test func aManualCheckOnAnUnsureRouteSaysSo() async throws {
+        defer { TestPreferences.remove(domain) }
+        let host = try UpdateTestHost(domain: domain)
+        let driver = host.makeUpdater()
+        let route = UpdateRouteStandIn(ready: false)
+        let model = route.model(host: host, updater: driver)
+
+        #expect(await model.refreshRouteVerdict() == false)
+        let refused = updateCheckError(.updates, updater: driver, delegate: model)
+        #expect(refused?.localizedDescription == "代理未就绪，稍后再试")
+        #expect(!model.owesBackgroundCheck && !model.isWaitingForRoute)
+
+        route.ready = true
+        #expect(await model.refreshRouteVerdict())
+        #expect(updateCheckError(.updates, updater: driver, delegate: model) == nil)
+        route.now += UpdaterViewModel.routeVerdictLifetime
+        #expect(updateCheckError(.updates, updater: driver, delegate: model)?.code == 2)
+        #expect(!model.owesBackgroundCheck)
+    }
+
+    /// With 「自动检查更新」 off a held background check is not made up, and a
+    /// new one is refused before the route is asked (the existing rule).
+    @Test func turningAutomaticChecksOffDropsAHeldBackgroundCheck() async throws {
+        defer { TestPreferences.remove(domain) }
+        let host = try UpdateTestHost(domain: domain)
+        let driver = host.makeUpdater()
+        let route = UpdateRouteStandIn(ready: false)
+        let model = route.model(host: host, updater: driver)
+
+        _ = updateCheckError(.updatesInBackground, updater: driver, delegate: model)
+        try await waitForDashboard { model.isWaitingForRoute }
+        model.setAutomaticallyChecksForUpdates(false)
+        #expect(!model.owesBackgroundCheck && !model.isWaitingForRoute)
+
+        route.ready = true
+        let asked = route.asked.count
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(route.backgroundChecks == 0)
+        #expect(updateCheckError(.updatesInBackground, updater: driver, delegate: model)?.code == 1)
+        #expect(route.asked.count == asked)
+    }
+
+    /// The routes asked follow the channel in use.
+    @Test func theRouteAskedFollowsTheChannel() throws {
+        defer { TestPreferences.remove(domain) }
+        let host = try UpdateTestHost(domain: domain)
+        let model = UpdateRouteStandIn(ready: true).model(host: host, updater: host.makeUpdater())
+        #expect(model.updateRouteURLs.first?.absoluteString == UpdaterViewModel.stableFeedURL)
+        model.selectUpdateChannel(.preview)
+        #expect(model.updateRouteURLs.first?.absoluteString == UpdaterViewModel.previewFeedURL)
+    }
+
     private func allowsUpdateCheck(
         _ check: SPUUpdateCheck, updater: SPUUpdater, delegate: UpdaterViewModel
     ) -> Bool {
+        updateCheckError(check, updater: updater, delegate: delegate) == nil
+    }
+
+    /// Nil when the check may go ahead.
+    private func updateCheckError(
+        _ check: SPUUpdateCheck, updater: SPUUpdater, delegate: UpdaterViewModel
+    ) -> NSError? {
         // Xcode 27.2 crashes compiling a Swift call to this optional throwing method.
         // Use the Objective-C selector as Sparkle does, including permission when absent.
         let selector = #selector(SPUUpdaterDelegate.updater(_:mayPerform:))
-        guard delegate.responds(to: selector) else { return true }
+        guard delegate.responds(to: selector) else { return nil }
 
         typealias Callback = @convention(c) (
             AnyObject, Selector, SPUUpdater, Int, AutoreleasingUnsafeMutablePointer<NSError?>
         ) -> ObjCBool
         let callback = unsafeBitCast(delegate.method(for: selector), to: Callback.self)
         var error: NSError?
-        return callback(delegate, selector, updater, check.rawValue, &error).boolValue
+        let allowed = callback(delegate, selector, updater, check.rawValue, &error).boolValue
+        return allowed ? nil : (error ?? NSError(domain: "UpdateChannelTests", code: -1))
     }
 
     @Test func selectionSurvivesRelaunchAndConfiguresSparkle() throws {
@@ -145,6 +259,34 @@ struct UpdateChannelTests {
         external.setAutomaticallyChecksForUpdates(false)
         #expect(UpdaterViewModel(defaults: host.defaults).updateChannel == .stable)
         #expect(host.defaults.object(forKey: "SUEnableAutomaticChecks") == nil)
+    }
+}
+
+/// Stands in for the routes an update check reaches, a clock, and Sparkle's
+/// background check. Route checks wait a millisecond instead of seconds.
+@MainActor
+final class UpdateRouteStandIn {
+    var ready: Bool
+    var now = Date(timeIntervalSince1970: 1_800_000_000)
+    private(set) var asked: [[URL]] = []
+    private(set) var backgroundChecks = 0
+
+    init(ready: Bool) { self.ready = ready }
+
+    func model(host: UpdateTestHost, updater: SPUUpdater) -> UpdaterViewModel {
+        UpdaterViewModel(
+            defaults: host.defaults, updater: updater,
+            routeIsReady: { [unowned self] urls in
+                self.asked.append(urls)
+                return self.ready
+            },
+            recoveryTiming: RouteRecovery.Timing(
+                sleep: { _ in try? await Task.sleep(for: .milliseconds(1)) },
+                watchProxy: { _ in {} }
+            ),
+            now: { [unowned self] in self.now },
+            runBackgroundCheck: { [unowned self] _ in self.backgroundChecks += 1 }
+        )
     }
 }
 

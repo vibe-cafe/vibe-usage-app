@@ -251,6 +251,36 @@ struct DeviceLinkFlowTests {
         #expect(fake.polls.isEmpty)
     }
 
+    /// #146: while the route to the server cannot be followed nothing is
+    /// sent. A code request fails with the existing line and can be tried
+    /// again; a held poll is tried again at the next interval, so a code
+    /// already shown still links once the route is back.
+    @Test func aHeldRouteFailsTheCodeRequestAndRetriesPolls() async {
+        let held = FakeServer(codes: [.failure(SystemProxy.RouteNotReady())])
+        let recorder = Recorder()
+        let flow = makeFlow(held, recorder)
+        flow.start()
+        await until { flow.failureReason != nil }
+        #expect(flow.failureReason == "无法连接服务端：代理未就绪，稍后再试")
+        #expect(recorder.opened.isEmpty && held.polls.isEmpty)
+
+        let fake = FakeServer(
+            codes: [.success(Self.device(interval: 0))],
+            replies: [
+                .failure(SystemProxy.RouteNotReady()),
+                .failure(SystemProxy.RouteNotReady()),
+                .success(Self.reply(apiKey: "vbu_fixture")),
+            ]
+        )
+        let linked = Recorder()
+        let next = makeFlow(fake, linked)
+        next.start()
+        await until { next.phase == .idle }
+        #expect(fake.polls.count == 3)
+        #expect(linked.saved.map(\.apiKey) == ["vbu_fixture"])
+        #expect(next.failureReason == nil)
+    }
+
     @Test func theCodeExpiresAfterItsLifetime() async {
         let fake = FakeServer(codes: [.success(Self.device(expiresIn: 3, interval: 1))])
         let recorder = Recorder()

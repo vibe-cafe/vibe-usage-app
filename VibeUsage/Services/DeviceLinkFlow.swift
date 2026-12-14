@@ -5,7 +5,9 @@ import Observation
 /// What the device sign-in reaches outside the app. A seam so tests never
 /// reach a server, open the browser or wait out a poll interval.
 struct DeviceLinkService: Sendable {
-    /// `POST /api/usage/device/code` on the configured server.
+    /// `POST /api/usage/device/code` on the configured server. Both requests
+    /// follow the system route, pinned; while it cannot be followed nothing
+    /// is sent (`SystemProxy.RouteNotReady`, #146).
     var requestCode: @Sendable (_ server: UsageServer, _ clientName: String, _ hostname: String?) async throws
         -> DeviceCodeResponse
     /// `POST /api/usage/device/poll`.
@@ -140,7 +142,8 @@ final class DeviceLinkFlow {
             do {
                 reply = try await service.poll(server, device.deviceCode)
             } catch {
-                // A dropped poll is retried at the next interval.
+                // A dropped poll is retried at the next interval, as is one
+                // held because its route could not be followed.
                 continue
             }
             // Cancelled (or started over) while this poll was out: whatever
