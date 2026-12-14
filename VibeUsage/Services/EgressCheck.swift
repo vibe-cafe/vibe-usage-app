@@ -363,7 +363,9 @@ enum EgressCheck {
         return configuration
     }
 
-    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+    /// Refuses every redirect (also the device sign-in's refused-connection
+    /// probe, `SystemProxy.refusedConnectionError`).
+    final class NoRedirect: NSObject, URLSessionTaskDelegate {
         func urlSession(
             _ session: URLSession, task: URLSessionTask,
             willPerformHTTPRedirection response: HTTPURLResponse,

@@ -482,36 +482,36 @@ enum SystemProxy {
     // MARK: - Our own server and update checks (#146)
 
     /// Thrown instead of sending when a route cannot be followed right now
-    /// (`followableRoutes`). Nothing went out. It carries the system's own
-    /// error for a refused connection (`underlying`), which the device
-    /// sign-in rethrows (`DeviceLinkService.asConnectionFailure`) so its
-    /// existing failure line reads as for any unreachable server; no copy is
-    /// added.
-    struct RouteNotReady: LocalizedError, Sendable {
+    /// (`followableRoutes`). Nothing went out. The dashboard holds the read
+    /// (`AppState.noteHeldRead`); the device sign-in shows it as a refused
+    /// connection (`DeviceLinkService.live`); no copy of its own.
+    struct RouteNotReady: Error, Sendable {
         /// Sparkle's alert for a manual update check on an unsure route (the
         /// one sentence the plan approved, for that alert only).
         static let message = "代理未就绪，稍后再试"
-        let underlying: any Error
-        var errorDescription: String? { underlying.localizedDescription }
+    }
 
-        static func make() async -> RouteNotReady { RouteNotReady(underlying: await connectFailure.value) }
+    /// How our own server's requests resolve their route: the system's,
+    /// read now. Tests bind another for one task (`$serverRoutes.withValue`),
+    /// so the shipped entry points run unchanged without the machine's
+    /// settings.
+    @TaskLocal static var serverRoutes: @Sendable ([URL]) async -> [Route] = { await SystemProxy.routes(for: $0) }
 
-        /// The system's error for a refused connection, read once per run by
-        /// trying the closed local port directly (`failClosedHost`, the same
-        /// port fail-closed requests use): an empty request that leaves
-        /// nothing on the network. A bare `URLError` has no text.
-        private static let connectFailure = Task<any Error, Never> {
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.connectionProxyDictionary = SystemProxy.configuration(for: .direct).connectionProxyDictionary
-            configuration.timeoutIntervalForRequest = 2
-            let session = URLSession(configuration: configuration)
-            defer { session.invalidateAndCancel() }
-            do {
-                _ = try await session.data(from: URL(string: "http://\(SystemProxy.failClosedHost):\(SystemProxy.failClosedPort)/")!)
-                return URLError(.cannotConnectToHost)
-            } catch {
-                return error
-            }
+    /// The system's own error for a refused connection, so the device
+    /// sign-in's existing failure line reads as for any unreachable server
+    /// (a bare `URLError` carries no text). Asked only when a code request
+    /// was held: one empty, direct attempt at the closed local port
+    /// (`failClosedHost`, the port fail-closed requests use), no cookies,
+    /// cache or redirects; nothing leaves the Mac.
+    static func refusedConnectionError() async -> any Error {
+        let session = URLSession(configuration: EgressCheck.traceConfiguration(),
+                                 delegate: EgressCheck.NoRedirect(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        do {
+            _ = try await session.data(from: URL(string: "http://\(failClosedHost):\(failClosedPort)/")!)
+            return URLError(.cannotConnectToHost)
+        } catch {
+            return error
         }
     }
 
@@ -550,12 +550,12 @@ enum SystemProxy {
     /// Each route keeps one session, so the reads reuse its connections.
     static func serverData(
         for request: URLRequest,
-        routes resolve: @escaping @Sendable ([URL]) async -> [Route] = { await routes(for: $0) },
+        routes resolve: @escaping @Sendable ([URL]) async -> [Route] = SystemProxy.serverRoutes,
         accepts: @escaping @Sendable (String, Int) async -> Bool = LoginLaunch.accepts
     ) async throws -> (Data, URLResponse) {
         guard let url = request.url,
               let route = await followableRoutes(for: [url], routes: resolve, accepts: accepts)?.first
-        else { throw await RouteNotReady.make() }
+        else { throw RouteNotReady() }
         try Task.checkCancellation()
         return try await PinnedSessions.shared.session(for: route).data(for: request)
     }

@@ -177,13 +177,15 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
     /// goes direct when a PAC cannot be read or names a proxy that is down.
     /// So before every check the routes it will take are confirmed: the feed
     /// on github.com and the two hosts GitHub redirects release files to,
-    /// each direct or through a proxy that answers. A background check that
+    /// each by the user's own rules — direct where they send it direct, else
+    /// through a proxy that answers now. A background check that
     /// cannot be confirmed is held and made up once (`RouteRecovery`); a
     /// manual one shows `routeNotReadyMessage`. Sparkle's own connections
     /// start a moment after the answer; a proxy that drops in that moment is
     /// not covered (recorded in the plan, third-party code unchanged).
     static var routeNotReadyMessage: String { SystemProxy.RouteNotReady.message }
-    /// How long a confirmed route lets Sparkle's next check go ahead.
+    /// How long a confirmed route lets Sparkle's next check go ahead. The
+    /// answer is for the feed it was asked for: a channel change voids it.
     static let routeVerdictLifetime: TimeInterval = 10
     static let downloadHosts = ["objects.githubusercontent.com", "release-assets.githubusercontent.com"]
 
@@ -191,7 +193,8 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
     private let recoveryTiming: RouteRecovery.Timing?
     private let now: () -> Date
     private let runBackgroundCheck: @MainActor (SPUUpdater) -> Void
-    private var routeReadyAt: Date?
+    /// When the routes were last found followable, and for which URLs.
+    private var routeReady: (at: Date, urls: [URL])?
     private var routeCheck: Task<Void, Never>?
     private var recovery: RouteRecovery?
     /// Sparkle wanted a background check while the route was unsure.
@@ -207,16 +210,20 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
     var isWaitingForRoute: Bool { recovery?.isWaiting ?? false }
 
     private var routeIsFreshlyReady: Bool {
-        guard let routeReadyAt else { return false }
-        let age = now().timeIntervalSince(routeReadyAt)
+        guard let routeReady, routeReady.urls == updateRouteURLs else { return false }
+        let age = now().timeIntervalSince(routeReady.at)
         return age >= 0 && age < Self.routeVerdictLifetime
     }
 
-    /// Asks for the routes now and keeps the answer for the next check.
+    /// Asks for the routes now and keeps the answer for the next check. An
+    /// answer that comes back after the channel changed is for the other
+    /// feed: it counts as unsure.
     @discardableResult
     func refreshRouteVerdict() async -> Bool {
-        let ready = await routeIsReady(updateRouteURLs)
-        routeReadyAt = ready ? now() : nil
+        let urls = updateRouteURLs
+        let followable = await routeIsReady(urls)
+        let ready = followable && urls == updateRouteURLs
+        routeReady = ready ? (at: now(), urls: urls) : nil
         return ready
     }
 

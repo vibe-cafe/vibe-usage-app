@@ -7,8 +7,8 @@ import Observation
 struct DeviceLinkService: Sendable {
     /// `POST /api/usage/device/code` on the configured server. Both requests
     /// follow the system route, pinned; while it cannot be followed nothing
-    /// is sent and the attempt fails as a refused connection
-    /// (`asConnectionFailure`, #146).
+    /// is sent (#146): the code request fails as a refused connection
+    /// (`asConnectionFailure`), a poll is tried again at the next interval.
     var requestCode: @Sendable (_ server: UsageServer, _ clientName: String, _ hostname: String?) async throws
         -> DeviceCodeResponse
     /// `POST /api/usage/device/poll`.
@@ -22,29 +22,30 @@ struct DeviceLinkService: Sendable {
 
     static let live = DeviceLinkService(
         requestCode: { server, name, host in
-            try await DeviceLinkService.asConnectionFailure { try await requestDeviceCode(server: server, clientName: name, hostname: host) }
+            try await DeviceLinkService.asConnectionFailure {
+                try await requestDeviceCode(server: server, clientName: name, hostname: host)
+            }
         },
-        poll: { server, code in
-            try await DeviceLinkService.asConnectionFailure { try await pollDeviceCode(server: server, deviceCode: code) }
-        },
+        // A held poll needs no text: like a dropped one, it is tried again.
+        poll: { try await pollDeviceCode(server: $0, deviceCode: $1) },
         sleep: { try await Task.sleep(nanoseconds: $0) },
         now: { Date() },
         openURL: { _ = NSWorkspace.shared.open($0) },
         hostname: { Host.current().localizedName?.replacingOccurrences(of: ".local", with: "") }
     )
 
-    /// A request held because its route could not be followed (#146) reaches
-    /// the sign-in as a plain refused connection (the system's own error),
-    /// so the existing failure line reads exactly as when the server cannot
-    /// be reached and a held poll is retried like a dropped one. No copy of
-    /// its own (the plan approved 「代理未就绪，稍后再试」 for Sparkle only).
+    /// A code request held because its route could not be followed (#146)
+    /// fails as a plain refused connection (`SystemProxy.refusedConnectionError`,
+    /// the system's own error), so the existing failure line reads exactly as
+    /// when the server cannot be reached. No copy of its own (the plan
+    /// approved 「代理未就绪，稍后再试」 for Sparkle only).
     static func asConnectionFailure<Response: Sendable>(
         _ request: @Sendable () async throws -> Response
     ) async throws -> Response {
         do {
             return try await request()
-        } catch let held as SystemProxy.RouteNotReady {
-            throw held.underlying
+        } catch is SystemProxy.RouteNotReady {
+            throw await SystemProxy.refusedConnectionError()
         }
     }
 }

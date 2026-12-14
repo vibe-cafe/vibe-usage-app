@@ -88,22 +88,61 @@ struct ServerRouteTests {
         #expect(server.apiPaths.isEmpty)
     }
 
-    /// A held request carries the system's own error for a refused
-    /// connection, which the device sign-in's existing line shows; the
-    /// sentence approved for Sparkle's alert is not used for it.
-    @Test func aHeldRequestReadsAsTheSystemsConnectionFailure() async throws {
+    /// The shipped entry points (default transport, the live sign-in
+    /// service, `AppState`'s default readers) go through the pinned route:
+    /// with an unsure route bound for this task nothing reaches the server.
+    /// Fails if any of them is put back on `URLSession.shared`.
+    @Test @MainActor
+    func theShippedEntryPointsHoldOnAnUnsureRoute() async throws {
         let server = try await LocalUsageServer.start()
         defer { server.stop() }
-        do {
-            try await ServerRequest.deviceCode.send(to: UsageServer(server.baseURL),
-                                                    transport: SettingsBox(.pacScript("function (")).transport)
-            Issue.record("sent on an unsure route")
-        } catch let error as SystemProxy.RouteNotReady {
-            let underlying = error.underlying as NSError
-            #expect(underlying.domain == NSURLErrorDomain && underlying.code == NSURLErrorCannotConnectToHost)
-            #expect(error.localizedDescription == underlying.localizedDescription)
-            #expect(error.localizedDescription != SystemProxy.RouteNotReady.message)
+        let target = UsageServer(server.baseURL)
+        let domain = TestPreferences.makeDomain("ShippedEntry")
+        defer { TestPreferences.remove(domain) }
+        let unsure: @Sendable ([URL]) async -> [SystemProxy.Route] = { urls in urls.map { _ in .unresolved } }
+        try await SystemProxy.$serverRoutes.withValue(unsure) {
+            let client = APIClient(server: target, apiKey: "fixture")
+            await #expect(throws: SystemProxy.RouteNotReady.self) { _ = try await client.fetchUsage(range: .days(1)) }
+            await #expect(throws: SystemProxy.RouteNotReady.self) {
+                _ = try await client.fetchActivity(range: .days(1), filters: FilterState())
+            }
+            let refused = await #expect(throws: URLError.self) {
+                _ = try await DeviceLinkService.live.requestCode(target, "fixture", nil)
+            }
+            #expect(refused?.code == .cannotConnectToHost)
+            await #expect(throws: SystemProxy.RouteNotReady.self) {
+                _ = try await DeviceLinkService.live.poll(target, "fixture")
+            }
+
+            let state = AppState(
+                initialConfig: VibeUsageConfig(apiKey: "fixture", apiUrl: server.baseURL), loadConfig: { nil },
+                quotaDefaults: UserDefaults(suiteName: domain)!, notificationCenter: NotificationCenter()
+            )
+            state.routeRecoveryTiming = RouteRecovery.Timing(
+                sleep: { _ in try? await Task.sleep(for: .seconds(3_600)) }, watchProxy: { _ in {} }
+            )
+            await state.fetchUsageData()
+            try await waitForDashboard { state.isWaitingForServerRoute && !state.isLoadingData && !state.isLoadingActivity }
+            state.applyConfig(nil)
         }
+        #expect(server.apiPaths.isEmpty)
+    }
+
+    /// The route is read for every request: a proxy switched from A to B
+    /// carries the next request on B, never A (each route has its session).
+    @Test func aProxySwitchedFromAToBIsFollowed() async throws {
+        let server = try await LocalUsageServer.start()
+        let a = try await StandInProxy.start()
+        let b = try await StandInProxy.start()
+        defer { server.stop(); a.stop(); b.stop() }
+        let settings = SettingsBox(.http(a.port))
+        func requests(_ proxy: StandInProxy) -> Int { proxy.firstChunks().filter { !$0.isEmpty }.count }
+
+        _ = try? await ServerRequest.usage.send(to: UsageServer(server.baseURL), transport: settings.transport)
+        #expect(requests(a) == 1 && requests(b) == 0)
+        settings.current = .http(b.port)
+        _ = try? await ServerRequest.usage.send(to: UsageServer(server.baseURL), transport: settings.transport)
+        #expect(requests(a) == 1 && requests(b) == 1)
         #expect(server.apiPaths.isEmpty)
     }
 
@@ -221,6 +260,53 @@ struct ServerRouteTests {
         settings.current = .none
         try await Task.sleep(for: .milliseconds(100))
         #expect(server.apiPaths.isEmpty)
+    }
+
+    /// Only one of the two reads held (the other answered): the recovery
+    /// re-reads the period once and the held one arrives.
+    @Test(arguments: [DashboardRead.usage, .activity]) @MainActor
+    func onlyOneHeldReadIsMadeUp(_ held: DashboardRead) async throws {
+        let f = StandInReads(style: .modern)
+        defer { f.clean() }
+        let state = f.state
+        f.holding = [held]
+
+        await state.fetchUsageData()
+        try await waitForDashboard { state.isWaitingForServerRoute && !state.isLoadingData && !state.isLoadingActivity }
+        let other: DashboardRead = held == .usage ? .activity : .usage
+        #expect(f.answered == [other])
+
+        f.holding = []
+        f.routeReady = true
+        try await waitForDashboard { !state.isWaitingForServerRoute && f.answered.contains(held) }
+        try await waitForDashboard { state.activity != nil && !state.usageReadFailed }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(f.answered.filter { $0 == held }.count == 1)
+    }
+
+    /// The period's usage and active time arriving by another way (a refresh,
+    /// an open, a sync) ends a wait that has backed off: no extra read later.
+    /// One of them alone does not.
+    @Test @MainActor
+    func aReadThatArrivesOtherwiseEndsTheWait() async throws {
+        let f = StandInReads(style: .modern, sleep: { _ in try? await Task.sleep(for: .seconds(3_600)) })
+        defer { f.clean() }
+        let state = f.state
+        f.holding = [.usage, .activity]
+        await state.fetchUsageData()
+        try await waitForDashboard { state.isWaitingForServerRoute && !state.isLoadingActivity }
+
+        // The route is back; usage answers, active time is still held.
+        f.holding = [.activity]
+        await state.fetchUsageData()
+        try await waitForDashboard { !state.isLoadingActivity && f.answered == [.usage] }
+        #expect(state.isWaitingForServerRoute)
+
+        f.holding = []
+        await state.fetchUsageData()
+        try await waitForDashboard { state.activity != nil && !state.isWaitingForServerRoute }
+        #expect(f.answered.sorted { "\($0)" < "\($1)" } == [.activity, .usage, .usage])
+        #expect(f.checks == 0)
     }
 
     // MARK: - The wait
@@ -403,6 +489,50 @@ final class HeldReadFixture {
             sleep: { _ in try? await Task.sleep(for: .milliseconds(1)) },
             watchProxy: { _ in {} }
         )
+    }
+
+    func clean() { TestPreferences.remove(domain) }
+}
+
+/// An `AppState` whose reads answer or are held as the test says, with a
+/// stand-in route check (no network at all).
+@MainActor
+final class StandInReads {
+    let domain = TestPreferences.makeDomain("StandInReads")
+    let state: AppState
+    var holding: Set<DashboardRead> = []
+    var routeReady = false
+    private(set) var answered: [DashboardRead] = []
+    private(set) var checks = 0
+
+    init(style: InterfaceStyle,
+         sleep: @escaping @Sendable (TimeInterval) async -> Void = { _ in try? await Task.sleep(for: .milliseconds(1)) }) {
+        let preference = InterfaceStylePreference(domain: domain, rollout: .externalTest)
+        preference.select(style)
+        weak var me: StandInReads?
+        state = AppState(
+            initialConfig: VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test"), loadConfig: { nil },
+            usageFetcher: { _, _, _ in
+                guard let me, !me.holding.contains(.usage) else { throw SystemProxy.RouteNotReady() }
+                me.answered.append(.usage)
+                return UsageResponse(buckets: [], hasAnyData: false, names: nil)
+            },
+            activityFetcher: { _, _, _, _, _ in
+                guard let me, !me.holding.contains(.activity) else { throw SystemProxy.RouteNotReady() }
+                me.answered.append(.activity)
+                return UsageActivity(activeSeconds: 60, workSeconds: 60, parallel: 1, series: [],
+                                     firstBucketStart: "2020-01-01T00:00:00Z")
+            },
+            quotaDefaults: UserDefaults(suiteName: domain)!, interfaceStyle: preference,
+            notificationCenter: NotificationCenter()
+        )
+        me = self
+        state.applyDefaultTimeRange()
+        state.serverRouteIsReady = { [unowned self] _ in
+            self.checks += 1
+            return self.routeReady
+        }
+        state.routeRecoveryTiming = RouteRecovery.Timing(sleep: sleep, watchProxy: { _ in {} })
     }
 
     func clean() { TestPreferences.remove(domain) }

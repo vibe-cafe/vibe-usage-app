@@ -47,10 +47,11 @@ struct UpdateChannelTests {
         let driver = host.makeUpdater()
         let route = UpdateRouteStandIn(ready: true)
         let model = route.model(host: host, updater: driver)
-        await model.refreshRouteVerdict()
 
         model.selectUpdateChannel(.preview)
         model.setAutomaticallyChecksForUpdates(false)
+        // The route is confirmed for the preview feed now in use.
+        await model.refreshRouteVerdict()
         #expect(!allowsUpdateCheck(.updatesInBackground, updater: driver, delegate: model))
         #expect(allowsUpdateCheck(.updates, updater: driver, delegate: model))
 
@@ -151,6 +152,31 @@ struct UpdateChannelTests {
         #expect(route.backgroundChecks == 0)
         #expect(updateCheckError(.updatesInBackground, updater: driver, delegate: model)?.code == 1)
         #expect(route.asked.count == asked)
+    }
+
+    /// A confirmation is for the feed it was asked for: switching channels
+    /// voids it, and an answer that comes back after a switch counts as
+    /// unsure, so the other feed is never let through on it.
+    @Test func aConfirmedRouteIsForItsChannelOnly() async throws {
+        defer { TestPreferences.remove(domain) }
+        let host = try UpdateTestHost(domain: domain)
+        let driver = host.makeUpdater()
+        let route = UpdateRouteStandIn(ready: true)
+        let model = route.model(host: host, updater: driver)
+
+        #expect(await model.refreshRouteVerdict())
+        #expect(updateCheckError(.updates, updater: driver, delegate: model) == nil)
+        model.selectUpdateChannel(.preview)
+        #expect(updateCheckError(.updates, updater: driver, delegate: model)?.code == 2)
+        #expect(await model.refreshRouteVerdict())
+        #expect(updateCheckError(.updates, updater: driver, delegate: model) == nil)
+        #expect(route.asked.last?.first?.absoluteString == UpdaterViewModel.previewFeedURL)
+
+        // The channel changes while the routes are asked.
+        route.onAsk = { model.selectUpdateChannel(.stable) }
+        #expect(await model.refreshRouteVerdict() == false)
+        route.onAsk = nil
+        #expect(updateCheckError(.updates, updater: driver, delegate: model)?.code == 2)
     }
 
     /// The routes asked follow the channel in use.
@@ -268,6 +294,8 @@ struct UpdateChannelTests {
 final class UpdateRouteStandIn {
     var ready: Bool
     var now = Date(timeIntervalSince1970: 1_800_000_000)
+    /// Runs while the routes are asked (a channel switch in the meantime).
+    var onAsk: (@MainActor () -> Void)?
     private(set) var asked: [[URL]] = []
     private(set) var backgroundChecks = 0
 
@@ -278,6 +306,7 @@ final class UpdateRouteStandIn {
             defaults: host.defaults, updater: updater,
             routeIsReady: { [unowned self] urls in
                 self.asked.append(urls)
+                self.onAsk?()
                 return self.ready
             },
             recoveryTiming: RouteRecovery.Timing(

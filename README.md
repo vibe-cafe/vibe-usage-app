@@ -49,7 +49,7 @@ macOS 应用，自动追踪 AI 编程工具的 Token 用量和费用。App 常�
 
 App 运行时，Sparkle 默认每 8 小时检查一次。打开设置和切换通道都不会触发检查。每次新检查按所选通道只取一份公开清单，稳定版取 [appcast.xml](https://github.com/vibe-cafe/vibe-usage-app/releases/latest/download/appcast.xml)，预览版取 [preview-appcast.xml](https://github.com/vibe-cafe/vibe-usage-app/releases/latest/download/preview-appcast.xml)。两档使用同一个 Sparkle 下载器，跟随 GitHub 的附件跳转。GitHub 和文件分发方可以看到出网 IP、请求的文件名以及客户端标识中的 App 和 Sparkle 版本；预览清单的文件名会表明此次选择了预览版。请求不携带 Vibe 或 AI 厂商账号、用量和密钥。
 
-每次检查前，App 先按系统代理（含 PAC）确认这次会走的线路：`github.com` 和存放安装包的 `objects.githubusercontent.com`、`release-assets.githubusercontent.com` 都直连，或都指向一个此刻连得上的代理（同样只试连代理端口），才放行。线路拿不准时这次不查，代理恢复后补查一次（关了「自动检查更新」就不补）；手动点「检查更新…」会提示「代理未就绪，稍后再试」。放行后的连接由 Sparkle 自己发，代理恰好在这几秒里断开时，这一次检查或下载可能直连 GitHub（同样不带任何账号）。
+每次检查前，App 先按系统代理（含 PAC）确认这次会走的线路：`github.com` 和存放安装包的 `objects.githubusercontent.com`、`release-assets.githubusercontent.com` 各按你的代理规则判断，规则让它直连的照直连，要走代理的那个代理此刻得连得上（同样只试连代理端口），三个都能照着走才放行。线路拿不准时这次不查，代理恢复后补查一次（关了「自动检查更新」就不补）；手动点「检查更新…」会提示「代理未就绪，稍后再试」。放行后的连接由 Sparkle 自己发，代理恰好在这几秒里断开时，这一次检查或下载可能直连 GitHub（同样不带任何账号）。
 
 在「设置 → 关于 → 更新」可以关闭「自动检查更新」。关闭后仍可点「检查更新…」，切换更新通道也会保留开关的选择。
 
