@@ -120,6 +120,41 @@ struct AppStateSyncTests {
         }
     }
 
+    // vibe-cafe/vibe-usage#163: 「重置配置」 through Settings keeps this Mac's
+    // upload hostname and the Magpie / Kiki cuts and removes the key. Deleting
+    // the whole file again (the call before #163) fails this test.
+    @Test
+    func resetKeepsTheUploadHostnameAndCutsButNotTheKey() throws {
+        let domain = TestPreferences.makeDomain("AppStateResetIdentity")
+        defer { TestPreferences.remove(domain) }
+        let folder = URL(fileURLWithPath: domain).deletingLastPathComponent()
+        let configFile = folder.appendingPathComponent(AppConfig.configFileName)
+        try JSONSerialization.data(withJSONObject: [
+            "apiKey": "vbu_fixture",
+            "apiUrl": "https://example.test",
+            "hostname": "kept-host",
+            "magpieStartAt": "none",
+            "kikiStartAt": "2026-11-20T08:30:00.000Z",
+        ]).write(to: configFile)
+        let state = AppState(
+            initialConfig: ConfigManager.load(from: configFile),
+            loadConfig: { ConfigManager.load(from: configFile) },
+            quotaDefaults: try #require(UserDefaults(suiteName: domain))
+        )
+        #expect(state.isConfigured)
+        let storage = SkinStorage(root: folder.appending(path: "Skin Storage"))
+
+        SettingsModel(appState: state).resetConfig(configPath: configFile, skinStorage: storage)
+
+        let data = try Data(contentsOf: configFile)
+        let object = try JSONSerialization.jsonObject(with: data)
+        let kept = try #require(object as? [String: Any])
+        #expect(Set(kept.keys) == ["hostname", "magpieStartAt", "kikiStartAt"])
+        #expect(kept["hostname"] as? String == "kept-host")
+        #expect(kept["apiKey"] == nil)
+        #expect(!state.isConfigured)
+    }
+
     /// Polls until `condition` holds. The deadline is an upper bound only: the
     /// loop returns as soon as the condition holds. It is wide because this
     /// test shares the runner with the whole parallel suite: on CI the first
