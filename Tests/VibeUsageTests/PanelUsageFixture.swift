@@ -17,8 +17,14 @@ enum PanelUsage {
     case many
     /// #298's model card: 1.05B, GPT-6.2 Sol 924M (88%), Astra 63M (6%),
     /// DeepSeek 31.5M (3%) and four more of 31.5M together (3%); ZCode's 4M
-    /// reads 「<0.01B」 in the tool card.
+    /// in the tool card.
     case billion
+    /// #307's model card: 1.22B, GPT-6.3 Astra 1.20B (98%), GPT-6 Luna
+    /// 12.2M (1%), DeepSeek V4.1 Flash 5.5M and two more (Kimi K3.1 Pro
+    /// 4.9M, GPT-6.1 Terra 1M) under 1%; Cursor's 40K in the tool card.
+    case billionSmallRows
+    /// A card in thousands: 52.4K, the smallest rows a few hundred Token.
+    case thousands
     /// A period without usage.
     case none
     /// Today's split (135a) with the costs scaled to this total: large
@@ -89,6 +95,22 @@ enum PanelUsage {
                 Line(source: "opencode", model: "qwen4-coder", host: "Mac-mini", millions: 6, cost: 1.20),
                 Line(source: "opencode", model: "minimax-m3", host: "Mac-Studio", millions: 9.5, cost: 2.40),
             ]
+        case .billionSmallRows:
+            return [
+                Line(source: "codex", model: "gpt-6.3-astra", host: "MacBook-Pro", millions: 1_196.3, cost: 610),
+                Line(source: "codex", model: "gpt-6-luna", host: "MacBook-Pro", millions: 12.2, cost: 4.10),
+                Line(source: "opencode", model: "deepseek-v4.1-flash", host: "Mac-Studio", millions: 5.5, cost: 0.70),
+                Line(source: "kimi-code", model: "kimi-k3.1-pro", host: "Mac-Studio", millions: 4.9, cost: 1.50),
+                Line(source: "codex", model: "gpt-6.1-terra", host: "Mac-mini", millions: 0.96, cost: 0.40),
+                Line(source: "cursor", model: "gpt-6.1-terra", host: "Mac-mini", millions: 0.04, cost: 0.02),
+            ]
+        case .thousands:
+            return [
+                Line(source: "claude-code", model: "claude-opus-5-5", host: "MacBook-Pro", millions: 0.048, cost: 0.31),
+                Line(source: "codex", model: "gpt-6.2-sol", host: "MacBook-Pro", millions: 0.0032, cost: 0.02),
+                Line(source: "cursor", model: "claude-haiku-5-5", host: "Mac-Studio", millions: 0.0009, cost: 0.001),
+                Line(source: "cursor", model: "gemini-3.5-pro", host: "Mac-Studio", millions: 0.0003, cost: 0.0004),
+            ]
         case .none:
             return []
         case .spend(let total):
@@ -125,7 +147,9 @@ enum PanelUsage {
             "claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5",
             "claude-haiku-5-5": "Claude Haiku 5.5", "gpt-6.2-sol": "GPT-6.2 Sol", "gpt-6.2-astra": "GPT-6.2 Astra",
             "gpt-6-luna": "GPT-6 Luna", "gemini-3.5-pro": "Gemini 3.5 Pro", "gemini-3.5-flash": "Gemini 3.5 Flash",
-            "kimi-k3": "Kimi K3", "glm-5.1": "GLM-5.1", "grok-5-code": "Grok 5 Code", "deepseek-v4": "DeepSeek V4",
+            "kimi-k3": "Kimi K3", "glm-5.1": "GLM-5.1", "gpt-6.3-astra": "GPT-6.3 Astra",
+            "gpt-6.1-terra": "GPT-6.1 Terra", "deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
+            "kimi-k3.1-pro": "Kimi K3.1 Pro", "grok-5-code": "Grok 5 Code", "deepseek-v4": "DeepSeek V4",
             "qwen4-coder": "Qwen4 Coder", "minimax-m3": "MiniMax M3", "mistral-devstral-3": "Devstral 3",
         ],
         modelFamilies: [:],
