@@ -1,10 +1,23 @@
 import Foundation
 
 /// Authenticated usage client for vibefriends.com or the configured server.
+/// Requests follow the system route, pinned, and are held while that route
+/// cannot be followed (`ServerTransport.pinned`, #146).
 struct APIClient: Sendable {
     let server: UsageServer
     let apiKey: String
-    var session: URLSession = .shared
+    let transport: ServerTransport
+
+    init(server: UsageServer, apiKey: String, transport: ServerTransport = .pinned) {
+        self.server = server
+        self.apiKey = apiKey
+        self.transport = transport
+    }
+
+    /// Tests: a session of their own.
+    init(server: UsageServer, apiKey: String, session: URLSession) {
+        self.init(server: server, apiKey: apiKey, transport: .session(session))
+    }
 
     /// Fetch usage buckets for the dashboard.
     func fetchUsage(range: UsageQueryRange) async throws -> UsageResponse {
@@ -39,7 +52,7 @@ struct APIClient: Sendable {
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.timeoutInterval = 30
 
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await transport.send(request)
 
         guard let httpResponse = response as? HTTPURLResponse else {
             debugLog("[APIClient] ERROR: invalid response type")
@@ -190,7 +203,9 @@ enum DeviceFlowError: LocalizedError {
     }
 }
 
-func requestDeviceCode(server: UsageServer, clientName: String, hostname: String?) async throws -> DeviceCodeResponse {
+func requestDeviceCode(
+    server: UsageServer, clientName: String, hostname: String?, transport: ServerTransport = .pinned
+) async throws -> DeviceCodeResponse {
     guard let url = server.url(for: "api/usage/device/code") else {
         throw APIClient.APIError.invalidURL
     }
@@ -202,7 +217,7 @@ func requestDeviceCode(server: UsageServer, clientName: String, hostname: String
     if let hostname { body["hostname"] = hostname }
     req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-    let (data, response) = try await URLSession.shared.data(for: req)
+    let (data, response) = try await transport.send(req)
     guard let http = response as? HTTPURLResponse else {
         throw APIClient.APIError.invalidResponse
     }
@@ -212,7 +227,9 @@ func requestDeviceCode(server: UsageServer, clientName: String, hostname: String
     return try JSONDecoder().decode(DeviceCodeResponse.self, from: data)
 }
 
-func pollDeviceCode(server: UsageServer, deviceCode: String) async throws -> DevicePollResponse {
+func pollDeviceCode(
+    server: UsageServer, deviceCode: String, transport: ServerTransport = .pinned
+) async throws -> DevicePollResponse {
     guard let url = server.url(for: "api/usage/device/poll") else {
         throw APIClient.APIError.invalidURL
     }
@@ -222,7 +239,7 @@ func pollDeviceCode(server: UsageServer, deviceCode: String) async throws -> Dev
     req.timeoutInterval = 15
     req.httpBody = try JSONSerialization.data(withJSONObject: ["deviceCode": deviceCode])
 
-    let (data, response) = try await URLSession.shared.data(for: req)
+    let (data, response) = try await transport.send(req)
     guard let http = response as? HTTPURLResponse else {
         throw APIClient.APIError.invalidResponse
     }

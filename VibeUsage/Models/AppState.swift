@@ -71,6 +71,9 @@ struct FilterState: Equatable {
     }
 }
 
+/// The two reads of the dashboard's server, for reads held on their route (#146).
+enum DashboardRead: Hashable, Sendable { case usage, activity }
+
 @Observable
 @MainActor
 final class AppState {
@@ -840,6 +843,8 @@ final class AppState {
             // A pending response or cached dashboard belongs to the previous account/server.
             usageFetchGeneration &+= 1
             usageAccount &+= 1
+            heldReadRecovery?.stop()
+            heldReads = []
             clearRangeCaches()
             activityTask?.cancel()
             activityTask = nil
@@ -1059,7 +1064,14 @@ final class AppState {
             [server = usageServer, account = usageAccount] in
             await self.waitForLaunchNetwork()
             try Task.checkCancellation()
-            let response = try await self.usageFetcher(server, key, range)
+            let response: UsageResponse
+            do {
+                response = try await self.usageFetcher(server, key, range)
+            } catch {
+                self.noteHeldRead(.usage, error, account: account)
+                throw error
+            }
+            self.noteReadArrived(.usage, range: range, account: account)
             self.noteYearReview(response, account: account)
             return response
         } finished: { [weak self] response in
@@ -1092,11 +1104,18 @@ final class AppState {
         let start = range.start(at: usageNow())
         let hourly = activityIsHourly(range)
         let task = activityCache.read(query, reuseFor: interval, debounceFailure: onOpen, now: usageNow) {
-            [server = usageServer] in
+            [server = usageServer, account = usageAccount] in
             await self.waitForLaunchNetwork()
             try Task.checkCancellation()
             let coverageEnd = self.usageNow()
-            let result = try await self.activityFetcher(server, key, range, filters, hourly)
+            let result: UsageActivity
+            do {
+                result = try await self.activityFetcher(server, key, range, filters, hourly)
+            } catch {
+                self.noteHeldRead(.activity, error, account: account)
+                throw error
+            }
+            self.noteReadArrived(.activity, range: range, account: account)
             return ActivityReport(result, rangeStart: start, hourly: hourly, coverageEnd: coverageEnd)
         } finished: { [weak self] report in
             guard let self else { return }
@@ -1183,6 +1202,7 @@ final class AppState {
         if cacheDay != nil { clearRangeCaches() }
         usageFetchGeneration &+= 1
         let generation = usageFetchGeneration
+        let account = usageAccount
         let queryRange = currentQueryRange
         attemptedUsageRange = queryRange
         startActivityFetch(range: queryRange, key: apiKey)
@@ -1202,6 +1222,7 @@ final class AppState {
             await waitForLaunchNetwork()
             guard generation == usageFetchGeneration, !Task.isCancelled else { return }
             let response = try await usageFetcher(usageServer, apiKey, queryRange)
+            noteReadArrived(.usage, range: queryRange, account: account)
             guard generation == usageFetchGeneration else { return }
             withAnimation(.easeInOut(duration: 0.25)) {
                 failedClassicRange = nil
@@ -1212,6 +1233,7 @@ final class AppState {
                 yearReview = response.yearReview
             }
         } catch {
+            noteHeldRead(.usage, error, account: account)
             guard generation == usageFetchGeneration else { return }
             // Silently fail — dashboard shows stale data or empty state
             failedClassicRange = queryRange
@@ -1261,12 +1283,19 @@ final class AppState {
         lastActivityFilterItems = items
         let start = range.start(at: Date())
         let hourly = activityIsHourly(range)
-        activityTask = Task { [weak self, server = usageServer] in
+        activityTask = Task { [weak self, server = usageServer, account = usageAccount] in
             guard let self else { return }
             await self.waitForLaunchNetwork()
             guard !Task.isCancelled else { return }
             let coverageEnd = self.usageNow()
-            let result = try? await self.activityFetcher(server, key, range, filters, hourly)
+            let result: UsageActivity?
+            do {
+                result = try await self.activityFetcher(server, key, range, filters, hourly)
+                self.noteReadArrived(.activity, range: range, account: account)
+            } catch {
+                self.noteHeldRead(.activity, error, account: account)
+                result = nil
+            }
             guard !Task.isCancelled else { return }
             self.activity = result.map { ActivityReport($0, rangeStart: start, hourly: hourly, coverageEnd: coverageEnd) }
             self.activityTask = nil
@@ -1701,9 +1730,59 @@ final class AppState {
 
     /// Returns once a login launch's proxy is up or its wait ran out; at once
     /// for any other launch. Sync, dashboard and live quota reads share it.
+    /// After it the dashboard's reads are never sent on an unsure route: they
+    /// are held (`noteHeldRead`) until the route can be followed.
     func waitForLaunchNetwork() async {
         await launchProxyWait?.value
     }
+
+    // MARK: - Reads held for the route (#146)
+
+    /// Whether the route to `server` can be followed right now: direct, or a
+    /// proxy that answers (`SystemProxy.followableRoutes`). A seam for tests.
+    @ObservationIgnored var serverRouteIsReady: @MainActor (UsageServer) async -> Bool = { server in
+        guard let url = server.url(for: "api/usage") else { return true }
+        return await SystemProxy.followableRoutes(for: [url], routes: SystemProxy.serverRoutes) != nil
+    }
+    /// The waits between those checks (tests: no real time).
+    @ObservationIgnored lazy var routeRecoveryTiming: RouteRecovery.Timing = .live
+    /// Runs only while a dashboard read is held. Several held reads (usage,
+    /// active time, prefetches) make one re-read of the selected period. An
+    /// account or server change (reset, relink) stops it, and so does the
+    /// selected period's usage and active time arriving by another way (a
+    /// refresh, an open, a sync) before it checks again.
+    @ObservationIgnored private var heldReadRecovery: RouteRecovery?
+    /// The kinds of read held since the last answer of the selected period.
+    @ObservationIgnored private var heldReads: Set<DashboardRead> = []
+
+    /// A dashboard read (usage or active time) ended. When it was held
+    /// because the route to the server could not be followed, nothing was
+    /// sent: read again, once, when it can. The panel shows what it shows for
+    /// any failed read meanwhile (figures kept, else 「—」), with no spinner.
+    private func noteHeldRead(_ kind: DashboardRead, _ error: any Error, account: UInt) {
+        guard error is SystemProxy.RouteNotReady, account == usageAccount, isConfigured else { return }
+        heldReads.insert(kind)
+        let recovery = heldReadRecovery ?? RouteRecovery(timing: routeRecoveryTiming) { [weak self] in
+            guard let self else { return false }
+            return await self.serverRouteIsReady(self.usageServer)
+        } onReady: { [weak self] in
+            guard let self, self.isConfigured else { return }
+            Task { await self.fetchUsageData() }
+        }
+        heldReadRecovery = recovery
+        recovery.start()
+    }
+
+    /// The server answered a read of the selected period: that kind is no
+    /// longer owed. Once neither is, a recovery still waiting is not needed.
+    private func noteReadArrived(_ kind: DashboardRead, range: UsageQueryRange, account: UInt) {
+        guard account == usageAccount, range == currentQueryRange else { return }
+        heldReads.remove(kind)
+        if heldReads.isEmpty { heldReadRecovery?.stop() }
+    }
+
+    /// Whether a held dashboard read waits for the route.
+    var isWaitingForServerRoute: Bool { heldReadRecovery?.isWaiting ?? false }
 
     /// The URL whose route decides whether the user's proxy is up: the server
     /// the CLI syncs to.

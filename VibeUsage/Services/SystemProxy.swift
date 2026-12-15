@@ -24,6 +24,10 @@ import Foundation
 ///   (with a SOCKS-only proxy the probe behaves as before).
 /// - Codex and OpenCode Go requests pin the route on their own session, so a
 ///   proxy that is down makes them fail instead of connecting directly.
+/// - Our own server's requests (`ServerTransport.pinned`: usage, active time,
+///   the device sign-in) pin it too, and are not sent at all while it cannot
+///   be followed (`followableRoutes`, #146); Sparkle's update checks are
+///   confirmed against the same rule first (`UpdaterViewModel`).
 ///
 /// Settings are read again for every call; nothing is cached across calls.
 /// A PAC that cannot be evaluated is `.unresolved` and fails closed: requests
@@ -31,7 +35,7 @@ import Foundation
 /// (pausing with an explanation is separate work).
 enum SystemProxy {
 
-    enum Route: Equatable, Sendable {
+    enum Route: Hashable, Sendable {
         case direct
         /// An HTTP proxy (CONNECT for https). Also what the system's
         /// "Secure Web Proxy (HTTPS)" setting means.
@@ -294,10 +298,14 @@ enum SystemProxy {
 
     /// The system routes for `urls`, read now. Runs off the main thread and
     /// off the Swift concurrency pool (PAC evaluation waits on a run loop).
-    static func routes(for urls: [URL]) async -> [Route] {
+    /// Tests pass settings dictionaries instead of the machine's.
+    static func routes(
+        for urls: [URL],
+        settings readSettings: @escaping @Sendable () -> [String: Any]? = { currentSettings() }
+    ) async -> [Route] {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                let settings = currentSettings()
+                let settings = readSettings()
                 // Each URL keeps its own answer; once the batch budget is
                 // spent, the rest are unresolved (and fail closed).
                 let deadline = Date().addingTimeInterval(batchPACBudget)
@@ -469,5 +477,125 @@ enum SystemProxy {
         let session = URLSession(configuration: configuration(for: route))
         defer { session.finishTasksAndInvalidate() }
         return try await session.data(for: request)
+    }
+
+    // MARK: - Our own server and update checks (#146)
+
+    /// Thrown instead of sending when a route cannot be followed right now
+    /// (`followableRoutes`). Nothing went out. The dashboard holds the read
+    /// (`AppState.noteHeldRead`); the device sign-in shows it as a refused
+    /// connection (`DeviceLinkService.live`); no copy of its own.
+    struct RouteNotReady: Error, Sendable {}
+
+    /// How our own server's requests resolve their route: the system's,
+    /// read now. Tests bind another for one task (`$serverRoutes.withValue`),
+    /// so the shipped entry points run unchanged without the machine's
+    /// settings.
+    @TaskLocal static var serverRoutes: @Sendable ([URL]) async -> [Route] = { await SystemProxy.routes(for: $0) }
+
+    /// The system's own error for a refused connection, so the device
+    /// sign-in's existing failure line reads as for any unreachable server
+    /// (a bare `URLError` carries no text). Asked only when a code request
+    /// was held: one empty, direct attempt at the closed local port
+    /// (`failClosedHost`, the port fail-closed requests use), no cookies,
+    /// cache or redirects; nothing leaves the Mac.
+    static func refusedConnectionError() async -> any Error {
+        let session = URLSession(configuration: EgressCheck.traceConfiguration(),
+                                 delegate: EgressCheck.NoRedirect(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        do {
+            _ = try await session.data(from: URL(string: "http://\(failClosedHost):\(failClosedPort)/")!)
+            return URLError(.cannotConnectToHost)
+        } catch {
+            return error
+        }
+    }
+
+    /// The routes of `urls` when every one of them can be followed right now:
+    /// direct (no proxy, the user's own bypass or `DIRECT` rule, TUN), or a
+    /// proxy that accepts a TCP connection. Nil when any of them is unsure: a
+    /// PAC that cannot be read or evaluated, or a proxy (from a PAC or the
+    /// fixed settings) that does not answer. With the system's own route
+    /// (`URLSession.shared`) such a request goes out direct whenever a PAC is
+    /// set (measured 2026-12-14: PAC unreadable, broken, 404, or naming a
+    /// proxy that is down); callers hold it instead.
+    static func followableRoutes(
+        for urls: [URL],
+        routes resolve: @escaping @Sendable ([URL]) async -> [Route] = { await routes(for: $0) },
+        accepts: @escaping @Sendable (String, Int) async -> Bool = LoginLaunch.accepts
+    ) async -> [Route]? {
+        let resolved = await resolve(urls)
+        guard resolved.count == urls.count, !resolved.contains(.unresolved) else { return nil }
+        var checked: [Route] = []
+        for route in resolved where route != .direct && !checked.contains(route) {
+            switch route {
+            case let .http(host, port), let .socks(host, port):
+                guard await accepts(host, port) else { return nil }
+            case .direct, .unresolved:
+                break
+            }
+            checked.append(route)
+        }
+        return resolved
+    }
+
+    /// Every URL goes direct under the fixed settings, with no PAC and no
+    /// automatic discovery: known at once on the calling thread, with no
+    /// PAC run and no connection. Lets most users' update checks through
+    /// without the refuse-then-check round (`UpdaterViewModel`).
+    static func routesAreDirectAtOnce(_ urls: [URL], settings: [String: Any]?) -> Bool {
+        guard let settings,
+              ((settings["ProxyAutoConfigEnable"] as? NSNumber)?.intValue ?? 0) == 0,
+              ((settings["ProxyAutoDiscoveryEnable"] as? NSNumber)?.intValue ?? 0) == 0
+        else { return false }
+        return urls.allSatisfy { route(for: $0, settings: settings, evaluatingPAC: false) == .direct }
+    }
+
+    /// One request to our own server (usage, active time, the device
+    /// sign-in): pinned to its system route like `data(for:)`, so a proxy that
+    /// fails mid-request fails it instead of letting it go direct; and not
+    /// sent at all while that route cannot be followed (`RouteNotReady`).
+    /// Each route keeps one session, so the reads reuse its connections.
+    static func serverData(
+        for request: URLRequest,
+        routes resolve: @escaping @Sendable ([URL]) async -> [Route] = SystemProxy.serverRoutes,
+        accepts: @escaping @Sendable (String, Int) async -> Bool = LoginLaunch.accepts
+    ) async throws -> (Data, URLResponse) {
+        guard let url = request.url,
+              let route = await followableRoutes(for: [url], routes: resolve, accepts: accepts)?.first
+        else { throw RouteNotReady() }
+        try Task.checkCancellation()
+        return try await PinnedSessions.shared.session(for: route).data(for: request)
+    }
+
+    /// One session per followable route, kept for the app's life.
+    final class PinnedSessions: @unchecked Sendable {
+        static let shared = PinnedSessions()
+        private let lock = NSLock()
+        private var sessions: [Route: URLSession] = [:]
+
+        func session(for route: Route) -> URLSession {
+            lock.withLock {
+                if let session = sessions[route] { return session }
+                let session = URLSession(configuration: SystemProxy.configuration(for: route))
+                sessions[route] = session
+                return session
+            }
+        }
+    }
+}
+
+/// How the app's requests to our own server leave (#146): usage, active time
+/// and the device sign-in's code and polls. They carry no vendor account; the
+/// route is the user's (network-privacy principle, rule 1).
+struct ServerTransport: Sendable {
+    let send: @Sendable (URLRequest) async throws -> (Data, URLResponse)
+
+    /// The system route, pinned and held while unsure (`SystemProxy.serverData`).
+    static let pinned = ServerTransport { try await SystemProxy.serverData(for: $0) }
+
+    /// Tests: a session of their own.
+    static func session(_ session: URLSession) -> ServerTransport {
+        ServerTransport { try await session.data(for: $0) }
     }
 }

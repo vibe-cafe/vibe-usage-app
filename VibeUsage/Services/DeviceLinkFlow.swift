@@ -5,7 +5,10 @@ import Observation
 /// What the device sign-in reaches outside the app. A seam so tests never
 /// reach a server, open the browser or wait out a poll interval.
 struct DeviceLinkService: Sendable {
-    /// `POST /api/usage/device/code` on the configured server.
+    /// `POST /api/usage/device/code` on the configured server. Both requests
+    /// follow the system route, pinned; while it cannot be followed nothing
+    /// is sent (#146): the code request fails as a refused connection
+    /// (`asConnectionFailure`), a poll is tried again at the next interval.
     var requestCode: @Sendable (_ server: UsageServer, _ clientName: String, _ hostname: String?) async throws
         -> DeviceCodeResponse
     /// `POST /api/usage/device/poll`.
@@ -18,13 +21,32 @@ struct DeviceLinkService: Sendable {
     var hostname: @MainActor @Sendable () -> String?
 
     static let live = DeviceLinkService(
-        requestCode: { try await requestDeviceCode(server: $0, clientName: $1, hostname: $2) },
+        requestCode: { server, name, host in
+            try await DeviceLinkService.asConnectionFailure {
+                try await requestDeviceCode(server: server, clientName: name, hostname: host)
+            }
+        },
+        // A held poll needs no text: like a dropped one, it is tried again.
         poll: { try await pollDeviceCode(server: $0, deviceCode: $1) },
         sleep: { try await Task.sleep(nanoseconds: $0) },
         now: { Date() },
         openURL: { _ = NSWorkspace.shared.open($0) },
         hostname: { Host.current().localizedName?.replacingOccurrences(of: ".local", with: "") }
     )
+
+    /// A code request held because its route could not be followed (#146)
+    /// fails as a plain refused connection (`SystemProxy.refusedConnectionError`,
+    /// the system's own error), so the existing failure line reads exactly as
+    /// when the server cannot be reached. No copy of its own.
+    static func asConnectionFailure<Response: Sendable>(
+        _ request: @Sendable () async throws -> Response
+    ) async throws -> Response {
+        do {
+            return try await request()
+        } catch is SystemProxy.RouteNotReady {
+            throw await SystemProxy.refusedConnectionError()
+        }
+    }
 }
 
 /// Links this Mac to a Vibe Usage account with the device flow: ask the
@@ -140,7 +162,8 @@ final class DeviceLinkFlow {
             do {
                 reply = try await service.poll(server, device.deviceCode)
             } catch {
-                // A dropped poll is retried at the next interval.
+                // A dropped poll is retried at the next interval, as is one
+                // held because its route could not be followed.
                 continue
             }
             // Cancelled (or started over) while this poll was out: whatever

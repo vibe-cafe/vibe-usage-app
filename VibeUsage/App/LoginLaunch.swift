@@ -62,7 +62,9 @@ extension LoginLaunch {
     /// such a launch goes ahead at once and the vendor reads that would go
     /// out direct pause on a wrong egress (`EgressCheck`) until a later read
     /// sees the proxy. A proxy that never answers just runs out the limit;
-    /// requests sent to it afterwards fail instead of going direct.
+    /// requests sent to it afterwards fail instead of going direct, and the
+    /// dashboard's reads of our server are not sent at all while their route
+    /// is unsure: they wait for it (`RouteRecovery`, #146).
     static func waitForProxy(
         urls: [URL],
         limit: TimeInterval = proxyWaitLimit,
@@ -98,10 +100,16 @@ extension LoginLaunch {
         return false
     }
 
-    /// Whether a TCP connection to `host:port` opens within a second.
+    /// Whether a TCP connection to `host:port` opens within a second. The
+    /// connection goes straight to the proxy: Network.framework would
+    /// otherwise route it through the system proxy itself (a proxy not on
+    /// its own bypass list would be asked to CONNECT to itself, which a
+    /// global mode or a company proxy refuses).
     @Sendable static func accepts(_ host: String, _ port: Int) async -> Bool {
         guard let endpointPort = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else { return false }
-        let connection = NWConnection(host: NWEndpoint.Host(host), port: endpointPort, using: .tcp)
+        let parameters = NWParameters.tcp
+        parameters.preferNoProxies = true
+        let connection = NWConnection(host: NWEndpoint.Host(host), port: endpointPort, using: parameters)
         return await withCheckedContinuation { continuation in
             let once = AcceptOnce(continuation) { connection.cancel() }
             connection.stateUpdateHandler = { state in

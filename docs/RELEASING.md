@@ -468,6 +468,19 @@ Before rollout, rehearse on an isolated Mac with test keys and local feeds:
 | Automatic checks off, open Settings or change channel | No background request. A fresh manual check requests only the selected feed. Both panel buttons use the same updater. |
 | System proxy, PAC, proxy environment only, TUN, unavailable proxy | Check the feed and redirected download routes. No fallback bypassing the user's route, no vendor account headers. |
 
+Route gate (#146; the approved plan asks for these on the packaged app with Sparkle running, never `swift run`). Use the local feed above, a stand-in proxy and a PAC served locally (the plan's appendix); keep a request log on the feed server. The gate also asks the routes of `objects.githubusercontent.com` and `release-assets.githubusercontent.com`, so the proxy settings under test must cover them.
+
+| Starting state | Expected result |
+|---|---|
+| First check (no `SULastCheckTime`), no proxy | Checked at once, no refusal in the log. |
+| Automatic check due / not due (`SULastCheckTime` more / less than 8 h ago) | Due: one check at launch. Not due: none until it is. |
+| Updates on, no Vibe Usage account linked | Same as above: the gate does not depend on the account. |
+| 「自动检查更新」 off | No background check, none made up after a held state; 「检查更新…」 still works. |
+| PAC unreadable, PAC 404, or the PAC's proxy down when a check is due | The feed server sees no request. Once the PAC or proxy is back, exactly one background check within about 2 s to 1 min (at once on a proxy settings change). |
+| Channel switched while a check is held | The made-up check asks the feed of the channel in use then, never the old one. |
+| Manual 「检查更新…」 on an unsure route | Our own alert with the app's icon: 「暂时无法检查更新」, 「代理还没准备好，请稍后再试。」, one button 「好」 (English: "Can't Check for Updates Right Now", "Your proxy isn't ready yet. Please try again later.", "OK"); Sparkle is not called, the feed sees nothing, nothing is made up. Screenshot the real alert, dark and light, for the maintainer. |
+| Proxy down after 「安装更新」, then back (download interrupted and resumed) | The download is not gated (it starts when the user installs, possibly long after the check): record whether it fails or goes direct (known gap, plan and vibe-usage-app#311). |
+
 Before publishing either channel, use the packaged app to verify Sparkle's
 update window in Simplified Chinese and English against both local feeds from
 the isolated rehearsal above. Serve the fixtures with
