@@ -485,11 +485,7 @@ enum SystemProxy {
     /// (`followableRoutes`). Nothing went out. The dashboard holds the read
     /// (`AppState.noteHeldRead`); the device sign-in shows it as a refused
     /// connection (`DeviceLinkService.live`); no copy of its own.
-    struct RouteNotReady: Error, Sendable {
-        /// Sparkle's alert for a manual update check on an unsure route (the
-        /// one sentence the plan approved, for that alert only).
-        static let message = "代理未就绪，稍后再试"
-    }
+    struct RouteNotReady: Error, Sendable {}
 
     /// How our own server's requests resolve their route: the system's,
     /// read now. Tests bind another for one task (`$serverRoutes.withValue`),

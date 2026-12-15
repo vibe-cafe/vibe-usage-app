@@ -37,8 +37,7 @@ struct DeviceLinkService: Sendable {
     /// A code request held because its route could not be followed (#146)
     /// fails as a plain refused connection (`SystemProxy.refusedConnectionError`,
     /// the system's own error), so the existing failure line reads exactly as
-    /// when the server cannot be reached. No copy of its own (the plan
-    /// approved 「代理未就绪，稍后再试」 for Sparkle only).
+    /// when the server cannot be reached. No copy of its own.
     static func asConnectionFailure<Response: Sendable>(
         _ request: @Sendable () async throws -> Response
     ) async throws -> Response {

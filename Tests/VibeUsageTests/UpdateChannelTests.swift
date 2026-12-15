@@ -109,27 +109,49 @@ struct UpdateChannelTests {
         #expect(updateCheckError(.updatesInBackground, updater: driver, delegate: model) == nil)
     }
 
-    /// A manual check on an unsure route shows Sparkle's alert with
-    /// 「代理未就绪，稍后再试」 and owes nothing; once the route is confirmed
-    /// it goes ahead. A confirmation lasts only a moment.
-    @Test func aManualCheckOnAnUnsureRouteSaysSo() async throws {
+    /// 「检查更新…」 on an unsure route shows our own alert (maintainer
+    /// 2026-12-15) and never calls Sparkle, so nothing is sent or owed. On a
+    /// followable route Sparkle checks, and its permission callback lets the
+    /// check through on the fresh answer. A confirmation lasts only a moment.
+    @Test func aManualCheckOnAnUnsureRouteShowsOurAlertAndNotSparkle() async throws {
         defer { TestPreferences.remove(domain) }
         let host = try UpdateTestHost(domain: domain)
         let driver = host.makeUpdater()
         let route = UpdateRouteStandIn(ready: false)
         let model = route.model(host: host, updater: driver)
 
-        #expect(await model.refreshRouteVerdict() == false)
-        let refused = updateCheckError(.updates, updater: driver, delegate: model)
-        #expect(refused?.localizedDescription == "代理未就绪，稍后再试")
+        await model.startManualCheck(driver)
+        #expect(route.alerts == [RouteNotReadyAlert.text()])
+        #expect(route.manualChecks == 0)
         #expect(!model.owesBackgroundCheck && !model.isWaitingForRoute)
+        // Should Sparkle ever ask on an unsure route, the text is the alert's.
+        let refused = updateCheckError(.updates, updater: driver, delegate: model)
+        #expect(refused?.code == 2 && refused?.localizedDescription == RouteNotReadyAlert.text().message)
 
         route.ready = true
-        #expect(await model.refreshRouteVerdict())
+        await model.startManualCheck(driver)
+        #expect(route.manualChecks == 1 && route.alerts.count == 1)
         #expect(updateCheckError(.updates, updater: driver, delegate: model) == nil)
         route.now += UpdaterViewModel.routeVerdictLifetime
         #expect(updateCheckError(.updates, updater: driver, delegate: model)?.code == 2)
         #expect(!model.owesBackgroundCheck)
+
+        // Direct settings: no route check, straight to Sparkle.
+        route.ready = false
+        route.directAtOnce = true
+        let asked = route.asked.count
+        await model.startManualCheck(driver)
+        #expect(route.manualChecks == 2 && route.alerts.count == 1 && route.asked.count == asked)
+    }
+
+    /// The alert's words, in the app's language like the main menu.
+    @Test func theRouteAlertReadsInTheAppsLanguage() {
+        #expect(RouteNotReadyAlert.text(language: "zh-Hans")
+            == RouteNotReadyAlert(title: "暂时无法检查更新", message: "代理还没准备好，请稍后再试。", button: "好"))
+        let english = RouteNotReadyAlert(title: "Can't Check for Updates Right Now",
+                                         message: "Your proxy isn't ready yet. Please try again later.", button: "OK")
+        #expect(RouteNotReadyAlert.text(language: "en") == english)
+        #expect(RouteNotReadyAlert.text(language: nil) == english)
     }
 
     /// With 「自动检查更新」 off a held background check is not made up, and a
@@ -321,6 +343,8 @@ final class UpdateRouteStandIn {
     var onAsk: (@MainActor () -> Void)?
     private(set) var asked: [[URL]] = []
     private(set) var backgroundChecks = 0
+    private(set) var manualChecks = 0
+    private(set) var alerts: [RouteNotReadyAlert] = []
 
     init(ready: Bool) { self.ready = ready }
 
@@ -338,7 +362,9 @@ final class UpdateRouteStandIn {
                 watchProxy: { _ in {} }
             ),
             now: { [unowned self] in self.now },
-            runBackgroundCheck: { [unowned self] _ in self.backgroundChecks += 1 }
+            runBackgroundCheck: { [unowned self] _ in self.backgroundChecks += 1 },
+            runManualCheck: { [unowned self] _ in self.manualChecks += 1 },
+            showRouteNotReady: { [unowned self] in self.alerts.append($0) }
         )
     }
 }

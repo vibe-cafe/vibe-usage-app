@@ -56,6 +56,8 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
     ///     them direct, with no PAC (`SystemProxy.routesAreDirectAtOnce`).
     ///   - recoveryTiming: The waits while a background check is held (tests).
     ///   - runBackgroundCheck: Starts the held background check (tests: a stand-in).
+    ///   - runManualCheck: Hands a manual check to Sparkle (tests: a stand-in).
+    ///   - showRouteNotReady: Shows `RouteNotReadyAlert` (tests: a stand-in).
     init(
         defaults: UserDefaults, updater: SPUUpdater? = nil,
         routeIsReady: @escaping @MainActor ([URL]) async -> Bool = { await SystemProxy.followableRoutes(for: $0) != nil },
@@ -64,7 +66,9 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
         },
         recoveryTiming: RouteRecovery.Timing? = nil,
         now: @escaping () -> Date = Date.init,
-        runBackgroundCheck: @escaping @MainActor (SPUUpdater) -> Void = { $0.checkForUpdatesInBackground() }
+        runBackgroundCheck: @escaping @MainActor (SPUUpdater) -> Void = { $0.checkForUpdatesInBackground() },
+        runManualCheck: @escaping @MainActor (SPUUpdater) -> Void = { $0.checkForUpdates() },
+        showRouteNotReady: @escaping @MainActor (RouteNotReadyAlert) -> Void = RouteNotReadyAlert.present
     ) {
         self.defaults = defaults
         let selected = defaults.string(forKey: "updateChannel").flatMap(UpdateChannel.init(rawValue:)) ?? .stable
@@ -75,6 +79,8 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
         self.recoveryTiming = recoveryTiming
         self.now = now
         self.runBackgroundCheck = runBackgroundCheck
+        self.runManualCheck = runManualCheck
+        self.showRouteNotReady = showRouteNotReady
         super.init()
         if let updater { observeUpdater(updater) }
     }
@@ -147,8 +153,9 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
             return
         }
         // Not confirmed (or not followable): nothing is sent. A background
-        // check is made up once the route can be followed; a manual one says
-        // so in Sparkle's own alert.
+        // check is made up once the route can be followed. A manual one never
+        // gets here on an unsure route (`startManualCheck` shows our alert
+        // instead of calling Sparkle); should it, Sparkle shows this text.
         if updateCheck == .updatesInBackground {
             owesBackgroundCheck = true
             confirmRoute()
@@ -156,7 +163,7 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
         throw NSError(
             domain: "VibeUsage.UpdateCheck",
             code: 2,
-            userInfo: [NSLocalizedDescriptionKey: Self.routeNotReadyMessage]
+            userInfo: [NSLocalizedDescriptionKey: RouteNotReadyAlert.text().message]
         )
     }
 
@@ -170,11 +177,20 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
         ActivationCoordinator.shared.updateModalVisibilityDidChange(true)
         // Activate explicitly so Sparkle's windows come forward from the nonactivating panel.
         NSApp.activate(ignoringOtherApps: true)
-        // The route first (PAC included); Sparkle's permission callback reads
-        // the answer and either checks or shows 「代理未就绪，稍后再试」.
-        Task {
-            await refreshRouteVerdict()
-            updater.checkForUpdates()
+        Task { await startManualCheck(updater) }
+    }
+
+    /// A manual check confirms the route first (PAC included). Followable:
+    /// Sparkle checks, and its permission callback lets it through on the
+    /// fresh answer. Unsure: our own alert (`RouteNotReadyAlert`, maintainer
+    /// 2026-12-15) and Sparkle is not called, so nothing is sent and owed.
+    func startManualCheck(_ updater: SPUUpdater) async {
+        var followable = routesAreDirectAtOnce(updateRouteURLs)
+        if !followable { followable = await refreshRouteVerdict() }
+        if followable {
+            runManualCheck(updater)
+        } else {
+            showRouteNotReady(.text())
         }
     }
 
@@ -187,10 +203,9 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
     /// each by the user's own rules — direct where they send it direct, else
     /// through a proxy that answers now. A background check that
     /// cannot be confirmed is held and made up once (`RouteRecovery`); a
-    /// manual one shows `routeNotReadyMessage`. Sparkle's own connections
+    /// manual one shows `RouteNotReadyAlert`. Sparkle's own connections
     /// start a moment after the answer; a proxy that drops in that moment is
     /// not covered (recorded in the plan, third-party code unchanged).
-    static var routeNotReadyMessage: String { SystemProxy.RouteNotReady.message }
     /// How long a confirmed route lets Sparkle's next check go ahead. The
     /// answer is for the feed it was asked for: a channel change voids it.
     static let routeVerdictLifetime: TimeInterval = 10
@@ -201,6 +216,8 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
     private let recoveryTiming: RouteRecovery.Timing?
     private let now: () -> Date
     private let runBackgroundCheck: @MainActor (SPUUpdater) -> Void
+    private let runManualCheck: @MainActor (SPUUpdater) -> Void
+    private let showRouteNotReady: @MainActor (RouteNotReadyAlert) -> Void
     /// When the routes were last found followable, and for which URLs.
     private var routeReady: (at: Date, urls: [URL])?
     private var routeCheck: Task<Void, Never>?
@@ -323,5 +340,34 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
         state: SPUUserUpdateState
     ) {
         if choice != .dismiss { availableUpdate = nil }
+    }
+}
+
+/// What 「检查更新…」 shows while the route cannot be followed (#146; the
+/// maintainer's wording, 2026-12-15, replacing Sparkle's 「更新错误！」
+/// alert): a system alert with the app's icon and one button, in the app's
+/// language like the main menu (`ApplicationMenu`).
+struct RouteNotReadyAlert: Equatable {
+    let title: String
+    let message: String
+    let button: String
+
+    static func text(language: String? = Bundle.main.preferredLocalizations.first) -> RouteNotReadyAlert {
+        language == "zh-Hans"
+            ? RouteNotReadyAlert(title: "暂时无法检查更新", message: "代理还没准备好，请稍后再试。", button: "好")
+            : RouteNotReadyAlert(title: "Can't Check for Updates Right Now",
+                                 message: "Your proxy isn't ready yet. Please try again later.", button: "OK")
+    }
+
+    /// `NSAlert` takes the app's own icon. Sparkle never opened a session,
+    /// so the popup's level is restored here instead of by Sparkle's
+    /// end-of-session callback.
+    @MainActor static func present(_ text: RouteNotReadyAlert) {
+        let alert = NSAlert()
+        alert.messageText = text.title
+        alert.informativeText = text.message
+        alert.addButton(withTitle: text.button)
+        alert.runModal()
+        ActivationCoordinator.shared.updateModalVisibilityDidChange(false)
     }
 }
