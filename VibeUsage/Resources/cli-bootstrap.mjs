@@ -30,8 +30,23 @@
  * `src/index.js` is imported in-process rather than spawned: the CLI's entry
  * point is `run(process.argv.slice(2))`, so stdout/stderr and the exit code are
  * exactly what the parent already parses.
+ *
+ * Proxy: the app hands this process the proxy for its hosts as variables. An
+ * HTTP proxy comes with `NODE_USE_ENV_PROXY=1`, and Node's own `fetch`
+ * follows it. A SOCKS proxy cannot be followed by `fetch` (it would connect
+ * directly), so when the proxy for a request is `socks5://`, the launcher
+ * goes through it itself (`socksGet()`): a SOCKS5 CONNECT with the host's
+ * name (resolved by the proxy, never here), TLS on top for https. A proxy it
+ * cannot follow (SOCKS4, or any SOCKS under Bun), an unreachable proxy or a
+ * failed handshake is a network failure, never a direct connection
+ * (vibe-usage-windows#207; the frozen-app exception approved by the
+ * maintainer on 2026-12-16).
  */
 import { createHash } from 'node:crypto';
+import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
+import tls from 'node:tls';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -212,10 +227,264 @@ function tarballUrl(tarball, registry) {
   }
 }
 
+/** The first proxy variable set, lowercase first as Node reads them; an empty value counts as unset. */
+function firstSet(names) {
+  for (const name of names) {
+    const value = process.env[name]?.trim();
+    if (value) return value;
+  }
+  return '';
+}
+
+/**
+ * Whether `url` is on the bypass list, as the CLI reads it (`noProxyMatches()`
+ * in its src/env-proxy.js): `*`; an exact host; `.example.com` /
+ * `*.example.com` for subdomains; an entry with a port only for that port.
+ */
+function bypassed(url) {
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const port = url.port || (url.protocol === 'https:' ? '443' : '80');
+  return firstSet(['no_proxy', 'NO_PROXY']).split(/[,\s]+/).filter(Boolean).some(raw => {
+    if (raw === '*') return true;
+    const entry = raw.toLowerCase();
+    const bracketed = entry.match(/^\[([^\]]+)\](?::(\d+))?$/);
+    const withPort = entry.match(/^([^:]+):(\d+)$/);
+    const [name, entryPort] = bracketed ? [bracketed[1], bracketed[2] || ''] : withPort ? [withPort[1], withPort[2]] : [entry, ''];
+    if (entryPort && entryPort !== port) return false;
+    const suffix = name.startsWith('*.') ? name.slice(1) : name.startsWith('.') ? name : null;
+    return suffix ? host.endsWith(suffix) : host === name;
+  });
+}
+
+/**
+ * The SOCKS5 proxy for `url`, or `null` to fetch as before: no proxy, an HTTP
+ * proxy (Node's `fetch` follows it with `NODE_USE_ENV_PROXY=1`), or a host on
+ * the bypass list. The proxy is picked the way the CLI picks it: for https
+ * `https_proxy`, `HTTPS_PROXY`, `all_proxy`, `ALL_PROXY`, then `http_proxy`,
+ * `HTTP_PROXY`; for http the http ones and `ALL_PROXY`. A SOCKS proxy other
+ * than SOCKS5 throws: it is not followed, and nothing goes direct either.
+ */
+function socksProxyFor(url) {
+  const names = url.protocol === 'https:'
+    ? ['https_proxy', 'HTTPS_PROXY', 'all_proxy', 'ALL_PROXY', 'http_proxy', 'HTTP_PROXY']
+    : ['http_proxy', 'HTTP_PROXY', 'all_proxy', 'ALL_PROXY'];
+  const value = firstSet(names);
+  if (!/^socks/i.test(value) || bypassed(url)) return null;
+  let proxy;
+  try {
+    proxy = new URL(value);
+  } catch {
+    throw new Error('the SOCKS proxy address does not parse; not sent, to avoid a direct connection');
+  }
+  if (!/^socks5h?:$/i.test(proxy.protocol) || !proxy.hostname) {
+    throw new Error(`cannot follow the ${proxy.protocol.replace(/:$/, '')} proxy (only SOCKS5); not sent, to avoid a direct connection`);
+  }
+  // The macOS app runs this same file under Bun when it finds no Node.js;
+  // Bun's http client cannot be handed a tunnel (the CLI does not follow
+  // SOCKS under Bun either).
+  if (process.versions.bun) {
+    throw new Error('cannot follow a SOCKS proxy under Bun; not sent, to avoid a direct connection');
+  }
+  return {
+    host: proxy.hostname.replace(/^\[|\]$/g, ''),
+    port: Number(proxy.port) || 1080,
+    username: decodeURIComponent(proxy.username),
+    password: decodeURIComponent(proxy.password),
+  };
+}
+
+/** A tunnel to `host:port` through the SOCKS5 `proxy` (RFC 1928, RFC 1929). */
+function socksConnect(proxy, host, port, track) {
+  return new Promise((resolve, reject) => {
+    if (Buffer.byteLength(host) > 255) return reject(new Error(`cannot name ${host} to the SOCKS proxy`));
+    const socket = net.connect({ host: proxy.host, port: proxy.port });
+    track(socket);
+    const methods = proxy.username ? [0x00, 0x02] : [0x00];
+    let buffered = Buffer.alloc(0);
+    let step = 'methods';
+    const cleanup = () => {
+      socket.off('data', onData);
+      socket.off('error', onError);
+      socket.off('close', onClose);
+    };
+    const fail = message => {
+      cleanup();
+      socket.destroy();
+      reject(new Error(`SOCKS proxy ${proxy.host}:${proxy.port} ${message}`));
+    };
+    const onError = err => {
+      cleanup();
+      reject(err);
+    };
+    const onClose = () => fail('closed the connection');
+    const sendConnect = () => {
+      // The host's name, resolved by the proxy (ATYP 3); an IPv4 address as one.
+      const name = Buffer.from(host);
+      const address = net.isIPv4(host) ? [0x01, ...host.split('.').map(Number)] : [0x03, name.length, ...name];
+      socket.write(Buffer.from([0x05, 0x01, 0x00, ...address, port >> 8, port & 0xff]));
+      step = 'reply';
+    };
+    const take = n => {
+      if (buffered.length < n) return null;
+      const out = buffered.subarray(0, n);
+      buffered = buffered.subarray(n);
+      return out;
+    };
+    const advance = () => {
+      while (true) {
+        if (step === 'methods') {
+          const answer = take(2);
+          if (!answer) return;
+          if (answer[0] !== 0x05) return fail('is not a SOCKS5 proxy');
+          if (answer[1] === 0x00) {
+            sendConnect();
+          } else if (answer[1] === 0x02 && proxy.username) {
+            const user = Buffer.from(proxy.username);
+            const password = Buffer.from(proxy.password);
+            socket.write(Buffer.from([0x01, user.length, ...user, password.length, ...password]));
+            step = 'auth';
+          } else {
+            return fail('accepts none of the offered sign-in methods');
+          }
+        } else if (step === 'auth') {
+          const answer = take(2);
+          if (!answer) return;
+          if (answer[1] !== 0x00) return fail('refused the user name and password');
+          sendConnect();
+        } else {
+          if (buffered.length < 5) return;
+          if (buffered[0] !== 0x05) return fail('answered with a malformed reply');
+          if (buffered[1] !== 0x00) return fail(`refused the connection to ${host}:${port} (reply ${buffered[1]})`);
+          const size = { 1: 10, 3: 7 + buffered[4], 4: 22 }[buffered[3]];
+          if (!size) return fail('answered with a malformed reply');
+          if (buffered.length < size) return;
+          if (buffered.length > size) return fail('sent data before the request');
+          cleanup();
+          socket.pause();
+          // A late error on a socket no one listens to must not end the launcher.
+          socket.on('error', () => {});
+          return resolve(socket);
+        }
+      }
+    };
+    const onData = chunk => {
+      buffered = Buffer.concat([buffered, chunk]);
+      advance();
+    };
+    socket.once('connect', () => socket.write(Buffer.from([0x05, methods.length, ...methods])));
+    socket.on('data', onData);
+    socket.on('error', onError);
+    socket.on('close', onClose);
+  });
+}
+
+/** TLS for `host` on a tunnel, verified as Node verifies any https request. */
+function startTls(socket, host, track) {
+  return new Promise((resolve, reject) => {
+    const secure = tls.connect({ socket, host, servername: net.isIP(host) ? undefined : host, ALPNProtocols: ['http/1.1'] });
+    track(secure);
+    secure.once('secureConnect', () => {
+      secure.off('error', reject);
+      secure.on('error', () => {});
+      resolve(secure);
+    });
+    secure.once('error', reject);
+  });
+}
+
+/** One GET to `target` through the SOCKS5 `proxy`, within `ms`: `{ status, headers, body }`. */
+function socksRequest(target, proxy, ms) {
+  return new Promise((resolve, reject) => {
+    let current;
+    const track = socket => {
+      current = socket;
+    };
+    const timer = setTimeout(() => {
+      current?.destroy();
+      reject(Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' }));
+    }, Math.max(ms, 0));
+    const settle = (fn, value) => {
+      clearTimeout(timer);
+      fn(value);
+    };
+    (async () => {
+      const secure = target.protocol === 'https:';
+      const host = target.hostname.replace(/^\[|\]$/g, '');
+      const port = Number(target.port) || (secure ? 443 : 80);
+      let socket = await socksConnect(proxy, host, port, track);
+      if (secure) socket = await startTls(socket, host, track);
+      // No agent: the request runs on this socket alone, and closes it. The
+      // headers `fetch` sends that matter here; no compression asked for.
+      const request = (secure ? https : http).request(target, {
+        createConnection: () => socket,
+        defaultPort: secure ? 443 : 80,
+        headers: { 'User-Agent': 'node', Accept: '*/*' },
+      });
+      // The tunnel was paused after the handshake; TLS takes it over for
+      // https, plain http has to be let read again.
+      request.on('socket', taken => taken.resume());
+      request.on('response', response => {
+        const chunks = [];
+        response.on('data', chunk => chunks.push(chunk));
+        response.on('end', () => settle(resolve, { status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks) }));
+        response.on('error', err => settle(reject, err));
+      });
+      request.on('error', err => settle(reject, err));
+      request.end();
+    })().catch(err => {
+      current?.destroy();
+      settle(reject, err);
+    });
+  });
+}
+
+const REDIRECTS = new Set([301, 302, 303, 307, 308]);
+const MAX_REDIRECTS = 3;
+
+/**
+ * GET `url` through the SOCKS5 `proxy`, following up to three redirects
+ * (each through the proxy too), within `timeoutMs` in all; a `Response` like
+ * `fetch` gives.
+ */
+async function socksGet(url, proxy, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  let target = new URL(url);
+  for (let hop = 0; ; hop++) {
+    const { status, headers, body } = await socksRequest(target, proxy, deadline - Date.now());
+    if (!REDIRECTS.has(status) || !headers.location) return new Response([204, 205, 304].includes(status) ? null : body, { status });
+    if (hop === MAX_REDIRECTS) throw new Error(`too many redirects for ${url}`);
+    target = new URL(headers.location, target);
+    if (target.protocol !== 'https:' && target.protocol !== 'http:') throw new Error(`redirected to ${target.protocol} for ${url}`);
+  }
+}
+
+/**
+ * `fetch`, or through the SOCKS5 proxy when that is the proxy for `url`. A
+ * failure on the SOCKS path reads like `fetch`'s own (`fetch failed: …`, the
+ * cause kept; a timeout stays a `TimeoutError`), so the apps file it under
+ * network problems as they do a blocked registry.
+ */
+async function get(url, timeoutMs) {
+  let target;
+  try {
+    target = new URL(url);
+  } catch {
+    return fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  }
+  try {
+    const proxy = socksProxyFor(target);
+    if (proxy) return await socksGet(url, proxy, timeoutMs);
+  } catch (err) {
+    if (err?.name === 'TimeoutError') throw err;
+    throw new TypeError(`fetch failed: ${err?.message || err}`, { cause: err });
+  }
+  return fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+}
+
 /** Anything thrown here without a `stage` is a network failure. */
 async function fetchLatest(timeoutMs) {
   const registry = registryBase();
-  const res = await fetch(`${registry}/${PACKAGE}/latest`, { signal: AbortSignal.timeout(timeoutMs) });
+  const res = await get(`${registry}/${PACKAGE}/latest`, timeoutMs);
   if (!res.ok) throw new LauncherError('registry', `registry returned ${res.status} for ${PACKAGE}@latest`);
   let manifest;
   try {
@@ -419,7 +688,7 @@ async function downloadTarball(version, tarball, integrity, timeoutMs) {
   if (hashes.length === 0) {
     throw new LauncherError('download', `download failed (missing sha512 integrity) for ${PACKAGE}@${version}`);
   }
-  const res = await fetch(tarball, { signal: AbortSignal.timeout(timeoutMs) });
+  const res = await get(tarball, timeoutMs);
   if (!res.ok) throw new LauncherError('download', `download failed (${res.status}) for ${PACKAGE}@${version}`);
   const bytes = Buffer.from(await res.arrayBuffer());
   const digest = createHash('sha512').update(bytes).digest('base64');
