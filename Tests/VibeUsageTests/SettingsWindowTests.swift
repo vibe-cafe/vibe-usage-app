@@ -106,9 +106,9 @@ struct SettingsWindowTests {
         #expect(navigation.focusedProvider == nil)
     }
 
-    /// A skin's `openSettings` (#197) names any of the six pages: a new
-    /// window starts there, an open one moves there; ⌘, (`.standard`) still
-    /// keeps the open window's page.
+    /// A skin's `openSettings` (#197) names any of the seven pages. A new
+    /// window starts there and an open one moves there. ⌘, (`.standard`)
+    /// still keeps the open window's page.
     @Test @MainActor
     func eachPageOpensInANewWindowAndInTheOneAlreadyOpen() {
         #expect(SettingsPage.allCases.map(\.rawValue) == ["general", "appearance", "quotas", "sources", "sync", "directories", "about"])

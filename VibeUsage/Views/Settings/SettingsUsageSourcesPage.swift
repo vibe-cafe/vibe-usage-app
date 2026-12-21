@@ -39,12 +39,14 @@ struct SettingsUsageSourcesPage: View {
 
             content
         }
+        // The window owns discovery, so leaving the page does not cancel it.
+        .onAppear { Task { await model.loadUsageSourcesIfNeeded() } }
     }
 
     @ViewBuilder
     private var content: some View {
         switch model.usageSourcesState {
-        case .loading:
+        case .idle, .loading:
             SettingsCard {
                 SettingsRow {
                     SettingsSpinner()
@@ -84,7 +86,7 @@ struct SettingsUsageSourcesPage: View {
     private func sourcesTable(_ sources: [UsageSourceCLIBridge.Source]) -> some View {
         let detected = sources.filter(\.detected)
         let undetected = sources.filter { !$0.detected }
-        let nameByID = Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0.name) })
+        let nameByID = Dictionary(sources.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
 
         return SettingsCard(padding: theme.isModern ? EdgeInsets(top: 2, leading: 16, bottom: 6, trailing: 16) : nil) {
             UsageSourcesTableHeader()

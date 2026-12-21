@@ -52,7 +52,7 @@ struct SettingsRenderTests {
         try await check(firstLight: true, secondLight: false)
     }
 
-    /// The fifteen light design sheets, plus the lifted quota row. Both user
+    /// The light design sheets, plus the lifted quota row. Both user
     /// channels and both base panel styles use the production theme selection.
     @Test(.enabled(if: lightDirectory != nil))
     func renderLightSettings() async throws {
@@ -186,6 +186,71 @@ struct SettingsRenderTests {
             }
         }
         try await host.settle()
+    }
+
+    @Test(arguments: [false, true])
+    func usageSourcesLoadOnlyOnFirstVisit(opensDirectly: Bool) async throws {
+        let fixture = try SettingsRenderFixture(
+            style: .modern, state: .init(name: "first-visit", page: .general), updatesEnabled: false
+        )
+        defer { fixture.cleanUp() }
+        actor Probe {
+            var calls = 0
+            func discover() -> Result<[UsageSourceCLIBridge.Source], UsageSourceCLIBridge.LoadFailure> {
+                calls += 1
+                return calls == 1 ? .failure(.timedOut) : .success([])
+            }
+        }
+        let probe = Probe()
+        let model = SettingsModel(appState: fixture.appState, configAccess: .init(
+            load: { nil }, roots: { ["codex": ["/fixture"]] }
+        )) { await probe.discover() }
+        let navigation = fixture.navigation
+        if opensDirectly { navigation.open(.page(.sources), zCodeKeyConfigured: false) }
+        let view = SettingsView()
+            .environment(fixture.appState)
+            .environment(navigation)
+            .environment(model)
+            .environmentObject(fixture.updater)
+            .environment(\.settingsStaticPreview, true)
+        let host = OffscreenHost(view, size: SettingsTheme.windowSize)
+        try await host.settle()
+        try await waitForDashboard { model.extraRoots["codex"] == ["/fixture"] }
+        if !opensDirectly {
+            #expect(await probe.calls == 0)
+            navigation.page = .sources
+            try await host.settle()
+        }
+        try await waitForDashboard { model.usageSourcesState == .failed(.timedOut) }
+        navigation.page = .general
+        try await host.settle()
+        navigation.page = .sources
+        try await host.settle()
+        #expect(await probe.calls == 1)
+        await model.rediscoverUsageSources()
+        #expect(model.usageSourcesState == .loaded([]))
+        #expect(await probe.calls == 2)
+    }
+
+    @Test
+    func duplicateSourceIDsKeepTheFirstRowAndRender() async throws {
+        let fixture = try SettingsRenderFixture(
+            style: .modern, state: .init(name: "duplicate-ids", page: .sources), updatesEnabled: false
+        )
+        defer { fixture.cleanUp() }
+        let first = UsageSourceCLIBridge.Source(id: "codex", name: "First", detected: false)
+        let duplicate = UsageSourceCLIBridge.Source(id: "codex", name: "Duplicate", detected: true)
+        let merged = UsageSourceCLIBridge.Source(id: "cindy", name: "Cindy", detected: true, mergedInto: ["codex"])
+        let rows = [first, duplicate, merged]
+        let model = SettingsModel(appState: fixture.appState) { .success(rows) }
+        await model.rediscoverUsageSources()
+        #expect(model.usageSourcesState == .loaded([first, merged]))
+
+        // Exercise the table's name lookup even when a fixture bypasses model filtering.
+        fixture.model.usageSourcesState = .loaded(rows)
+        let host = OffscreenHost(fixture.window, size: SettingsTheme.windowSize)
+        try await host.settle()
+        #expect(try !host.png(scale: 1).isEmpty)
     }
 
     @Test(arguments: [false, true])

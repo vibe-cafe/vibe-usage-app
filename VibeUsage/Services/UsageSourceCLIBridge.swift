@@ -5,6 +5,10 @@ import Foundation
 enum UsageSourceCLIBridge {
     static let schemaVersion = 1
 
+    private struct Version: Decodable {
+        let schemaVersion: Int
+    }
+
     struct Envelope: Decodable, Equatable, Sendable {
         var schemaVersion: Int
         var sources: [Source]
@@ -64,17 +68,16 @@ enum UsageSourceCLIBridge {
     }
 
     static func decode(_ output: String) throws(LoadFailure) -> [Source] {
-        guard let data = output.data(using: .utf8) else {
+        let data = Data(output.utf8)
+        let decoder = JSONDecoder()
+        guard let version = try? decoder.decode(Version.self, from: data) else {
             throw .unrecognizedOutput
         }
-        let envelope: Envelope
-        do {
-            envelope = try JSONDecoder().decode(Envelope.self, from: data)
-        } catch {
-            throw .unrecognizedOutput
+        guard version.schemaVersion == schemaVersion else {
+            throw .unsupportedSchema(version.schemaVersion)
         }
-        guard envelope.schemaVersion == schemaVersion else {
-            throw .unsupportedSchema(envelope.schemaVersion)
+        guard let envelope = try? decoder.decode(Envelope.self, from: data) else {
+            throw .unrecognizedOutput
         }
         return envelope.sources
     }

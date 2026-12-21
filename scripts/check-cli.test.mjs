@@ -25,6 +25,9 @@ const SOURCE_STUB_IDS = [
   'antigravity', 'trae-cli', 'hermes', 'kiro', 'cline', 'roo-code',
   'workbuddy', 'zcode', 'codebuddy', 'devin',
 ];
+const SOURCES = SOURCE_STUB_IDS.map(id => ({
+  id, name: id, detected: false, mergedInto: id === 'cindy' ? ['codex', 'pi-coding-agent'] : null,
+}));
 
 test('a matching version without the source discover command is rejected', t => {
   const root = fixture(t, { source: `
@@ -36,7 +39,7 @@ test('a matching version without the source discover command is rejected', t => 
 
 test('a matching version without the quota command is still rejected', t => {
   const root = fixture(t, { source: `
-    const sources = ${JSON.stringify(SOURCE_STUB_IDS)}.map(id => ({ id, name: id, detected: false }));
+    const sources = ${JSON.stringify(SOURCES)};
     if (process.argv[2] === 'config') console.log('{}');
     else if (process.argv[2] === 'source') console.log(JSON.stringify({ schemaVersion: 1, sources }));
     else { console.error('Unknown command: quota'); process.exitCode = 1; }
@@ -52,9 +55,25 @@ test('rejects source discovery protocol drift', t => {
   assert.throws(() => verifyPackage(root, '@vibe-cafe/vibe-usage@0.10.23'), /source discovery schema/);
 });
 
+for (const [name, override, reason] of [
+  ['duplicate source ids', { id: 'codex' }, /duplicate usage source id/i],
+  ['missing mergedInto', { mergedInto: undefined }, /mergedInto/],
+  ['a scalar mergedInto', { mergedInto: 'codex' }, /mergedInto/],
+  ['a non-string mergedInto entry', { mergedInto: ['codex', 1] }, /mergedInto/],
+]) {
+  test(`rejects ${name}`, t => {
+    const sources = [{ ...SOURCES[0], ...override }, ...SOURCES.slice(1)];
+    const root = fixture(t, { source: `
+      console.log(JSON.stringify(process.argv[2] === 'config'
+        ? {} : { schemaVersion: 1, sources: ${JSON.stringify(sources)} }));
+    ` });
+    assert.throws(() => verifyPackage(root), reason);
+  });
+}
+
 test('rejects protocol drift even when every command exits successfully', t => {
   const root = fixture(t, { source: `
-    const sources = ${JSON.stringify(SOURCE_STUB_IDS)}.map(id => ({ id, name: id, detected: false }));
+    const sources = ${JSON.stringify(SOURCES)};
     if (process.argv[2] === 'config') console.log('{}');
     else if (process.argv[2] === 'source') console.log(JSON.stringify({ schemaVersion: 1, sources }));
     else console.log(JSON.stringify({ schemaVersion: 2, products: [] }));
@@ -64,7 +83,7 @@ test('rejects protocol drift even when every command exits successfully', t => {
 
 test('discovery alone cannot hide a missing Grok fetch adapter', t => {
   const root = fixture(t, { source: `
-    const sources = ${JSON.stringify(SOURCE_STUB_IDS)}.map(id => ({ id, name: id, detected: false }));
+    const sources = ${JSON.stringify(SOURCES)};
     const ids = ['kimi-code', 'zcode', 'grok', 'cursor'];
     const result = process.argv[2] === 'config' ? {}
       : process.argv[2] === 'source' ? { schemaVersion: 1, sources }
