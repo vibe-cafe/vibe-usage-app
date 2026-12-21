@@ -3,11 +3,12 @@ import ServiceManagement
 
 // MARK: - Pages and navigation
 
-/// The six sidebar pages, in display order.
+/// The seven sidebar pages, in display order.
 enum SettingsPage: String, CaseIterable, Identifiable {
     case general
     case appearance
     case quotas
+    case sources
     case sync
     case directories
     case about
@@ -19,6 +20,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .general: "通用"
         case .appearance: "外观"
         case .quotas: "订阅配额"
+        case .sources: "用量来源"
         case .sync: "数据同步"
         case .directories: "数据目录"
         case .about: "关于"
@@ -30,6 +32,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .general: "menubar.rectangle"
         case .appearance: "circle.lefthalf.filled"
         case .quotas: "gauge.open.with.lines.needle.33percent"
+        case .sources: "chart.bar"
         case .sync: "arrow.2.circlepath"
         case .directories: "folder"
         case .about: "info.circle"
@@ -286,6 +289,17 @@ final class SettingsModel {
     // 通用
     var autoStartEnabled = false
 
+    // 用量来源
+    enum UsageSourcesState: Equatable, Sendable {
+        case loading
+        case loaded([UsageSourceCLIBridge.Source])
+        case failed(UsageSourceCLIBridge.LoadFailure)
+    }
+    var usageSourcesState: UsageSourcesState = .loading
+    var isDiscoveringUsageSources = false
+    @ObservationIgnored private var usageSourcesGeneration = 0
+    @ObservationIgnored private let discoverUsageSourcesImpl: @Sendable () async -> Result<[UsageSourceCLIBridge.Source], UsageSourceCLIBridge.LoadFailure>
+
     // 数据目录
     var codexExtraHome = ""
     private(set) var savedCodexExtraHome = ""
@@ -317,8 +331,14 @@ final class SettingsModel {
         ("antigravity", "Antigravity / AGY", .antigravity),
     ]
 
-    init(appState: AppState) {
+    init(
+        appState: AppState,
+        discoverUsageSources: @escaping @Sendable () async -> Result<[UsageSourceCLIBridge.Source], UsageSourceCLIBridge.LoadFailure> = {
+            await UsageSourceCLIBridge.discover()
+        }
+    ) {
         self.appState = appState
+        self.discoverUsageSourcesImpl = discoverUsageSources
     }
 
     func load() {
@@ -329,6 +349,7 @@ final class SettingsModel {
         savedCodexExtraHome = codexExtraHome
         autoStartEnabled = SMAppService.mainApp.status == .enabled
         Task { await loadExtraRoots() }
+        Task { await rediscoverUsageSources() }
     }
 
     static func maskedKey(_ key: String) -> String {
@@ -348,6 +369,28 @@ final class SettingsModel {
         } catch {
             print("Failed to set auto-start: \(error)")
             autoStartEnabled = SMAppService.mainApp.status == .enabled
+        }
+    }
+
+    // MARK: 用量来源
+
+    func rediscoverUsageSources() async {
+        usageSourcesGeneration &+= 1
+        let generation = usageSourcesGeneration
+        isDiscoveringUsageSources = true
+        if case .loaded = usageSourcesState {
+            // Keep the current list on screen while refreshing.
+        } else {
+            usageSourcesState = .loading
+        }
+        let result = await discoverUsageSourcesImpl()
+        guard generation == usageSourcesGeneration else { return }
+        isDiscoveringUsageSources = false
+        switch result {
+        case .success(let sources):
+            usageSourcesState = .loaded(sources)
+        case .failure(let failure):
+            usageSourcesState = .failed(failure)
         }
     }
 
@@ -415,6 +458,7 @@ final class SettingsModel {
             codexExtraHome = value
             savedCodexExtraHome = value
             codexHomeMessage = value.isEmpty ? "已移除额外目录" : "已保存，正在同步"
+            await rediscoverUsageSources()
             await appState.triggerSync()
         } catch {
             codexHomeError = error.localizedDescription
@@ -456,6 +500,7 @@ final class SettingsModel {
         do {
             try await CLIBridge.configAddRoot(source: source, path: path)
             extraRoots = try await CLIBridge.configRoots()
+            await rediscoverUsageSources()
             await appState.triggerSync()
         } catch {
             extraRootsError = error.localizedDescription
@@ -469,6 +514,7 @@ final class SettingsModel {
         do {
             try await CLIBridge.configRemoveRoot(source: source, path: path)
             extraRoots = try await CLIBridge.configRoots()
+            await rediscoverUsageSources()
             await appState.triggerSync()
         } catch {
             extraRootsError = error.localizedDescription

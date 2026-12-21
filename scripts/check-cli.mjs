@@ -59,6 +59,21 @@ export function verifyPackage(packageRoot, specifier = releasePackage()) {
     const invoke = args => JSON.parse(run(process.execPath,
       [join(packageRoot, 'bin/vibe-usage.js'), ...args], { env: environment, cwd: fixtureRoot }));
     assert.deepEqual(invoke(['config', 'roots']), {}, 'Config output must stay JSON-only');
+    const sourceDiscovery = invoke(['source', 'discover', '--json']);
+    assert.equal(sourceDiscovery.schemaVersion, 1, 'Unsupported source discovery schema');
+    assert.ok(Array.isArray(sourceDiscovery.sources) && sourceDiscovery.sources.length >= 36,
+      'Expected usage source discovery catalog');
+    for (const source of sourceDiscovery.sources) {
+      assert.equal(typeof source.id, 'string', 'Usage source id must be a string');
+      assert.ok(source.id.length > 0, 'Empty usage source id');
+      assert.equal(typeof source.name, 'string', 'Usage source name must be a string');
+      assert.ok(source.name.length > 0, 'Empty usage source name');
+      assert.equal(typeof source.detected, 'boolean', 'Usage source detected must be a boolean');
+    }
+    for (const requiredId of ['claude-code', 'codex', 'cursor', 'kilo', 'mcode', 'qwen-code', 'dsh', 'workbuddy']) {
+      assert.ok(sourceDiscovery.sources.some(source => source.id === requiredId),
+        `Missing usage source in discovery: ${requiredId}`);
+    }
     const discovery = invoke(['quota', 'discover', '--json']);
     assert.equal(discovery.schemaVersion, 1, 'Unsupported quota discovery schema');
     const products = ['kimi-code', 'zcode', 'grok', 'cursor', 'antigravity'];

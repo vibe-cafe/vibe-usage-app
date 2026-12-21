@@ -111,7 +111,7 @@ struct SettingsWindowTests {
     /// keeps the open window's page.
     @Test @MainActor
     func eachPageOpensInANewWindowAndInTheOneAlreadyOpen() {
-        #expect(SettingsPage.allCases.map(\.rawValue) == ["general", "appearance", "quotas", "sync", "directories", "about"])
+        #expect(SettingsPage.allCases.map(\.rawValue) == ["general", "appearance", "quotas", "sources", "sync", "directories", "about"])
         for page in SettingsPage.allCases {
             let fresh = SettingsNavigation()
             fresh.open(.page(page), zCodeKeyConfigured: false)

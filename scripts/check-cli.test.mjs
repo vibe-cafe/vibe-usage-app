@@ -17,31 +17,63 @@ function fixture(t, { version = '0.10.23', source }) {
   return root;
 }
 
-test('a matching version without the quota command is still rejected', t => {
+const SOURCE_STUB_IDS = [
+  'alma', 'cindy', 'claude-code', 'codearts-agent', 'codex', 'cola', 'grok',
+  'copilot-cli', 'craft-agent', 'cursor', 'dimagent', 'gemini-cli', 'opencode',
+  'openclaw', 'omp', 'pi-coding-agent', 'qoder', 'qoder-cn', 'qwen-code',
+  'kiki', 'kilo', 'kimi-code', 'mcode', 'mimocode', 'amp', 'droid', 'dsh',
+  'antigravity', 'trae-cli', 'hermes', 'kiro', 'cline', 'roo-code',
+  'workbuddy', 'zcode', 'codebuddy', 'devin',
+];
+
+test('a matching version without the source discover command is rejected', t => {
   const root = fixture(t, { source: `
     if (process.argv[2] === 'config') console.log('{}');
+    else { console.error('Unknown command: ' + process.argv[2]); process.exitCode = 1; }
+  ` });
+  assert.throws(() => verifyPackage(root, '@vibe-cafe/vibe-usage@0.10.23'), /failed/);
+});
+
+test('a matching version without the quota command is still rejected', t => {
+  const root = fixture(t, { source: `
+    const sources = ${JSON.stringify(SOURCE_STUB_IDS)}.map(id => ({ id, name: id, detected: false }));
+    if (process.argv[2] === 'config') console.log('{}');
+    else if (process.argv[2] === 'source') console.log(JSON.stringify({ schemaVersion: 1, sources }));
     else { console.error('Unknown command: quota'); process.exitCode = 1; }
   ` });
   assert.throws(() => verifyPackage(root, '@vibe-cafe/vibe-usage@0.10.23'), /failed/);
 });
 
-test('rejects protocol drift even when every command exits successfully', t => {
+test('rejects source discovery protocol drift', t => {
   const root = fixture(t, { source: `
     console.log(JSON.stringify(process.argv[2] === 'config'
-      ? {} : { schemaVersion: 2, products: [] }));
+      ? {} : { schemaVersion: 2, sources: [] }));
+  ` });
+  assert.throws(() => verifyPackage(root, '@vibe-cafe/vibe-usage@0.10.23'), /source discovery schema/);
+});
+
+test('rejects protocol drift even when every command exits successfully', t => {
+  const root = fixture(t, { source: `
+    const sources = ${JSON.stringify(SOURCE_STUB_IDS)}.map(id => ({ id, name: id, detected: false }));
+    if (process.argv[2] === 'config') console.log('{}');
+    else if (process.argv[2] === 'source') console.log(JSON.stringify({ schemaVersion: 1, sources }));
+    else console.log(JSON.stringify({ schemaVersion: 2, products: [] }));
   ` });
   assert.throws(() => verifyPackage(root, '@vibe-cafe/vibe-usage@0.10.23'), /discovery schema/);
 });
 
 test('discovery alone cannot hide a missing Grok fetch adapter', t => {
   const root = fixture(t, { source: `
+    const sources = ${JSON.stringify(SOURCE_STUB_IDS)}.map(id => ({ id, name: id, detected: false }));
     const ids = ['kimi-code', 'zcode', 'grok', 'cursor'];
-    const result = process.argv[2] === 'config' ? {} : {
-      schemaVersion: 1,
-      products: process.argv[3] === 'discover'
-        ? ids.map(id => ({ id, fetchable: id !== 'cursor' }))
-        : ids.slice(0, 2).map(id => ({ id, status: 'missing_credentials', meters: [] })),
-    };
+    const result = process.argv[2] === 'config' ? {}
+      : process.argv[2] === 'source' ? { schemaVersion: 1, sources }
+      : {
+        schemaVersion: 1,
+        products: process.argv[3] === 'discover'
+          ? ids.map(id => ({ id, fetchable: id !== 'cursor' }))
+          : ids.slice(0, 2).map(id => ({ id, status: 'missing_credentials', meters: [] })),
+      };
     console.log(JSON.stringify(result));
   ` });
   assert.throws(() => verifyPackage(root, '@vibe-cafe/vibe-usage@0.10.23'), assert.AssertionError);
