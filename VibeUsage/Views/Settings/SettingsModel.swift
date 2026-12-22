@@ -305,6 +305,15 @@ final class SettingsModel {
     var usageSourcesState: UsageSourcesState = .idle
     var isDiscoveringUsageSources = false
     @ObservationIgnored private var usageSourcesGeneration = 0
+    /// 「反馈问题」 is collecting; its page has not opened yet.
+    var isPreparingFeedback = false
+    /// Closing the window cancels it; switching pages does not.
+    @ObservationIgnored var feedbackTask: Task<Void, Never>?
+    /// Tests replace these with fixtures and a short limit.
+    @ObservationIgnored var collectFeedbackFacts: @Sendable (Duration) async -> UsageSourceFeedback.Facts = {
+        await UsageSourceFeedback.collectFacts(limit: $0)
+    }
+    @ObservationIgnored var feedbackLimit = UsageSourceFeedback.collectionLimit
     @ObservationIgnored private let discoverUsageSourcesImpl: @Sendable () async -> Result<[UsageSourceCLIBridge.Source], UsageSourceCLIBridge.LoadFailure>
 
     // 数据目录
@@ -422,6 +431,40 @@ final class SettingsModel {
         case .failure(let failure):
             usageSourcesState = .failed(failure)
         }
+    }
+
+    /// 「反馈问题」: opens GitHub's new-issue page with the form and this Mac's
+    /// diagnostic lines filled in. It starts no detection of its own and opens
+    /// the page at `feedbackLimit` at the latest, whatever could not be read.
+    /// Cancelled, it opens nothing.
+    func openUsageSourceFeedback() async {
+        guard !isPreparingFeedback else { return }
+        isPreparingFeedback = true
+        defer { isPreparingFeedback = false }
+
+        let deadline = ContinuousClock.now + feedbackLimit
+        let facts = await collectFeedbackFacts(feedbackLimit)
+        // A first detection still running may answer in time; a list already
+        // on screen is used as it is.
+        while case .loading = usageSourcesState, ContinuousClock.now < deadline {
+            let next = min(deadline, .now + .milliseconds(50))
+            guard (try? await Task.sleep(until: next, clock: .continuous)) != nil else { break }
+        }
+        guard !Task.isCancelled else { return }
+        let detection: UsageSourceFeedback.Detection = switch usageSourcesState {
+        case .idle, .loading: .unfinished
+        case .loaded(let sources): .loaded(sources)
+        case .failed(let failure): .failed(failure)
+        }
+        appState.openURL(UsageSourceFeedback.url(for: .init(
+            appVersion: SettingsVersion.short,
+            buildNumber: DiagnosticCollector.buildNumber,
+            osVersion: DiagnosticCollector.osVersion(),
+            architecture: DiagnosticCollector.architecture,
+            detection: detection,
+            appSync: appState.syncHistory.records().first,
+            facts: facts
+        )))
     }
 
     // MARK: 数据同步

@@ -146,6 +146,10 @@ enum DiagnosticCollector {
 
     // MARK: System
 
+    static var buildNumber: String {
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "未知"
+    }
+
     static func osVersion() -> String {
         let version = ProcessInfo.processInfo.operatingSystemVersion
         return "macOS \(version.majorVersion).\(version.minorVersion).\(version.patchVersion)"
@@ -192,9 +196,8 @@ extension AppState {
         let resolvedVersions = await versions
         let input = DiagnosticSummary.Input(
             generatedAt: now,
-            appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
-                ?? AppConfig.version,
-            buildNumber: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "未知",
+            appVersion: SettingsVersion.short,
+            buildNumber: DiagnosticCollector.buildNumber,
             buildKind: DiagnosticCollector.buildKind,
             interfaceStyle: interfaceStyle.canSelect ? interfaceStyle.current : nil,
             appearance: appearance.appliesToWindows ? appearance.mode : nil,

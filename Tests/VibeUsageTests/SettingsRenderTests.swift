@@ -74,6 +74,7 @@ struct SettingsRenderTests {
             ("订阅配额-展开Cursor", "quotas-cursor", 560),
             ("订阅配额-下拉菜单", "quotas-menu", 620),
             ("用量来源", "sources", 560),
+            ("用量来源-正在收集反馈", "sources-feedback", 560),
             ("数据同步", "sync", 460),
             ("数据同步-出错", "sync-error", 460),
             ("数据目录", "directories-roots", 520),
@@ -627,6 +628,16 @@ struct SettingsRenderState: Sendable {
         .init(name: "sources", page: .sources, height: 560),
         .init(name: "sources-outdated", page: .sources) { model, _ in
             model.usageSourcesState = .failed(.cliOutdated)
+        },
+        .init(name: "sources-detecting", page: .sources) { model, _ in
+            model.usageSourcesState = .loading
+            model.isDiscoveringUsageSources = true
+        },
+        .init(name: "sources-rediscovering", page: .sources, height: 560) { model, _ in
+            model.isDiscoveringUsageSources = true
+        },
+        .init(name: "sources-feedback", page: .sources, height: 560) { model, _ in
+            model.isPreparingFeedback = true
         },
         // 数据同步 (138c, 141)
         .init(name: "sync", page: .sync) { model, appState in
