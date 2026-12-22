@@ -1506,7 +1506,7 @@ struct RateLimitCoordinatorTests {
         // The CLI's answer for Grok (`src/quotas/providers/grok.js`).
         let answer = #"""
         {"schemaVersion":1,"products":[{"id":"grok","status":"no_data","meters":[],"emptyReason":"periodEnded",
-        "failureReason":"unreachable","message":"Grok billing status is not available yet",
+        "failureReason":"programNoAnswer","message":"Grok billing status is not available yet",
         "fetchedAt":"2026-12-22T00:00:00Z","dataAsOf":"2026-12-21T00:00:00Z","source":"local"}]}
         """#
         let closed = SystemProxy.proxyVariables(
