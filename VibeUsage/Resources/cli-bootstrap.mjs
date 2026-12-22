@@ -32,15 +32,19 @@
  * exactly what the parent already parses.
  *
  * Proxy: the app hands this process the proxy for its hosts as variables. An
- * HTTP proxy comes with `NODE_USE_ENV_PROXY=1`, and Node's own `fetch`
- * follows it. A SOCKS proxy cannot be followed by `fetch` (it would connect
- * directly), so when the proxy for a request is `socks5://`, the launcher
- * goes through it itself (`socksGet()`): a SOCKS5 CONNECT with the host's
- * name (resolved by the proxy, never here), TLS on top for https. A proxy it
- * cannot follow (SOCKS4, or any SOCKS under Bun), an unreachable proxy or a
- * failed handshake is a network failure, never a direct connection
- * (vibe-usage-windows#207; the frozen-app exception approved by the
- * maintainer on 2026-12-16).
+ * HTTP proxy comes with `NODE_USE_ENV_PROXY=1`, and `fetch` follows it where
+ * the runtime knows that switch (`fetchFollowsHttpProxy()`). An older system
+ * Node ignores the switch, and a SOCKS proxy cannot be followed by `fetch`:
+ * both would connect directly. In those cases the launcher routes each
+ * request itself (`routedGet()`), every redirect again by its own address:
+ * through its proxy with an HTTP or SOCKS5 CONNECT that names the host
+ * (resolved by the proxy, never here), TLS on top for https; directly only to
+ * a host on the bypass list or with no proxy set for its scheme. A proxy it
+ * cannot follow (SOCKS4, an address that does not parse, any SOCKS under
+ * Bun), an unreachable proxy, a refusal or a failed handshake is a network
+ * failure, never a direct connection (SOCKS: vibe-usage-windows#207; HTTP on
+ * an older Node: vibe-usage-app#315; the frozen-app exceptions approved by
+ * the maintainer on 2026-12-16 and 2026-12-22).
  */
 import { createHash } from 'node:crypto';
 import http from 'node:http';
@@ -257,27 +261,55 @@ function bypassed(url) {
 }
 
 /**
- * The SOCKS5 proxy for `url`, or `null` to fetch as before: no proxy, an HTTP
- * proxy (Node's `fetch` follows it with `NODE_USE_ENV_PROXY=1`), or a host on
- * the bypass list. The proxy is picked the way the CLI picks it: for https
- * `https_proxy`, `HTTPS_PROXY`, `all_proxy`, `ALL_PROXY`, then `http_proxy`,
- * `HTTP_PROXY`; for http the http ones and `ALL_PROXY`. A SOCKS proxy other
- * than SOCKS5 throws: it is not followed, and nothing goes direct either.
+ * Whether this runtime's `fetch` follows an HTTP proxy from the variables the
+ * app sets: Bun does, and Node with `NODE_USE_ENV_PROXY=1` from 22.21 and 24.5
+ * (never in 20 or 23). The same cutoff as the CLI's
+ * `nodeHonoursEnvProxyFlag()`; `fetch` alone already did in 24.0–24.4, which
+ * take the launcher's own way through the same proxy.
  */
-function socksProxyFor(url) {
-  const names = url.protocol === 'https:'
+function fetchFollowsHttpProxy() {
+  if (process.versions.bun) return true;
+  const [major, minor] = process.versions.node.split('.').map(Number);
+  return major > 24 || (major === 24 && minor >= 5) || (major === 22 && minor >= 21);
+}
+
+/**
+ * The proxy set for `protocol`, or ''. It is picked the way the CLI picks it:
+ * for https `https_proxy`, `HTTPS_PROXY`, `all_proxy`, `ALL_PROXY`, then
+ * `http_proxy`, `HTTP_PROXY`; for http the http ones and `ALL_PROXY`.
+ */
+function proxyValue(protocol) {
+  return firstSet(protocol === 'https:'
     ? ['https_proxy', 'HTTPS_PROXY', 'all_proxy', 'ALL_PROXY', 'http_proxy', 'HTTP_PROXY']
-    : ['http_proxy', 'HTTP_PROXY', 'all_proxy', 'ALL_PROXY'];
-  const value = firstSet(names);
-  if (!/^socks/i.test(value) || bypassed(url)) return null;
+    : ['http_proxy', 'HTTP_PROXY', 'all_proxy', 'ALL_PROXY']);
+}
+
+/** Whether `fetch` would not follow the proxy `value`, so the launcher has to. */
+function leftToLauncher(value) {
+  return value !== '' && (/^socks/i.test(value) || !fetchFollowsHttpProxy());
+}
+
+const PROXY_PORTS = { http: 80, https: 443, socks5: 1080, socks5h: 1080 };
+
+/**
+ * The proxy the launcher has to go through itself for `url`, or `null` to
+ * leave it to `fetch`: no proxy, an HTTP proxy `fetch` follows, or a host on
+ * the bypass list. A value without a scheme is an HTTP proxy. Anything but
+ * HTTP and SOCKS5 throws: it is not followed, and nothing goes direct either.
+ * The messages never quote the address, which can hold a password.
+ */
+function proxyFor(url) {
+  const value = proxyValue(url.protocol);
+  if (!leftToLauncher(value) || bypassed(url)) return null;
   let proxy;
   try {
-    proxy = new URL(value);
+    proxy = new URL(value.includes('://') ? value : `http://${value}`);
   } catch {
-    throw new Error('the SOCKS proxy address does not parse; not sent, to avoid a direct connection');
+    throw new Error('the proxy address does not parse; not sent, to avoid a direct connection');
   }
-  if (!/^socks5h?:$/i.test(proxy.protocol) || !proxy.hostname) {
-    throw new Error(`cannot follow the ${proxy.protocol.replace(/:$/, '')} proxy (only SOCKS5); not sent, to avoid a direct connection`);
+  const scheme = proxy.protocol.replace(/:$/, '');
+  if (!Object.hasOwn(PROXY_PORTS, scheme) || !proxy.hostname) {
+    throw new Error(`cannot follow the ${scheme} proxy (only HTTP and SOCKS5); not sent, to avoid a direct connection`);
   }
   // The macOS app runs this same file under Bun when it finds no Node.js;
   // Bun's http client cannot be handed a tunnel (the CLI does not follow
@@ -286,22 +318,31 @@ function socksProxyFor(url) {
     throw new Error('cannot follow a SOCKS proxy under Bun; not sent, to avoid a direct connection');
   }
   return {
+    scheme,
     host: proxy.hostname.replace(/^\[|\]$/g, ''),
-    port: Number(proxy.port) || 1080,
+    port: Number(proxy.port) || PROXY_PORTS[scheme],
     username: decodeURIComponent(proxy.username),
     password: decodeURIComponent(proxy.password),
   };
 }
 
-/** A tunnel to `host:port` through the SOCKS5 `proxy` (RFC 1928, RFC 1929). */
-function socksConnect(proxy, host, port, track) {
+/**
+ * A tunnel to `host:port` through `proxy`: HTTP CONNECT (RFC 9110), or SOCKS5
+ * (RFC 1928, RFC 1929). An `https://` proxy (what the Windows app passes for a
+ * PAC's `HTTPS host:port`) speaks HTTP CONNECT on TLS.
+ */
+function proxyConnect(proxy, host, port, track) {
   return new Promise((resolve, reject) => {
-    if (Buffer.byteLength(host) > 255) return reject(new Error(`cannot name ${host} to the SOCKS proxy`));
-    const socket = net.connect({ host: proxy.host, port: proxy.port });
+    if (Buffer.byteLength(host) > 255) return reject(new Error(`cannot name ${host} to the proxy`));
+    const overHttp = proxy.scheme.startsWith('http');
+    const overTls = proxy.scheme === 'https';
+    const socket = overTls
+      ? tls.connect({ host: proxy.host, port: proxy.port, servername: net.isIP(proxy.host) ? undefined : proxy.host })
+      : net.connect({ host: proxy.host, port: proxy.port });
     track(socket);
     const methods = proxy.username ? [0x00, 0x02] : [0x00];
     let buffered = Buffer.alloc(0);
-    let step = 'methods';
+    let step = overHttp ? 'http' : 'methods';
     const cleanup = () => {
       socket.off('data', onData);
       socket.off('error', onError);
@@ -310,13 +351,26 @@ function socksConnect(proxy, host, port, track) {
     const fail = message => {
       cleanup();
       socket.destroy();
-      reject(new Error(`SOCKS proxy ${proxy.host}:${proxy.port} ${message}`));
+      reject(new Error(`${overHttp ? 'HTTP' : 'SOCKS'} proxy ${proxy.host}:${proxy.port} ${message}`));
     };
     const onError = err => {
       cleanup();
       reject(err);
     };
     const onClose = () => fail('closed the connection');
+    const done = () => {
+      cleanup();
+      socket.pause();
+      // A late error on a socket no one listens to must not end the launcher.
+      socket.on('error', () => {});
+      resolve(socket);
+    };
+    const sendHttpConnect = () => {
+      const authority = `${net.isIPv6(host) ? `[${host}]` : host}:${port}`;
+      const credentials = Buffer.from(`${proxy.username}:${proxy.password}`).toString('base64');
+      const authorization = proxy.username ? `Proxy-Authorization: Basic ${credentials}\r\n` : '';
+      socket.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n${authorization}\r\n`);
+    };
     const sendConnect = () => {
       // The host's name, resolved by the proxy (ATYP 3); an IPv4 address as one.
       const name = Buffer.from(host);
@@ -332,7 +386,15 @@ function socksConnect(proxy, host, port, track) {
     };
     const advance = () => {
       while (true) {
-        if (step === 'methods') {
+        if (step === 'http') {
+          const end = buffered.indexOf('\r\n\r\n');
+          if (end < 0) return;
+          const status = /^HTTP\/1\.\d (\d{3})/.exec(buffered.toString('latin1', 0, end))?.[1];
+          if (!status) return fail('answered with a malformed reply');
+          if (!status.startsWith('2')) return fail(`refused the connection to ${host}:${port} (status ${status})`);
+          if (buffered.length > end + 4) return fail('sent data before the request');
+          return done();
+        } else if (step === 'methods') {
           const answer = take(2);
           if (!answer) return;
           if (answer[0] !== 0x05) return fail('is not a SOCKS5 proxy');
@@ -359,11 +421,7 @@ function socksConnect(proxy, host, port, track) {
           if (!size) return fail('answered with a malformed reply');
           if (buffered.length < size) return;
           if (buffered.length > size) return fail('sent data before the request');
-          cleanup();
-          socket.pause();
-          // A late error on a socket no one listens to must not end the launcher.
-          socket.on('error', () => {});
-          return resolve(socket);
+          return done();
         }
       }
     };
@@ -371,7 +429,10 @@ function socksConnect(proxy, host, port, track) {
       buffered = Buffer.concat([buffered, chunk]);
       advance();
     };
-    socket.once('connect', () => socket.write(Buffer.from([0x05, methods.length, ...methods])));
+    socket.once(overTls ? 'secureConnect' : 'connect', () => {
+      if (overHttp) sendHttpConnect();
+      else socket.write(Buffer.from([0x05, methods.length, ...methods]));
+    });
     socket.on('data', onData);
     socket.on('error', onError);
     socket.on('close', onClose);
@@ -392,8 +453,8 @@ function startTls(socket, host, track) {
   });
 }
 
-/** One GET to `target` through the SOCKS5 `proxy`, within `ms`: `{ status, headers, body }`. */
-function socksRequest(target, proxy, ms) {
+/** One GET to `target` through `proxy`, within `ms`: `{ status, headers, body }`. */
+function proxyRequest(target, proxy, ms) {
   return new Promise((resolve, reject) => {
     let current;
     const track = socket => {
@@ -402,7 +463,7 @@ function socksRequest(target, proxy, ms) {
     const timer = setTimeout(() => {
       current?.destroy();
       reject(Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' }));
-    }, Math.max(ms, 0));
+    }, ms);
     const settle = (fn, value) => {
       clearTimeout(timer);
       fn(value);
@@ -411,7 +472,7 @@ function socksRequest(target, proxy, ms) {
       const secure = target.protocol === 'https:';
       const host = target.hostname.replace(/^\[|\]$/g, '');
       const port = Number(target.port) || (secure ? 443 : 80);
-      let socket = await socksConnect(proxy, host, port, track);
+      let socket = await proxyConnect(proxy, host, port, track);
       if (secure) socket = await startTls(socket, host, track);
       // No agent: the request runs on this socket alone, and closes it. The
       // headers `fetch` sends that matter here; no compression asked for.
@@ -442,43 +503,48 @@ const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const MAX_REDIRECTS = 3;
 
 /**
- * GET `url` through the SOCKS5 `proxy`, following up to three redirects
- * (each through the proxy too), within `timeoutMs` in all; a `Response` like
- * `fetch` gives.
+ * GET `url`, following up to three redirects, within `timeoutMs` in all. Each
+ * hop goes where its own address says: through its proxy, or by `fetch`, which
+ * is not let follow a redirect to a host it would then reach directly.
  */
-async function socksGet(url, proxy, timeoutMs) {
+async function routedGet(url, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   let target = new URL(url);
   for (let hop = 0; ; hop++) {
-    const { status, headers, body } = await socksRequest(target, proxy, deadline - Date.now());
-    if (!REDIRECTS.has(status) || !headers.location) return new Response([204, 205, 304].includes(status) ? null : body, { status });
+    const proxy = proxyFor(target);
+    const left = Math.max(deadline - Date.now(), 0);
+    let response, location;
+    if (proxy) {
+      const { status, headers, body } = await proxyRequest(target, proxy, left);
+      response = new Response([204, 205, 304].includes(status) ? null : body, { status });
+      location = headers.location;
+    } else {
+      response = await fetch(target, { redirect: 'manual', signal: AbortSignal.timeout(left) });
+      location = response.headers.get('location');
+    }
+    if (!REDIRECTS.has(response.status) || !location) return response;
     if (hop === MAX_REDIRECTS) throw new Error(`too many redirects for ${url}`);
-    target = new URL(headers.location, target);
+    target = new URL(location, target);
     if (target.protocol !== 'https:' && target.protocol !== 'http:') throw new Error(`redirected to ${target.protocol} for ${url}`);
   }
 }
 
 /**
- * `fetch`, or through the SOCKS5 proxy when that is the proxy for `url`. A
- * failure on the SOCKS path reads like `fetch`'s own (`fetch failed: …`, the
- * cause kept; a timeout stays a `TimeoutError`), so the apps file it under
- * network problems as they do a blocked registry.
+ * `fetch`, or `routedGet()` when a proxy is set that `fetch` would not follow.
+ * A failure there reads like `fetch`'s own (`fetch failed: …`, the cause kept;
+ * a timeout stays a `TimeoutError`), so the apps file it under network
+ * problems as they do a blocked registry.
  */
 async function get(url, timeoutMs) {
-  let target;
-  try {
-    target = new URL(url);
-  } catch {
+  if (!['https:', 'http:'].some(protocol => leftToLauncher(proxyValue(protocol)))) {
     return fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
   }
   try {
-    const proxy = socksProxyFor(target);
-    if (proxy) return await socksGet(url, proxy, timeoutMs);
+    return await routedGet(url, timeoutMs);
   } catch (err) {
-    if (err?.name === 'TimeoutError') throw err;
+    if (err?.name === 'TimeoutError' || err?.message === 'fetch failed') throw err;
     throw new TypeError(`fetch failed: ${err?.message || err}`, { cause: err });
   }
-  return fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
 }
 
 /** Anything thrown here without a `stage` is a network failure. */
