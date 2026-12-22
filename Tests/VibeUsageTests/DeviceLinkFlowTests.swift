@@ -283,6 +283,17 @@ struct DeviceLinkFlowTests {
         #expect(!(flow.failureReason ?? "").contains("代理未就绪"))
         #expect(recorder.opened.isEmpty && held.polls.isEmpty)
 
+        // A PAC that cannot be read or evaluated is named instead (#317).
+        let unresolved = await #expect(throws: SystemProxy.RouteNotReady.self) {
+            try await DeviceLinkService.asConnectionFailure { () async throws -> Int in
+                throw SystemProxy.RouteNotReady(unresolved: true)
+            }
+        }
+        let named = makeFlow(FakeServer(codes: [.failure(try #require(unresolved))]), Recorder())
+        named.start()
+        await until { named.failureReason != nil }
+        #expect(named.failureReason == "无法连接服务端：系统代理没响应")
+
         let fake = FakeServer(
             codes: [.success(Self.device(interval: 0))],
             replies: [

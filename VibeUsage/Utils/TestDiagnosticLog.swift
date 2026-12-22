@@ -295,6 +295,7 @@ enum TestDiagnosticLog {
         }
         if error is DecodingError { return "invalid_json" }
         if let rateLimitError = error as? any RateLimitFetchError {
+            if rateLimitError.liveFailure == .proxyUnresolved { return "proxy_unresolved" }
             switch rateLimitError.rateLimitFailure {
             case .absent: return "provider_absent"
             case .notApplicable: return "not_applicable"

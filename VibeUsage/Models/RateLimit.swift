@@ -342,6 +342,9 @@ struct ProviderRateLimit: Equatable, Identifiable {
         /// (Settings → 订阅配额 → 隐私保护).
         case proxyNotDetected
         case proxyUnsupported
+        /// The system proxy is a PAC the system could not work out, so the
+        /// read had only the closed local port to go to (`SystemProxy.Unresolved`).
+        case proxyUnresolved
     }
 
     var liveFailure: LiveFailure?
@@ -353,15 +356,16 @@ extension ProviderRateLimit.LiveFailure {
         self == .signInRequired || self == .signInExpired
     }
 
-    /// A read stopped on purpose before it was sent (a policy or the egress
-    /// check), not one that failed: diagnostics say 「已暂停」.
+    /// A read stopped on purpose before it was sent (a policy, the egress
+    /// check or a proxy that cannot be followed), not one that failed:
+    /// diagnostics say 「已暂停」.
     var isPause: Bool {
         self == .claudeBlockedByPolicy || isNetworkPause
     }
 
     /// Paused cards keep the network warning even when they have numbers.
     var isNetworkPause: Bool {
-        self == .proxyUnsupported || isEgressPause
+        self == .proxyUnsupported || self == .proxyUnresolved || isEgressPause
     }
 
     /// Paused by the egress check (`EgressCheck`): the next read checks again.
@@ -373,9 +377,11 @@ extension ProviderRateLimit.LiveFailure {
     }
 
     /// URLSession failures split only into "timed out" and "could not
-    /// connect"; the error's own description is not kept.
+    /// connect", beside a route that could not be resolved; the error's own
+    /// description is not kept.
     static func transport(_ error: Error) -> Self {
-        (error as? URLError)?.code == .timedOut ? .endpointTimedOut : .endpointUnreachable
+        if error is SystemProxy.Unresolved { return .proxyUnresolved }
+        return (error as? URLError)?.code == .timedOut ? .endpointTimedOut : .endpointUnreachable
     }
 }
 

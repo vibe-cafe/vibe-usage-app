@@ -180,6 +180,7 @@ struct ModernFooterBar: View {
 enum ModernSyncLabel: Equatable {
     case syncing(lastSuccess: String?)
     case failed(reason: String, detail: String)
+    case paused(String)
     case synced(String)
     case never
 
@@ -193,6 +194,8 @@ enum ModernSyncLabel: Equatable {
             if reason.hasPrefix("同步失败: ") { reason.removeFirst("同步失败: ".count) }
             reason = reason.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
             return .failed(reason: reason.trimmingCharacters(in: .whitespaces), detail: message)
+        case .paused(let message):
+            return .paused(message)
         case .idle, .success:
             return relative.map(Self.synced) ?? .never
         }
@@ -226,19 +229,17 @@ struct ModernSyncStatus: View {
                 Text(lastSuccess.map { "同步中 · 上次同步 \($0)" } ?? "同步中")
             case .failed(let reason, let detail):
                 HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.circle.fill")
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(
-                            theme == .light ? .white : Color(settingsHex: 0x413A2C),
-                            theme == .light ? theme.attention : Color(settingsHex: 0xD9C28B)
-                        )
-                        .font(.system(size: 11))
-                        .frame(width: 12)
-                        .accessibilityHidden(true)
+                    attentionIcon
                     Text("同步出错").foregroundStyle(theme.strongText).fixedSize()
                     if !reason.isEmpty { Text(reason) }
                 }
                 .help(detail)
+            case .paused(let text):
+                HStack(spacing: 6) {
+                    attentionIcon
+                    Text(text).foregroundStyle(theme.strongText)
+                }
+                .help(text)
             case .synced(let relative):
                 clockIcon
                 Text("上次同步 \(relative)")
@@ -247,6 +248,18 @@ struct ModernSyncStatus: View {
                 Text("还没同步过")
             }
         }
+    }
+
+    private var attentionIcon: some View {
+        Image(systemName: "exclamationmark.circle.fill")
+            .symbolRenderingMode(.palette)
+            .foregroundStyle(
+                theme == .light ? .white : Color(settingsHex: 0x413A2C),
+                theme == .light ? theme.attention : Color(settingsHex: 0xD9C28B)
+            )
+            .font(.system(size: 11))
+            .frame(width: 12)
+            .accessibilityHidden(true)
     }
 
     private var clockIcon: some View {

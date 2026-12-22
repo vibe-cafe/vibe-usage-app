@@ -170,6 +170,7 @@ struct RateLimitCardViewTests {
             .cliRuntimeMissing, .cliTimedOut, .cliFailed, .cliUnrecognizedOutput,
             .cliSchemaMismatch, .cliNoResult, .cliReportedFailure,
             .egressRegionUnsupported("CN"), .egressUnconfirmed, .proxyNotDetected,
+            .proxyUnsupported, .proxyUnresolved,
         ]
         let texts = all.map { RateLimitCardView.liveFailureText($0, provider: .codex) }
         #expect(texts.allSatisfy { !$0.contains("/") && !$0.contains("~") })

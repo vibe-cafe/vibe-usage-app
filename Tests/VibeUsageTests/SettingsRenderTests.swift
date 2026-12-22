@@ -662,6 +662,10 @@ struct SettingsRenderState: Sendable {
             Self.linked(model, appState, failures: 2)
             appState.syncStatus = .error("API Key 无效，请重新配置")
         },
+        .init(name: "sync-paused", page: .sync) { model, appState in
+            Self.linked(model, appState, failures: 1)
+            appState.syncStatus = .paused("系统代理没响应，已暂停同步")
+        },
         // 数据目录 (138d, 142)
         .init(name: "directories", page: .directories) { model, _ in
             model.extraRoots = ["codex": [Self.home("work/sandbox-a/.codex")]]

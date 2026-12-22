@@ -95,9 +95,10 @@ enum QuotaCLIBridge {
                 throw CancellationError()
             } catch {
                 // Renewed, but reading again did not complete: not "expired".
+                let reason = liveFailure(for: error)
                 results[index] = ProviderRateLimit(
-                    provider: .cursor, status: .retryableError, fetchedAt: Date(),
-                    source: .live, liveFailure: liveFailure(for: error)
+                    provider: .cursor, status: reason.isPause ? .noData : .retryableError, fetchedAt: Date(),
+                    source: .live, liveFailure: reason
                 )
             }
         case .ended:
@@ -139,14 +140,73 @@ enum QuotaCLIBridge {
         }
         arguments.append("--json")
         if cursorLogin != nil { arguments.append("--cursor-login-stdin") }
-        let output = try await CLIBridge.runCLI(
+        // Read before the start, as the route is: both are what this run got.
+        let registryHost = SystemProxy.launcherRegistryHost()
+        let run = try await CLIBridge.start(
             args: arguments,
             timeout: 30,
             environmentOverrides: environment.overrides,
             environmentKeysToRemove: environment.keysToRemove,
             standardInput: cursorLogin?.data
         )
-        return try snapshots(from: decode(output))
+        return try results(
+            of: run.output, environment: run.environment, providers: providers, zCodeRegion: zCodeRegion,
+            registryHost: registryHost
+        )
+    }
+
+    /// The answers of one run. What failed only because its `environment` had
+    /// no route (`SystemProxy.failsClosed`) says so (#317): a product none of
+    /// whose hosts could be reached, a run cut off while that was true of
+    /// every product, or a launcher that had no CLI yet and no npm registry.
+    static func results(
+        of output: CLIProcessRunner.Output,
+        environment: [String: String],
+        providers: [ProviderRateLimit.Provider],
+        zCodeRegion: ZCodeQuotaRegion,
+        registryHost: String
+    ) throws -> [ProviderRateLimit] {
+        func hasNoRoute(_ provider: ProviderRateLimit.Provider) -> Bool {
+            vendorHosts(provider, zCodeRegion: zCodeRegion)
+                .allSatisfy { SystemProxy.failsClosed(environment, host: $0) }
+        }
+        do {
+            return try snapshots(from: decode(CLIBridge.stdout(of: output)))
+                .map { hasNoRoute($0.provider) ? withoutRoute($0) : $0 }
+        } catch CLIBridge.CLIError.timeout where providers.allSatisfy(hasNoRoute) {
+            throw SystemProxy.Unresolved(underlying: CLIBridge.CLIError.timeout)
+        } catch let error as CLIBridge.CLIError where CLILauncher.failureStage(in: output.stderr) == .network
+            && SystemProxy.failsClosed(environment, host: registryHost) {
+            throw SystemProxy.Unresolved(underlying: error)
+        }
+    }
+
+    /// The hosts a product's read asks (all of them in `SystemProxy.cliHosts`).
+    static func vendorHosts(_ provider: ProviderRateLimit.Provider, zCodeRegion: ZCodeQuotaRegion) -> [String] {
+        switch provider {
+        case .kimiCode: ["api.kimi.com", "auth.kimi.com"]
+        case .zCode: zCodeRegion == .bigModel ? ["open.bigmodel.cn"] : ["api.z.ai"]
+        case .grok: ["cli-chat-proxy.grok.com", "auth.x.ai", "api.x.ai"]
+        case .cursor: ["cursor.com", "api2.cursor.sh"]
+        case .antigravity: ["daily-cloudcode-pa.googleapis.com", "generativelanguage.googleapis.com"]
+        case .codex: ["chatgpt.com"]
+        case .claudeCode: SystemProxy.claudeHosts
+        case .opencodeGo: ["opencode.ai"]
+        }
+    }
+
+    /// The answer of a product without a route: a request that got no answer
+    /// is a pause, with the numbers the CLI still has. Any other reason (a
+    /// sign-in, a program, a local record) stays the CLI's.
+    private static func withoutRoute(_ answer: ProviderRateLimit) -> ProviderRateLimit {
+        switch answer.liveFailure {
+        case .endpointTimedOut, .endpointUnreachable, .loginRefreshFailed, .programNoAnswer: break
+        default: return answer
+        }
+        var paused = answer
+        paused.liveFailure = .proxyUnresolved
+        if paused.status == .retryableError { paused.status = .noData }
+        return paused
     }
 
     /// A saved regional key is exposed only to a subprocess that was explicitly
@@ -312,6 +372,7 @@ enum QuotaCLIBridge {
     /// carry paths or credentials.
     static func liveFailure(for error: Error) -> ProviderRateLimit.LiveFailure {
         switch error {
+        case is SystemProxy.Unresolved: return .proxyUnresolved
         case CLIBridge.CLIError.noRuntime: return .cliRuntimeMissing
         case CLIBridge.CLIError.timeout: return .cliTimedOut
         case CLIBridge.CLIError.processFailure: return .cliFailed
