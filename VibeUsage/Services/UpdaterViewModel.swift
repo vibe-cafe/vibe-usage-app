@@ -318,8 +318,9 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
     // panel would bury. These two callbacks bracket the whole update session:
     // WillHandleShowingUpdate fires right before the update window appears
     // (both user-initiated and scheduled checks); WillFinishUpdateSession fires
-    // when the session ends for ANY reason (installed / skipped / dismissed /
-    // error / no update found). We don't hide the popup — just signal the
+    // when a session that showed a window ends (installed / skipped / dismissed /
+    // error / no update found); one that ends without it is caught by the
+    // session observation (#227). We don't hide the popup — just signal the
     // coordinator to lower its level so Sparkle's windows show above it.
     // NOTE: standardUserDriverWill/DidShowModalAlert are NOT sufficient here —
     // they only wrap NSAlert runModal (errors, "no update"), never the main

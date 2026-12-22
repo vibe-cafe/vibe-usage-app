@@ -86,6 +86,20 @@ struct UsageActivityTests {
         #expect(idle.summaryHelp.isEmpty)
     }
 
+    /// A refresh that failed keeps the older report (#313): the hour that
+    /// began after that report was read is unknown, not idle.
+    @Test func aPeriodThatBeganAfterTheReadIsUnknownNotIdle() throws {
+        func at(_ iso: String) throws -> Date { try #require(Formatters.dateFromISO8601(iso)) }
+        let response = UsageActivity(activeSeconds: 40, workSeconds: 70, parallel: 1.8, series: [
+            .init(periodStart: "2026-11-25T03:00:00.000Z", activeSeconds: 40, workSeconds: 70),
+        ], firstBucketStart: "2026-11-24T20:00:00Z")
+        let report = ActivityReport(response, rangeStart: try at("2026-11-25T00:00:00Z"), hourly: true,
+                                    coverageEnd: try at("2026-11-25T04:30:00Z"), timeZone: .gmt)
+        #expect(report.time(in: "2026-11-25T03", startingAt: try at("2026-11-25T03:00:00Z"))?.activeText == "40s")
+        #expect(report.time(in: "2026-11-25T04", startingAt: try at("2026-11-25T04:00:00Z"))?.activeText == "0s")
+        #expect(report.time(in: "2026-11-25T05", startingAt: try at("2026-11-25T05:00:00Z")) == nil)
+    }
+
     @Test func dailyActivityBelongsToLocalMidnight() throws {
         let date = "2026-11-24T16:00:00.000Z"
         let response = UsageActivity(activeSeconds: 3600, workSeconds: 5400, parallel: 1.5, series: [

@@ -670,10 +670,10 @@ struct ClaudeUsageProbeTests {
         while !failed && ContinuousClock.now < deadline {
             do {
                 try pipe.fileHandleForWriting.write(contentsOf: Data("{}\n".utf8))
-                try await Task.sleep(for: .milliseconds(10))
             } catch {
                 failed = true
             }
+            if !failed { try await Task.sleep(for: .milliseconds(10)) }
         }
         #expect(failed)
     }
