@@ -126,7 +126,7 @@ struct UsageSourcesActions: View {
     @Environment(SettingsModel.self) private var model
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 14) {
             Button {
                 model.feedbackTask = Task { await model.openUsageSourceFeedback() }
             } label: {
@@ -143,7 +143,7 @@ struct UsageSourcesActions: View {
             .disabled(model.isDiscoveringUsageSources)
             .help("重新检测本机用量来源")
         }
-        .buttonStyle(.settings)
+        .buttonStyle(.settingsHeader)
     }
 
     /// With a list on screen; without one the card says 「正在检测…」.

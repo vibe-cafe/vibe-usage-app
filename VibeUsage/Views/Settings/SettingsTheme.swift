@@ -521,8 +521,9 @@ struct SettingsRowLabel: View {
     }
 }
 
-/// Page title row: title, optional dim detail on the same baseline, optional
-/// trailing control. Modern: the panel's 44 pt title bar, text at 28.
+/// Page title row: title, optional dim detail and optional trailing actions
+/// (`.settingsHeader` buttons), all on one baseline. Modern: the panel's 44 pt
+/// title bar, text at 28.
 struct SettingsPageHeader<Detail: View, Trailing: View>: View {
     let title: String
     var advanced = false
@@ -531,24 +532,20 @@ struct SettingsPageHeader<Detail: View, Trailing: View>: View {
     @Environment(\.settingsTheme) private var theme
 
     var body: some View {
-        // Like the design's baseline row: the title sits at the top of the
-        // line, a trailing button is centered on the line.
-        HStack(alignment: theme.isModern ? .center : .top, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                HStack(spacing: theme.isModern ? 8 : 6) {
-                    Text(title)
-                        .font(theme.pageTitle)
-                        .tracking(theme.pageTitleTracking)
-                        .foregroundStyle(theme.text)
-                    if advanced { SettingsAdvancedTag().offset(y: theme.isModern ? 0 : -1) }
-                }
-                detail
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            HStack(spacing: theme.isModern ? 8 : 6) {
+                Text(title)
+                    .font(theme.pageTitle)
+                    .tracking(theme.pageTitleTracking)
+                    .foregroundStyle(theme.text)
+                if advanced { SettingsAdvancedTag().offset(y: theme.isModern ? 0 : -1) }
             }
-            .padding(.top, theme.isModern ? 0 : 1)
+            detail
             Spacer(minLength: 0)
             trailing
         }
-        // Modern: a fixed 20 pt line; a 24 pt button overhangs it evenly.
+        .padding(.top, theme.isModern ? 0 : 1)
+        // Modern: a fixed 20 pt line.
         .frame(height: theme.isModern ? 20 : nil)
         .padding(.horizontal, theme.isModern ? 16 : 2)
         .padding(.top, theme.isModern ? 12 : 0)
@@ -874,6 +871,37 @@ extension ButtonStyle where Self == SettingsButtonStyle {
     static var settingsDanger: SettingsButtonStyle { SettingsButtonStyle(kind: .danger) }
     static var settingsPrimary: SettingsButtonStyle { SettingsButtonStyle(kind: .primary) }
     static var settingsSquare: SettingsButtonStyle { SettingsButtonStyle(square: true) }
+}
+
+/// Actions in a page's title row: small secondary text without a fill, like
+/// 「更新数据」 and 「退出」 in the panel's footer, so they stay quieter than the
+/// title. They brighten under the pointer.
+struct SettingsHeaderButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        SettingsHeaderButtonBody(configuration: configuration)
+    }
+}
+
+private struct SettingsHeaderButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    @State private var isHovered = false
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.settingsTheme) private var theme
+
+    var body: some View {
+        configuration.label
+            .font(theme.caption)
+            .foregroundStyle(isHovered && isEnabled ? theme.text : theme.secondaryText)
+            .lineLimit(1)
+            .fixedSize()
+            .modernHitArea()
+            .opacity(isEnabled ? (configuration.isPressed ? 0.6 : 1) : 0.45)
+            .onHover { isHovered = $0 }
+    }
+}
+
+extension ButtonStyle where Self == SettingsHeaderButtonStyle {
+    static var settingsHeader: SettingsHeaderButtonStyle { SettingsHeaderButtonStyle() }
 }
 
 /// A button label with a leading symbol, or a spinner in its place while busy.

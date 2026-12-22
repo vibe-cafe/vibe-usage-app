@@ -41,7 +41,7 @@ struct SettingsQuotaPage: View {
                     } label: {
                         SettingsIconLabel(title: "重新检测", systemImage: "arrow.2.circlepath")
                     }
-                    .buttonStyle(.settings)
+                    .buttonStyle(.settingsHeader)
                     .help("重新检测本机产品")
                 }
                 table
