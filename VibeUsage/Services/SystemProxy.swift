@@ -31,8 +31,8 @@ import Foundation
 ///
 /// Settings are read again for every call; nothing is cached across calls.
 /// A PAC that cannot be evaluated is `.unresolved` and fails closed: requests
-/// and children are pointed at a closed local port, never sent direct
-/// (pausing with an explanation is separate work).
+/// and children are pointed at a closed local port, never sent direct. What
+/// fails for that reason says so (`unresolvedText`, #317).
 enum SystemProxy {
 
     enum Route: Hashable, Sendable {
@@ -57,6 +57,29 @@ enum SystemProxy {
     static let failClosedHost = "127.0.0.1"
     static let failClosedPort = 1
     static var failClosedURL: String { "http://\(failClosedHost):\(failClosedPort)" }
+
+    // MARK: - Saying so (#317)
+
+    /// Why nothing went out while a route is `.unresolved`: on the quota
+    /// cards, the sync line and the device sign-in. The Windows app's words.
+    static let unresolvedText = "系统代理没响应"
+
+    /// A vendor read that had only the closed local port to go to: its route,
+    /// or the ones its child was started with, were `.unresolved`.
+    struct Unresolved: RateLimitFetchError {
+        let underlying: any Error
+        var rateLimitFailure: RateLimitFetchFailure { .absent }
+        var liveFailure: ProviderRateLimit.LiveFailure? { .proxyUnresolved }
+    }
+
+    /// Whether a child started with `environment` had only the closed local
+    /// port to reach `host`. Read from what it was given, never resolved again;
+    /// a host its bypass list may name went direct.
+    static func failsClosed(_ environment: [String: String], host: String) -> Bool {
+        let bypass = ["no_proxy", "NO_PROXY"].compactMap { environment[$0] }.joined(separator: ",")
+        return firstValue(environment, ["https_proxy", "HTTPS_PROXY"]) == failClosedURL
+            && !EgressCheck.bypassPossibly(host: host, list: bypass)
+    }
 
     // MARK: - Resolution
 
@@ -393,10 +416,18 @@ enum SystemProxy {
         apiURL: String? = ConfigManager.load()?.apiUrl
     ) -> [URL] {
         var urls: [URL] = []
-        let npmrc = try? String(contentsOf: home.appendingPathComponent(".npmrc"), encoding: .utf8)
-        if let registry = launcherRegistry(npmrc: npmrc) { urls.append(registry) }
+        if let registry = launcherRegistry(home: home) { urls.append(registry) }
         if let apiURL, !apiURL.isEmpty, let url = UsageServer(apiURL).siteURL, url.host != nil { urls.append(url) }
         return urls.filter { !cliHosts.contains($0.host ?? "") }
+    }
+
+    /// The host the launcher asks for the CLI.
+    static func launcherRegistryHost(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String {
+        launcherRegistry(home: home)?.host ?? "registry.npmjs.org"
+    }
+
+    private static func launcherRegistry(home: URL) -> URL? {
+        launcherRegistry(npmrc: try? String(contentsOf: home.appendingPathComponent(".npmrc"), encoding: .utf8))
     }
 
     /// The registry `cli-bootstrap.mjs` asks, read the same way: the last
@@ -470,22 +501,34 @@ enum SystemProxy {
         return configuration
     }
 
-    /// One request through the system route for its URL, read now.
-    static func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    /// One request through the system route for its URL, read now. A failure
+    /// without a route to take is `Unresolved`.
+    static func data(
+        for request: URLRequest,
+        routes resolve: ([URL]) async -> [Route] = { await routes(for: $0) }
+    ) async throws -> (Data, URLResponse) {
         guard let url = request.url else { return try await URLSession.shared.data(for: request) }
-        let route = await routes(for: [url]).first ?? .unresolved
+        let route = await resolve([url]).first ?? .unresolved
         let session = URLSession(configuration: configuration(for: route))
         defer { session.finishTasksAndInvalidate() }
-        return try await session.data(for: request)
+        do {
+            return try await session.data(for: request)
+        } catch where route == .unresolved {
+            throw Unresolved(underlying: error)
+        }
     }
 
     // MARK: - Our own server and update checks (#146)
 
     /// Thrown instead of sending when a route cannot be followed right now
     /// (`followableRoutes`). Nothing went out. The dashboard holds the read
-    /// (`AppState.noteHeldRead`); the device sign-in shows it as a refused
-    /// connection (`DeviceLinkService.live`); no copy of its own.
-    struct RouteNotReady: Error, Sendable {}
+    /// (`AppState.noteHeldRead`). The device sign-in names a PAC that cannot
+    /// be read or evaluated (`unresolved`) and shows a proxy that does not
+    /// answer as a refused connection (`DeviceLinkService.live`).
+    struct RouteNotReady: LocalizedError {
+        var unresolved = false
+        var errorDescription: String? { unresolved ? unresolvedText : nil }
+    }
 
     /// How our own server's requests resolve their route: the system's,
     /// read now. Tests bind another for one task (`$serverRoutes.withValue`),
@@ -496,9 +539,9 @@ enum SystemProxy {
     /// The system's own error for a refused connection, so the device
     /// sign-in's existing failure line reads as for any unreachable server
     /// (a bare `URLError` carries no text). Asked only when a code request
-    /// was held: one empty, direct attempt at the closed local port
-    /// (`failClosedHost`, the port fail-closed requests use), no cookies,
-    /// cache or redirects; nothing leaves the Mac.
+    /// was held for a proxy that does not answer: one empty, direct attempt at
+    /// the closed local port (`failClosedHost`, the port fail-closed requests
+    /// use), no cookies, cache or redirects; nothing leaves the Mac.
     static func refusedConnectionError() async -> any Error {
         let session = URLSession(configuration: EgressCheck.traceConfiguration(),
                                  delegate: EgressCheck.NoRedirect(), delegateQueue: nil)
@@ -561,8 +604,10 @@ enum SystemProxy {
         routes resolve: @escaping @Sendable ([URL]) async -> [Route] = SystemProxy.serverRoutes,
         accepts: @escaping @Sendable (String, Int) async -> Bool = LoginLaunch.accepts
     ) async throws -> (Data, URLResponse) {
-        guard let url = request.url,
-              let route = await followableRoutes(for: [url], routes: resolve, accepts: accepts)?.first
+        guard let url = request.url else { throw RouteNotReady() }
+        let resolved = await resolve([url])
+        if resolved == [.unresolved] { throw RouteNotReady(unresolved: true) }
+        guard let route = await followableRoutes(for: [url], routes: { _ in resolved }, accepts: accepts)?.first
         else { throw RouteNotReady() }
         try Task.checkCancellation()
         return try await PinnedSessions.shared.session(for: route).data(for: request)

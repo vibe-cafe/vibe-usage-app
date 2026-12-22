@@ -7,7 +7,7 @@ import Observation
 struct DeviceLinkService: Sendable {
     /// `POST /api/usage/device/code` on the configured server. Both requests
     /// follow the system route, pinned; while it cannot be followed nothing
-    /// is sent (#146): the code request fails as a refused connection
+    /// is sent (#146): the code request fails with a line of its own
     /// (`asConnectionFailure`), a poll is tried again at the next interval.
     var requestCode: @Sendable (_ server: UsageServer, _ clientName: String, _ hostname: String?) async throws
         -> DeviceCodeResponse
@@ -34,16 +34,17 @@ struct DeviceLinkService: Sendable {
         hostname: { Host.current().localizedName?.replacingOccurrences(of: ".local", with: "") }
     )
 
-    /// A code request held because its route could not be followed (#146)
-    /// fails as a plain refused connection (`SystemProxy.refusedConnectionError`,
-    /// the system's own error), so the existing failure line reads exactly as
-    /// when the server cannot be reached. No copy of its own.
+    /// A code request held because its proxy does not answer (#146) fails as
+    /// a plain refused connection (`SystemProxy.refusedConnectionError`, the
+    /// system's own error), so the existing failure line reads exactly as when
+    /// the server cannot be reached. One held for a PAC that cannot be read or
+    /// evaluated keeps its own words (`SystemProxy.unresolvedText`, #317).
     static func asConnectionFailure<Response: Sendable>(
         _ request: @Sendable () async throws -> Response
     ) async throws -> Response {
         do {
             return try await request()
-        } catch is SystemProxy.RouteNotReady {
+        } catch let held as SystemProxy.RouteNotReady where !held.unresolved {
             throw await SystemProxy.refusedConnectionError()
         }
     }

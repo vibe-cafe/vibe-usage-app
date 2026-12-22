@@ -361,13 +361,17 @@ struct PopoverView: View {
                     Image(systemName: "exclamationmark.circle.fill")
                         .font(.system(size: 11))
                         .foregroundStyle(palette.error)
+                case .paused:
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.quotaWarning)
                 }
 
                 if appState.syncStatus == .syncing {
                     Text("同步中...")
                         .font(.system(size: 11))
                         .foregroundStyle(palette.caption)
-                } else if case .error(let msg) = appState.syncStatus {
+                } else if let msg = appState.syncStatus.message {
                     Text(msg)
                         .font(.system(size: 11))
                         .foregroundStyle(palette.caption)

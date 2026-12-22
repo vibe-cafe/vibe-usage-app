@@ -639,7 +639,7 @@ final class RateLimitCoordinator {
                                 clearLiveFailure(on: provider)
                             }
                         }
-                    } else if snapshot.status != .retryableError
+                    } else if snapshot.status != .retryableError && snapshot.liveFailure != .proxyUnresolved
                                 || currentSnapshot(provider)?.status != .ok
                                 || provider == .cursor || provider == .antigravity {
                         upsert(snapshot)
@@ -684,10 +684,12 @@ final class RateLimitCoordinator {
             )
             for provider in providers where appState.isQuotaProviderSelected(provider)
                 && (provider != .zCode || zCodeContextIsCurrent) {
-                if currentSnapshot(provider)?.status != .ok || provider == .cursor || provider == .antigravity {
+                // A pause keeps every product's numbers: nothing was asked.
+                if currentSnapshot(provider)?.status != .ok
+                    || !reason.isPause && (provider == .cursor || provider == .antigravity) {
                     upsert(ProviderRateLimit(
                         provider: provider,
-                        status: .retryableError,
+                        status: reason.isPause ? .noData : .retryableError,
                         fetchedAt: Date(),
                         liveFailure: reason
                     ))

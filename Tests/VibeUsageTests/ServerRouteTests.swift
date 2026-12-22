@@ -117,10 +117,11 @@ struct ServerRouteTests {
             await #expect(throws: SystemProxy.RouteNotReady.self) {
                 _ = try await client.fetchActivity(range: .days(1), filters: FilterState())
             }
-            let refused = await #expect(throws: URLError.self) {
+            // A PAC that cannot be read or evaluated is named (#317).
+            let held = await #expect(throws: SystemProxy.RouteNotReady.self) {
                 _ = try await DeviceLinkService.live.requestCode(target, "fixture", nil)
             }
-            #expect(refused?.code == .cannotConnectToHost)
+            #expect(held?.localizedDescription == "系统代理没响应")
             await #expect(throws: SystemProxy.RouteNotReady.self) {
                 _ = try await DeviceLinkService.live.poll(target, "fixture")
             }
@@ -135,6 +136,14 @@ struct ServerRouteTests {
             await state.fetchUsageData()
             try await waitForDashboard { state.isWaitingForServerRoute && !state.isLoadingData && !state.isLoadingActivity }
             state.applyConfig(nil)
+        }
+        // A proxy that is read but does not answer: still a refused connection.
+        let dead: @Sendable ([URL]) async -> [SystemProxy.Route] = { urls in urls.map { _ in .http(host: "127.0.0.1", port: 1) } }
+        await SystemProxy.$serverRoutes.withValue(dead) {
+            let refused = await #expect(throws: URLError.self) {
+                _ = try await DeviceLinkService.live.requestCode(target, "fixture", nil)
+            }
+            #expect(refused?.code == .cannotConnectToHost)
         }
         #expect(server.apiPaths.isEmpty)
     }

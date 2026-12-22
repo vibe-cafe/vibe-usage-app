@@ -61,6 +61,21 @@ enum CLIBridge {
         environmentKeysToRemove: Set<String> = [],
         standardInput: Data? = nil
     ) async throws -> String {
+        try stdout(of: await start(
+            args: args, timeout: timeout, environmentOverrides: environmentOverrides,
+            environmentKeysToRemove: environmentKeysToRemove, standardInput: standardInput
+        ).output)
+    }
+
+    /// One CLI run, however it ended, with the environment it was started
+    /// with: its proxy variables say which hosts it had a route to.
+    static func start(
+        args: [String],
+        timeout: TimeInterval = 30,
+        environmentOverrides: [String: String] = [:],
+        environmentKeysToRemove: Set<String> = [],
+        standardInput: Data? = nil
+    ) async throws -> (output: CLIProcessRunner.Output, environment: [String: String]) {
         guard let runtime = await RuntimeDetector.detect() else { throw CLIError.noRuntime }
         var env = await SystemProxy.cliEnvironment(
             base: runtime.environment(base: ProcessInfo.processInfo.environment)
@@ -75,6 +90,11 @@ enum CLIBridge {
             environment: env, timeout: timeout,
             standardInput: standardInput
         )
+        return (output, env)
+    }
+
+    /// What a finished run printed, or how it failed.
+    static func stdout(of output: CLIProcessRunner.Output) throws -> String {
         if output.timedOut { throw CLIError.timeout }
         guard output.exitCode == 0 else {
             // The cached-CLI notice is not an error.

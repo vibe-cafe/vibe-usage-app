@@ -42,6 +42,9 @@ enum PanelQuotas: Sendable {
     case cursorSignIn, cursorSignInExpired
     /// Codex paused by the egress check, with and without older numbers.
     case codexPausedKept, codexPausedEmpty
+    /// The system proxy cannot be read (#317): every read paused, with and
+    /// without older numbers.
+    case proxyUnresolvedKept, proxyUnresolvedEmpty
     /// Claude under an organization policy, without and with Desktop's record.
     case claudePolicy, claudePolicyKept
     /// Claude Code not on a subscription sign-in.
@@ -148,6 +151,15 @@ enum PanelQuotas: Sendable {
             set(codex)
         case .codexPausedEmpty:
             set(b.empty(.codex, failure: .egressRegionUnsupported("CN")))
+        case .proxyUnresolvedKept:
+            byProvider = byProvider.mapValues { reading in
+                var kept = reading
+                kept.source = .cache
+                kept.liveFailure = .proxyUnresolved
+                return kept
+            }
+        case .proxyUnresolvedEmpty:
+            byProvider = Dictionary(uniqueKeysWithValues: byProvider.keys.map { ($0, b.empty($0, failure: .proxyUnresolved)) })
         case .claudePolicy:
             set(b.empty(.claudeCode, reason: .nonessentialTrafficDisabled))
         case .claudePolicyKept:

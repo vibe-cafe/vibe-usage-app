@@ -135,13 +135,14 @@ enum QuotaStatusText {
         case .egressUnconfirmed: return "无法确认网络出口，已暂停读取"
         case .proxyNotDetected: return "未检测到代理，已暂停读取"
         case .proxyUnsupported: return "代理无法照着走，已暂停读取"
+        case .proxyUnresolved: return "\(SystemProxy.unresolvedText)，已暂停读取"
         }
     }
 
     /// The skin panel's native bottom line (#195): the enabled subscriptions
     /// whose read is paused for a network reason (`isNetworkPause`: egress
-    /// region, egress unconfirmed, no proxy, a proxy that cannot be followed;
-    /// an organization's policy stays on the card and in Settings), whether
+    /// region, egress unconfirmed, no proxy, a proxy that cannot be followed
+    /// or read; an organization's policy stays on the card and in Settings), whether
     /// they keep older numbers or a read is running. One reason shared by
     /// all is written out, the region with it; different ones are counted.
     /// Nil when nothing is paused.

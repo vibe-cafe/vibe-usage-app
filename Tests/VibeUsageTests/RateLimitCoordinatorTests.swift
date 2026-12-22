@@ -1424,6 +1424,71 @@ struct RateLimitCoordinatorTests {
         #expect(grok?.liveFailure == .cliNoResult)
     }
 
+    /// A system proxy that cannot be read (#317) pauses like the other network
+    /// reasons: no retry on an empty card, older numbers kept with the pause.
+    @Test @MainActor
+    func anUnresolvedProxyPausesAndKeepsNumbers() async {
+        let unresolved = SystemProxy.Unresolved(underlying: URLError(.cannotConnectToHost))
+        let native: [ProviderRateLimit.Provider] = [.codex, .claudeCode, .opencodeGo]
+        let cli: [ProviderRateLimit.Provider] = [.kimiCode, .cursor, .antigravity]
+        func reading(_ provider: ProviderRateLimit.Provider) -> ProviderRateLimit {
+            ProviderRateLimit(provider: provider, sevenDay: RateLimitWindow(utilization: 40), status: .ok,
+                              fetchedAt: Date(timeIntervalSince1970: 100), source: .live)
+        }
+        for numbers in [false, true] {
+            let (appState, suite) = selectedAppState(native + cli)
+            defer { TestPreferences.remove(suite) }
+            appState.rateLimits = numbers ? (native + cli).map(reading) : []
+            let calls = Calls()
+            let coordinator = RateLimitCoordinator(
+                appState: appState,
+                fetchCodexLive: { throw CodexUsageAPI.FetchError.transport(unresolved) },
+                loadCodexCache: { nil },
+                readCodexFallback: { ProviderRateLimit(provider: .codex, status: .noData) },
+                claudeNonessentialTrafficDisabled: { false },
+                fetchClaudeLive: { throw unresolved },
+                loadClaudeCache: { nil },
+                loadClaudeSignedInAccount: { nil },
+                fetchOpenCodeGoLive: { throw OpenCodeGoUsageAPI.FetchError.transport(unresolved) },
+                fetchCLIQuotas: { _, _, _ in _ = calls.next(); throw unresolved }
+            )
+            await coordinator.refreshCodex()
+            await coordinator.refreshClaude()
+            await coordinator.refreshOpenCodeGo()
+            await coordinator.refreshCLIProviders(cli)
+            for provider in native + cli {
+                let card = appState.rateLimits.first { $0.provider == provider }
+                #expect(card?.status == (numbers ? .ok : .noData), "\(provider)")
+                #expect(card?.sevenDay == (numbers ? reading(provider).sevenDay : nil), "\(provider)")
+                #expect(card?.liveFailure == .proxyUnresolved, "\(provider)")
+                #expect(appState.quotaTabShowsWarning(provider), "\(provider)")
+            }
+            // Read again at the normal interval, unlike an egress pause.
+            await coordinator.refreshCLIProvidersIfNeeded(cli)
+            #expect(calls.count == 1)
+        }
+    }
+
+    /// A product's own answer from the CLI, without a route: the numbers on the
+    /// card stay, except where the CLI alone decides whose numbers they are.
+    @Test @MainActor
+    func aProductPausedByTheCLIKeepsItsNumbersUnlessTheyMayBeAnotherAccounts() async {
+        let (appState, suite) = selectedAppState([.kimiCode, .cursor])
+        defer { TestPreferences.remove(suite) }
+        appState.rateLimits = [ProviderRateLimit.Provider.kimiCode, .cursor].map {
+            ProviderRateLimit(provider: $0, meters: [RateLimitMeter(id: "m", label: "7d", window: RateLimitWindow(utilization: 40))],
+                              status: .ok, fetchedAt: Date(timeIntervalSince1970: 100), source: .live)
+        }
+        let coordinator = RateLimitCoordinator(appState: appState, fetchCLIQuotas: { providers, _, _ in
+            providers.map { ProviderRateLimit(provider: $0, status: .noData, fetchedAt: Date(), liveFailure: .proxyUnresolved) }
+        })
+        await coordinator.refreshCLIProviders([.kimiCode, .cursor])
+        let kimi = appState.rateLimits.first { $0.provider == .kimiCode }
+        let cursor = appState.rateLimits.first { $0.provider == .cursor }
+        #expect(kimi?.status == .ok && kimi?.meters.count == 1 && kimi?.liveFailure == .proxyUnresolved)
+        #expect(cursor?.status == .noData && cursor?.meters.isEmpty == true && cursor?.liveFailure == .proxyUnresolved)
+    }
+
     // MARK: - A later success clears the reason (#60 review)
 
     @Test @MainActor

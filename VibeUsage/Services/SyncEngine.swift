@@ -15,6 +15,9 @@ actor SyncEngine {
         case unauthorized
         case processFailure(String)
         case timeout
+        /// The run had no route to the server, or no CLI yet and none to npm:
+        /// the system proxy could not be read (`heldByProxy`, #317).
+        case proxyUnresolved
 
         var errorDescription: String? {
             switch self {
@@ -26,6 +29,8 @@ actor SyncEngine {
                 "同步失败: \(msg)"
             case .timeout:
                 "同步超时"
+            case .proxyUnresolved:
+                "\(SystemProxy.unresolvedText)，已暂停同步"
             }
         }
     }
@@ -77,7 +82,12 @@ actor SyncEngine {
                 // Renewed for the next sync, or recorded as ended.
                 _ = await CursorLogin.shared.renewAfterRejection(of: cursorLogin)
             }
-            return (interpret(output), Self.outcome(for: output))
+            let result = interpret(output)
+            let held = Self.heldByProxy(
+                output, environment: environment,
+                server: AppState.launchProbeURL().host ?? "", registry: SystemProxy.launcherRegistryHost()
+            )
+            return (held ? .failure(.proxyUnresolved) : result, Self.outcome(for: output))
         } catch {
             return (
                 .failure(.processFailure(error.localizedDescription)),
@@ -111,6 +121,34 @@ actor SyncEngine {
         return outcome
     }
 
+    /// Whether a failed run got nowhere only because the `environment` it was
+    /// started with had no route (`SystemProxy.failsClosed`): the launcher to
+    /// npm, or the CLI to the server. For the CLI its own last failure line
+    /// decides (`✗ …`, printed right before it exits), so a rejected key, a
+    /// crash or anything else keeps its reason. Only the sync line changes;
+    /// the history records the run as before (`outcome`).
+    nonisolated static func heldByProxy(
+        _ output: CLIProcessRunner.Output,
+        environment: [String: String],
+        server: String,
+        registry: String
+    ) -> Bool {
+        if !output.timedOut, output.exitCode == 0 { return false }
+        if !output.timedOut, let stage = CLILauncher.failureStage(in: output.stderr) {
+            return stage == .network && SystemProxy.failsClosed(environment, host: registry)
+        }
+        guard SystemProxy.failsClosed(environment, host: server) else { return false }
+        if output.timedOut { return true }
+        let failure = output.stderr.split(whereSeparator: \.isNewline).last { $0.contains("✗") } ?? ""
+        return (unansweredMarkers + networkMarkers).contains { failure.contains($0) }
+    }
+
+    /// Fixed parts of the CLI's failure lines for a server that gave no answer
+    /// (`src/sync.js`, `src/api.js`), beside Node's own codes.
+    private static let unansweredMarkers = ["暂时无法读取上传设置", "Request timed out", "Codex 本次未上传"]
+    private static let networkMarkers = ["ECONNREFUSED", "ENOTFOUND", "ETIMEDOUT", "ECONNRESET",
+                                         "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "socket hang up"]
+
     /// `stderr` has had the cached-CLI notice removed.
     private nonisolated static func classify(stdout: String, stderr: String, exitCode: Int32) -> Outcome {
         if exitCode == 0 { return Outcome(result: .success) }
@@ -137,8 +175,6 @@ actor SyncEngine {
            let status = Int(text[match].dropFirst(5)) {
             return Outcome(result: .failure, reason: .serverError, httpStatus: status)
         }
-        let networkMarkers = ["ECONNREFUSED", "ENOTFOUND", "ETIMEDOUT", "ECONNRESET",
-                              "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "socket hang up"]
         if networkMarkers.contains(where: text.contains) {
             return Outcome(result: .failure, reason: .network)
         }

@@ -414,6 +414,7 @@ struct QuotaPanelDisplayTests {
             (.egressUnconfirmed, "无法确认网络出口，已暂停读取"),
             (.proxyNotDetected, "未检测到代理，已暂停读取"),
             (.proxyUnsupported, "代理无法照着走，已暂停读取"),
+            (.proxyUnresolved, "系统代理没响应，已暂停读取"),
         ]
         for (failure, reason) in pauses {
             var quota = ProviderRateLimit(provider: .codex, status: .noData, fetchedAt: now, liveFailure: failure)

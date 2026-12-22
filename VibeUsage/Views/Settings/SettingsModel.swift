@@ -118,7 +118,8 @@ enum SettingsQuotaStatus {
         case .programNotFound, .claudeBinaryNotFound: return "未安装"
         case .programOutdated: return "需升级"
         case .claudeBlockedByPolicy: return "已禁止"
-        case .egressRegionUnsupported, .egressUnconfirmed, .proxyNotDetected, .proxyUnsupported: return "已暂停"
+        case .egressRegionUnsupported, .egressUnconfirmed, .proxyNotDetected, .proxyUnsupported, .proxyUnresolved:
+            return "已暂停"
         case .claudeTimedOut, .cliTimedOut, .endpointTimedOut: return "超时"
         case .endpointUnreachable: return "连不上"
         case .endpointHTTPStatus: return "接口报错"
@@ -200,14 +201,17 @@ enum SettingsSyncSummary {
             return Line(kind: nil, text: "同步中…", isSpinning: true)
         case .error(let message):
             return Line(kind: .error, text: message)
+        case .paused(let message):
+            // Amber, as 「已暂停」 in 订阅配额: it waits for the proxy.
+            return Line(kind: .warning, text: message)
         case .idle, .success:
             guard let lastSync else { return Line(kind: .ok, text: "正常") }
             return Line(kind: .ok, text: "正常 · \(Formatters.formatRelativeTime(lastSync, relativeTo: now))")
         }
     }
 
-    /// Red after a failed sync; nothing otherwise (working, syncing, not
-    /// linked) — the sidebar only speaks up when something needs attention.
+    /// Red after a failed sync; nothing otherwise (working, syncing, paused,
+    /// not linked) — the sidebar only speaks up when something needs attention.
     /// Follows the 同步 row: once the account is unlinked or reset the row
     /// shows 「—」, so a stale failure from before no longer counts.
     static func sidebarDot(status: SyncStatus, isConfigured: Bool) -> SettingsStatusKind? {

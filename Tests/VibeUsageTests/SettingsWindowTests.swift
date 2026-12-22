@@ -238,6 +238,9 @@ struct SettingsWindowTests {
             == .init(kind: nil, text: "同步中…", isSpinning: true))
         #expect(SettingsSyncSummary.line(status: .error("API Key 无效，请重新配置"), isConfigured: true, lastSync: nil, now: now)
             == .init(kind: .error, text: "API Key 无效，请重新配置"))
+        // Held back by the system proxy (#317): amber, as 「已暂停」.
+        #expect(SettingsSyncSummary.line(status: .paused("系统代理没响应，已暂停同步"), isConfigured: true, lastSync: threeMinutesAgo, now: now)
+            == .init(kind: .warning, text: "系统代理没响应，已暂停同步"))
     }
 
     @Test
@@ -245,6 +248,7 @@ struct SettingsWindowTests {
         #expect(SettingsSyncSummary.sidebarDot(status: .idle, isConfigured: true) == nil)
         #expect(SettingsSyncSummary.sidebarDot(status: .success, isConfigured: true) == nil)
         #expect(SettingsSyncSummary.sidebarDot(status: .syncing, isConfigured: true) == nil)
+        #expect(SettingsSyncSummary.sidebarDot(status: .paused("x"), isConfigured: true) == nil)
         #expect(SettingsSyncSummary.sidebarDot(status: .error("x"), isConfigured: true) == .error)
     }
 
