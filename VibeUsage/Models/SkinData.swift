@@ -180,7 +180,8 @@ struct SkinData: Encodable, Equatable {
         }
         enum Reason: String, Encodable {
             // Paused before anything was sent.
-            case egressRegionUnsupported, egressUnconfirmed, proxyNotDetected, proxyUnsupported, vendorTrafficDisabled
+            case egressRegionUnsupported, egressUnconfirmed, proxyNotDetected, proxyUnsupported, proxyUnresolved
+            case vendorTrafficDisabled
             // The read could not use a sign-in or a program.
             case signInRequired, signInExpired, credentialsUnreadable, programNotFound, programOutdated, runtimeMissing
             case timedOut, unreachable, readFailed
@@ -300,7 +301,9 @@ extension AppState {
     }
 
     func skinSync() -> SkinData.Sync {
-        SkinData.Sync(state: syncStatus == .syncing ? .syncing : (syncStatus.isError ? .failed : .idle),
+        // A paused sync stays `failed`, as before it was named: the frozen v1
+        // contract has no other state for one that did not go through.
+        SkinData.Sync(state: syncStatus == .syncing ? .syncing : (syncStatus.message != nil ? .failed : .idle),
                       lastSuccessAt: lastSuccessfulSyncAt)
     }
 
@@ -396,13 +399,6 @@ extension AppState {
             return SkinData.Quota(subscription, snapshot: snapshot, refreshing: isRateLimitRefreshing(provider),
                                   detected: detected.contains(provider))
         }
-    }
-}
-
-private extension SyncStatus {
-    var isError: Bool {
-        if case .error = self { return true }
-        return false
     }
 }
 
@@ -586,6 +582,7 @@ private extension SkinData.Read.Reason {
         case .egressUnconfirmed: .egressUnconfirmed
         case .proxyNotDetected: .proxyNotDetected
         case .proxyUnsupported: .proxyUnsupported
+        case .proxyUnresolved: .proxyUnresolved
         case .claudeBlockedByPolicy: .vendorTrafficDisabled
         case .credentialsNotFound, .signInRequired: .signInRequired
         case .credentialsRejected, .credentialsExpired, .signInExpired, .loginRefreshFailed: .signInExpired

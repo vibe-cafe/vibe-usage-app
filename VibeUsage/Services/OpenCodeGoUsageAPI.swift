@@ -59,6 +59,7 @@ enum OpenCodeGoUsageAPI {
             case .notLoggedIn, .signInExpired: return .absent
             case .unauthorized: return .unauthorized
             case .notSubscribed: return .notApplicable
+            case .transport(is SystemProxy.Unresolved): return .absent
             case .transport, .badResponse, .unparseable: return .transient
             }
         }
@@ -376,8 +377,9 @@ enum OpenCodeGoUsageAPI {
         status >= 500 || status == 408 || status == 425
     }
 
-    private static func isRetryable(error: Error) -> Bool {
-        guard let urlError = error as? URLError else { return false }
+    static func isRetryable(error: Error) -> Bool {
+        // Retried the same with no route to take as with any other failure.
+        guard let urlError = ((error as? SystemProxy.Unresolved)?.underlying ?? error) as? URLError else { return false }
         switch urlError.code {
         case .timedOut, .networkConnectionLost, .cannotConnectToHost,
              .cannotFindHost, .dnsLookupFailed, .resourceUnavailable:

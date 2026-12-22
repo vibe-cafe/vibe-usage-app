@@ -90,5 +90,27 @@ struct TestDiagnosticLogTests {
         #expect(directoryPermissions.intValue & 0o777 == 0o700)
         #expect(exportPermissions.intValue & 0o777 == 0o600)
     }
+
+    /// A system proxy that could not be read (#317), thrown as it is by the
+    /// CLI and Claude and wrapped by the app's own requests.
+    @Test
+    func anUnresolvedProxyHasItsOwnCode() throws {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("TestDiagnosticLogTests-\(UUID().uuidString)", isDirectory: true)
+        let logs = root.appendingPathComponent("logs", isDirectory: true)
+        let exported = root.appendingPathComponent("export.jsonl")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let unresolved = SystemProxy.Unresolved(underlying: URLError(.cannotConnectToHost))
+        let errors: [any Error] = [
+            unresolved, CodexUsageAPI.FetchError.transport(unresolved), OpenCodeGoUsageAPI.FetchError.transport(unresolved),
+        ]
+        for error in errors {
+            TestDiagnosticLog.recordQuotaFailure([.codex], error: error, directoryURL: logs)
+        }
+        try TestDiagnosticLog.export(to: exported, directoryURL: logs)
+        let text = try String(contentsOf: exported, encoding: .utf8)
+        #expect(text.components(separatedBy: "\"proxy_unresolved\"").count == errors.count + 1)
+    }
 }
 #endif

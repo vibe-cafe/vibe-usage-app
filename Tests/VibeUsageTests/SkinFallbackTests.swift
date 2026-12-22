@@ -85,13 +85,14 @@ import Testing
 
     // MARK: Pause line
 
-    @Test func thePauseLineCoversOnlyTheFourNetworkReasons() {
+    @Test func thePauseLineCoversOnlyTheNetworkReasons() {
         let enabled: [ProviderRateLimit.Provider] = [.claudeCode, .codex]
         for (failure, text) in [
             (ProviderRateLimit.LiveFailure.egressRegionUnsupported("CN"), "网络出口在中国大陆，已暂停读取"),
             (.egressUnconfirmed, "无法确认网络出口，已暂停读取"),
             (.proxyNotDetected, "未检测到代理，已暂停读取"),
             (.proxyUnsupported, "代理无法照着走，已暂停读取"),
+            (.proxyUnresolved, "系统代理没响应，已暂停读取"),
         ] {
             let snapshots = [ProviderRateLimit(provider: .codex, status: .noData, liveFailure: failure)]
             #expect(QuotaStatusText.networkPauseLine(snapshots, enabled: enabled) == text)

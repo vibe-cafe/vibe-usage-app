@@ -236,6 +236,10 @@ struct ModernPanelTests {
             ModernSyncLabel.make(status: .error("同步超时"), lastSuccess: nil, now: now)
                 == .failed(reason: "同步超时", detail: "同步超时")
         )
+        #expect(
+            ModernSyncLabel.make(status: .paused("系统代理没响应，已暂停同步"), lastSuccess: now, now: now)
+                == .paused("系统代理没响应，已暂停同步")
+        )
     }
 
     @Test @MainActor

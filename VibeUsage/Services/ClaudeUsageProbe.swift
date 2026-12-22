@@ -124,12 +124,32 @@ enum ClaudeUsageProbe {
         // confirm the egress before it starts with the user's login
         // (`EgressCheck`; throws `EgressCheck.Paused`). Nothing to start,
         // nothing to check.
+        let settings = EgressCheck.claudeSettingsProxyEnvironment(base: ProcessInfo.processInfo.environment)
         if !candidates.isEmpty {
-            try await EgressCheck.checkClaude(environment: launch.environment)
+            try await EgressCheck.checkClaude(environment: launch.environment, settingsEnvironment: settings)
         }
-        return try await fetch(
-            candidates: candidates, now: now, timeout: timeout, environment: launch.environment
-        )
+        do {
+            return try await fetch(
+                candidates: candidates, now: now, timeout: timeout, environment: launch.environment
+            )
+        } catch {
+            throw naming(error, environment: launch.environment.merging(settings) { _, setting in setting })
+        }
+    }
+
+    /// The error to report (#317): Claude Code that gave no answer while it had
+    /// only the closed local port to reach Anthropic was left without a route.
+    /// `environment` is the one it was started with, under the proxy keys of
+    /// its own `settings.json`. Every other reason (not installed, would not
+    /// start, no plan limits) stays.
+    static func naming(_ error: any Error, environment: [String: String]) -> any Error {
+        switch (error as? ProbeError)?.liveFailure {
+        case .claudeTimedOut, .claudeNoResponse, .claudeNoWindows:
+            let closed = SystemProxy.claudeHosts.allSatisfy { SystemProxy.failsClosed(environment, host: $0) }
+            return closed ? SystemProxy.Unresolved(underlying: error) : error
+        default:
+            return error
+        }
     }
 
     /// Injectable entry point for lifecycle tests. `timeout` is an overall

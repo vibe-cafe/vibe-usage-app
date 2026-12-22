@@ -141,7 +141,7 @@ if (!receipt.ok) console.warn(receipt.reason);
 | `app.updateAvailable` | 布尔 | 有新版本可装 |
 | `app.updateVersion` | 字符串或 `null` | 新版本号；没有新版本时为 `null` |
 | `account.linked` | 布尔 | 已链接 Vibe Usage 账号。未链接时用量为空，额度照常（额度在本机读取） |
-| `sync.state` | `"idle"` / `"syncing"` / `"failed"` | 同步状态。`idle` 也包括刚同步成功；`failed` 表示最近一次同步失败，不给原因 |
+| `sync.state` | `"idle"` / `"syncing"` / `"failed"` | 同步状态。`idle` 也包括刚同步成功；`failed` 表示最近一次同步失败或因系统代理没响应而暂停，不给原因 |
 | `sync.lastSuccessAt` | 时间或 `null` | 上次同步成功的时间；从没成功过为 `null` |
 
 ## `usage`：费用与 Token
@@ -307,6 +307,7 @@ if (!receipt.ok) console.warn(receipt.reason);
 | `egressUnconfirmed` | 无法确认网络出口，已暂停 |
 | `proxyNotDetected` | 没检测到代理，按用户设置暂停 |
 | `proxyUnsupported` | 代理无法照着走，已暂停 |
+| `proxyUnresolved` | 系统代理没响应（自动配置脚本读不出或算不出），已暂停 |
 | `vendorTrafficDisabled` | 组织策略关闭了厂商的非必要流量 |
 | `signInRequired` | 没找到登录或 Key |
 | `signInExpired` | 登录或 Key 已失效 |

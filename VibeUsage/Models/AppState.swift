@@ -8,6 +8,16 @@ enum SyncStatus: Equatable {
     case syncing
     case success
     case error(String)
+    /// The last sync was held back by the system proxy (`SyncEngine.heldByProxy`).
+    case paused(String)
+
+    /// Why the last sync did not go through.
+    var message: String? {
+        switch self {
+        case .error(let message), .paused(let message): message
+        case .idle, .syncing, .success: nil
+        }
+    }
 }
 
 enum ChartMode: String, CaseIterable {
@@ -955,8 +965,13 @@ final class AppState {
                 syncStatus = .idle
             }
         case .failure(let error):
-            syncStatus = .error(error.localizedDescription)
-            lastSyncMessage = error.localizedDescription
+            let message = error.localizedDescription
+            if case .proxyUnresolved = error {
+                syncStatus = .paused(message)
+            } else {
+                syncStatus = .error(message)
+            }
+            lastSyncMessage = message
         }
     }
 

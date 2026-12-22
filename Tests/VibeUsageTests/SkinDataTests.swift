@@ -316,6 +316,12 @@ struct SkinDataTests {
             #expect(!json.contains(sentinel), "\(sentinel)")
         }
         #expect(data.sync.state == .failed && data.quota.first?.read.reason == .egressRegionUnsupported)
+        // A sync held back by the system proxy stays `failed`; the read names its pause.
+        state.syncStatus = .paused("系统代理没响应，已暂停同步")
+        state.rateLimits[0].liveFailure = .proxyUnresolved
+        let paused = f.data(state)
+        #expect(paused.sync.state == .failed)
+        #expect(paused.quota.first?.read.state == .paused && paused.quota.first?.read.reason == .proxyUnresolved)
         #expect(data.usage.filters.models == ["***"] && data.usage.figures == .fresh)
         #expect(data.usage.options.models.map(\.name) == ["***"] && data.usage.options.models.map(\.id) == ["***"])
         #expect(data.usage.rankings.model.map(\.name) == ["***"] && data.usage.rankings.model.map(\.id) == ["***"])
@@ -653,7 +659,8 @@ enum SkinGolden {
     static let readStates: Set = ["normal", "loading", "needsLogin", "loginExpired", "readFailed", "paused",
                                   "organizationPolicy", "nonSubscriptionLogin"]
     static let reasons: Set = [
-        "egressRegionUnsupported", "egressUnconfirmed", "proxyNotDetected", "proxyUnsupported", "vendorTrafficDisabled",
+        "egressRegionUnsupported", "egressUnconfirmed", "proxyNotDetected", "proxyUnsupported", "proxyUnresolved",
+        "vendorTrafficDisabled",
         "signInRequired", "signInExpired", "credentialsUnreadable", "programNotFound", "programOutdated",
         "runtimeMissing", "timedOut", "unreachable", "readFailed", "limitReached", "noWindow", "notEntitled",
         "notSubscriptionLogin", "periodEnded", "noLocalRecord", "notRead", "notInstalled", "noData",

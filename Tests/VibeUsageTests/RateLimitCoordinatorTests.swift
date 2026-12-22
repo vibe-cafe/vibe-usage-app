@@ -1424,6 +1424,113 @@ struct RateLimitCoordinatorTests {
         #expect(grok?.liveFailure == .cliNoResult)
     }
 
+    /// A system proxy that cannot be read (#317) pauses like the other network
+    /// reasons: no retry on an empty card, older numbers kept with the pause.
+    @Test @MainActor
+    func anUnresolvedProxyPausesAndKeepsNumbers() async {
+        let unresolved = SystemProxy.Unresolved(underlying: URLError(.cannotConnectToHost))
+        let native: [ProviderRateLimit.Provider] = [.codex, .claudeCode, .opencodeGo]
+        let cli: [ProviderRateLimit.Provider] = [.kimiCode, .cursor, .antigravity]
+        func reading(_ provider: ProviderRateLimit.Provider) -> ProviderRateLimit {
+            ProviderRateLimit(provider: provider, sevenDay: RateLimitWindow(utilization: 40), status: .ok,
+                              fetchedAt: Date(timeIntervalSince1970: 100), source: .live)
+        }
+        for numbers in [false, true] {
+            let (appState, suite) = selectedAppState(native + cli)
+            defer { TestPreferences.remove(suite) }
+            appState.rateLimits = numbers ? (native + cli).map(reading) : []
+            let calls = Calls()
+            let coordinator = RateLimitCoordinator(
+                appState: appState,
+                fetchCodexLive: { throw CodexUsageAPI.FetchError.transport(unresolved) },
+                loadCodexCache: { nil },
+                readCodexFallback: { ProviderRateLimit(provider: .codex, status: .noData) },
+                claudeNonessentialTrafficDisabled: { false },
+                fetchClaudeLive: { throw unresolved },
+                loadClaudeCache: { nil },
+                loadClaudeSignedInAccount: { nil },
+                fetchOpenCodeGoLive: { throw OpenCodeGoUsageAPI.FetchError.transport(unresolved) },
+                fetchCLIQuotas: { _, _, _ in _ = calls.next(); throw unresolved }
+            )
+            await coordinator.refreshCodex()
+            await coordinator.refreshClaude()
+            await coordinator.refreshOpenCodeGo()
+            await coordinator.refreshCLIProviders(cli)
+            for provider in native + cli {
+                let card = appState.rateLimits.first { $0.provider == provider }
+                #expect(card?.status == (numbers ? .ok : .noData), "\(provider)")
+                #expect(card?.sevenDay == (numbers ? reading(provider).sevenDay : nil), "\(provider)")
+                #expect(card?.liveFailure == .proxyUnresolved, "\(provider)")
+                #expect(appState.quotaTabShowsWarning(provider), "\(provider)")
+            }
+            // Read again at the normal interval, unlike an egress pause.
+            await coordinator.refreshCLIProvidersIfNeeded(cli)
+            #expect(calls.count == 1)
+        }
+    }
+
+    /// A product's own answer from the CLI, without a route: the numbers on the
+    /// card stay, except where the CLI alone decides whose numbers they are.
+    @Test @MainActor
+    func aProductPausedByTheCLIKeepsItsNumbersUnlessTheyMayBeAnotherAccounts() async {
+        let (appState, suite) = selectedAppState([.kimiCode, .cursor])
+        defer { TestPreferences.remove(suite) }
+        appState.rateLimits = [ProviderRateLimit.Provider.kimiCode, .cursor].map {
+            ProviderRateLimit(provider: $0, meters: [RateLimitMeter(id: "m", label: "7d", window: RateLimitWindow(utilization: 40))],
+                              status: .ok, fetchedAt: Date(timeIntervalSince1970: 100), source: .live)
+        }
+        let coordinator = RateLimitCoordinator(appState: appState, fetchCLIQuotas: { providers, _, _ in
+            providers.map { ProviderRateLimit(provider: $0, status: .noData, fetchedAt: Date(), liveFailure: .proxyUnresolved) }
+        })
+        await coordinator.refreshCLIProviders([.kimiCode, .cursor])
+        let kimi = appState.rateLimits.first { $0.provider == .kimiCode }
+        let cursor = appState.rateLimits.first { $0.provider == .cursor }
+        #expect(kimi?.status == .ok && kimi?.meters.count == 1 && kimi?.liveFailure == .proxyUnresolved)
+        #expect(cursor?.status == .noData && cursor?.meters.isEmpty == true && cursor?.liveFailure == .proxyUnresolved)
+    }
+
+    /// Grok's period ended while the system proxy cannot be read: the last
+    /// period's numbers go, and the card, its panel twin and Settings all name
+    /// the pause.
+    @Test @MainActor
+    func anEndedPeriodDropsTheOldNumbersWhileTheProxyIsUnresolved() async throws {
+        let (appState, suite) = selectedAppState([.grok])
+        defer { TestPreferences.remove(suite) }
+        let now = Date()
+        appState.rateLimits = [ProviderRateLimit(
+            provider: .grok,
+            meters: [RateLimitMeter(id: "subscription-credits", label: "7d", window: RateLimitWindow(
+                utilization: 80, resetsAt: now.addingTimeInterval(-60), windowDuration: 604_800))],
+            status: .ok, fetchedAt: now.addingTimeInterval(-3_600), source: .live
+        )]
+        // The CLI's answer for Grok (`src/quotas/providers/grok.js`).
+        let answer = #"""
+        {"schemaVersion":1,"products":[{"id":"grok","status":"no_data","meters":[],"emptyReason":"periodEnded",
+        "failureReason":"programNoAnswer","message":"Grok billing status is not available yet",
+        "fetchedAt":"2026-12-22T00:00:00Z","dataAsOf":"2026-12-21T00:00:00Z","source":"local"}]}
+        """#
+        let closed = SystemProxy.proxyVariables(
+            routes: SystemProxy.cliHosts.map { (host: $0, route: .unresolved) },
+            base: [:], allowSOCKS: true, nodeSwitch: true
+        )
+        let coordinator = RateLimitCoordinator(appState: appState, fetchCLIQuotas: { providers, _, region in
+            try QuotaCLIBridge.results(
+                of: .init(stdout: answer, stderr: "", exitCode: 0, timedOut: false),
+                environment: closed, providers: providers, zCodeRegion: region, registryHost: ""
+            )
+        })
+        await coordinator.refreshCLIProviders([.grok])
+        let card = try #require(appState.rateLimits.first { $0.provider == .grok })
+        #expect(card.status == .noData && card.meters.isEmpty && card.liveFailure == .proxyUnresolved)
+        #expect(RateLimitCardView.emptyStateText(for: card, isDetected: true) == "系统代理没响应，已暂停读取")
+        let panel = try #require(QuotaPanelDisplay(snapshots: [card], enabled: [.grok], selected: nil, now: now).detail)
+        #expect(panel.readState == .paused && panel.rows.isEmpty)
+        #expect(SettingsQuotaStatus.status(
+            for: QuotaProduct(provider: .grok, availability: .ready, isDetected: true),
+            zCodeKeyConfigured: false, warningSnapshot: card
+        ).text == "已暂停")
+    }
+
     // MARK: - A later success clears the reason (#60 review)
 
     @Test @MainActor
