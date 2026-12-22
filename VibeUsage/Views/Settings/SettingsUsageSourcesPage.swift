@@ -14,7 +14,7 @@ struct SettingsUsageSourcesPage: View {
                 if case .loaded(let sources) = model.usageSourcesState {
                     let detectedCount = sources.filter(\.detected).count
                     SettingsNumberText.text(
-                        "\(detectedCount) / \(sources.count) 已检测",
+                        "\(detectedCount) / \(sources.count) 已检测到",
                         font: theme.isModern ? theme.caption : theme.body,
                         numberFont: theme.numberFont?(.regular)
                     )
@@ -141,7 +141,7 @@ private struct UsageSourcesTableHeader: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             Text("ID")
                 .frame(width: UsageSourceRow.idWidth(theme), alignment: .leading)
-            Text("状态")
+            Text("本机数据")
                 .frame(width: UsageSourceRow.statusWidth(theme), alignment: .leading)
         }
         .font(theme.caption)
@@ -190,7 +190,7 @@ struct UsageSourceRow: View {
 
             HStack(spacing: 7) {
                 SettingsStatusDot(kind: source.detected ? .ok : .none, dimmed: !source.detected)
-                Text(source.detected ? "已检测" : "未检测到")
+                Text(source.detected ? "已检测到" : "未检测到")
                     .font(theme.status)
                     .foregroundStyle(source.detected && !theme.isModern ? theme.text : theme.secondaryText)
                     .lineLimit(1)

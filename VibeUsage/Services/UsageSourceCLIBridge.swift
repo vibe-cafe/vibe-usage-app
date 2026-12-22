@@ -41,7 +41,7 @@ enum UsageSourceCLIBridge {
             case .runtimeMissing:
                 return RuntimeDetector.unavailableMessage
             case .cliOutdated:
-                return "CLI 版本较旧，联网后点重新检测更新"
+                return "CLI 版本较旧，点「重新检测」更新"
             case .unsupportedSchema(let received):
                 return "本地来源协议版本不兼容（收到 \(received)，需要 \(schemaVersion)）"
             case .timedOut:

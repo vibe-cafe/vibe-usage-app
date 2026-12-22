@@ -69,7 +69,7 @@ struct UsageSourceCLIBridgeTests {
             throw CLIBridge.CLIError.processFailure("Unknown command: source\nRun `vibe-usage help` to see available commands.")
         }
         #expect(outdated == .failure(.cliOutdated))
-        #expect(UsageSourceCLIBridge.LoadFailure.cliOutdated.displayText == "CLI 版本较旧，联网后点重新检测更新")
+        #expect(UsageSourceCLIBridge.LoadFailure.cliOutdated.displayText == "CLI 版本较旧，点「重新检测」更新")
 
         let secretFailure = await UsageSourceCLIBridge.discover { _ in
             throw CLIBridge.CLIError.processFailure("Error reading /Users/private-user/.secret-path")
