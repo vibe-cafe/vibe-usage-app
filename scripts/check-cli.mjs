@@ -89,8 +89,14 @@ export function verifyPackage(packageRoot, specifier = releasePackage()) {
     const quota = invoke(['quota', 'fetch', ...products.flatMap(id => ['--product', id]), '--json']);
     assert.equal(quota.schemaVersion, 1, 'Unsupported quota fetch schema');
     assert.deepEqual(quota.products.map(product => product.id), products);
-    assert.deepEqual(quota.products.map(product => product.status),
-      ['missing_credentials', 'missing_credentials', 'no_data', 'missing_credentials', 'missing_credentials']);
+    // Antigravity's desktop app is looked for in /Applications, outside these
+    // disposable directories: not installed on this Mac is missing_credentials,
+    // installed but never used under this HOME is no_data.
+    const statuses = quota.products.map(product => product.status);
+    assert.deepEqual(statuses.slice(0, -1),
+      ['missing_credentials', 'missing_credentials', 'no_data', 'missing_credentials']);
+    assert.ok(['missing_credentials', 'no_data'].includes(statuses.at(-1)),
+      `Unexpected Antigravity status: ${statuses.at(-1)}`);
     for (const product of quota.products) {
       assert.deepEqual(product.meters, []);
       assert.ok(Number.isFinite(Date.parse(product.fetchedAt)), 'Missing quota timestamp');
