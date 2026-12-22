@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The Settings window: a sidebar of six pages, the chosen page on the
+/// The Settings window: a sidebar of seven pages, the chosen page on the
 /// right. The window starts at 700 × 460. Each page
 /// scrolls on its own when it is taller than the window; the sidebar never
 /// moves. The Settings theme selects classic (168 pt sidebar) or modern
@@ -70,6 +70,7 @@ struct SettingsWindowContent: View {
         case .general: SettingsGeneralPage()
         case .appearance: SettingsAppearancePage()
         case .quotas: SettingsQuotaPage()
+        case .sources: SettingsUsageSourcesPage()
         case .sync: SettingsSyncPage()
         case .directories: SettingsDirectoriesPage()
         case .about: SettingsAboutPage()

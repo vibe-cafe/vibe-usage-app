@@ -3,11 +3,12 @@ import ServiceManagement
 
 // MARK: - Pages and navigation
 
-/// The six sidebar pages, in display order.
+/// The seven sidebar pages, in display order.
 enum SettingsPage: String, CaseIterable, Identifiable {
     case general
     case appearance
     case quotas
+    case sources
     case sync
     case directories
     case about
@@ -19,6 +20,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .general: "通用"
         case .appearance: "外观"
         case .quotas: "订阅配额"
+        case .sources: "用量来源"
         case .sync: "数据同步"
         case .directories: "数据目录"
         case .about: "关于"
@@ -30,6 +32,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .general: "menubar.rectangle"
         case .appearance: "circle.lefthalf.filled"
         case .quotas: "gauge.open.with.lines.needle.33percent"
+        case .sources: "chart.bar"
         case .sync: "arrow.2.circlepath"
         case .directories: "folder"
         case .about: "info.circle"
@@ -262,7 +265,7 @@ enum CodexHomeDraft {
 
 // MARK: - Window state and actions
 
-/// Everything the five pages edit, kept per window so switching pages never
+/// Everything the settings pages edit, kept per window so switching pages never
 /// drops an in-flight re-link, a half-typed key or a save result. A new
 /// window starts from a fresh model, reloaded from disk like the old page did
 /// on appear.
@@ -278,6 +281,7 @@ final class SettingsModel {
     /// as the panel's. A link reloads the key line.
     @ObservationIgnored private(set) lazy var relink: DeviceLinkFlow = appState.makeDeviceLink { [weak self] in
         self?.load()
+        self?.refreshUsageSourcesIfVisited()
     }
     var isRelinking: Bool { relink.isRunning }
     var relinkUserCode: String? { relink.userCode }
@@ -286,7 +290,28 @@ final class SettingsModel {
     // 通用
     var autoStartEnabled = false
 
+    // 用量来源
+    enum UsageSourcesState: Equatable, Sendable {
+        case idle
+        case loading
+        case loaded([UsageSourceCLIBridge.Source])
+        case failed(UsageSourceCLIBridge.LoadFailure)
+    }
+    var usageSourcesState: UsageSourcesState = .idle
+    var isDiscoveringUsageSources = false
+    @ObservationIgnored private var usageSourcesGeneration = 0
+    @ObservationIgnored private let discoverUsageSourcesImpl: @Sendable () async -> Result<[UsageSourceCLIBridge.Source], UsageSourceCLIBridge.LoadFailure>
+
     // 数据目录
+    /// Tests can open Settings and change directories without a real config or CLI.
+    struct ConfigAccess {
+        var load: () -> VibeUsageConfig? = ConfigManager.load
+        var roots = CLIBridge.configRoots
+        var set = CLIBridge.configSet
+        var addRoot = CLIBridge.configAddRoot
+        var removeRoot = CLIBridge.configRemoveRoot
+    }
+    private let configAccess: ConfigAccess
     var codexExtraHome = ""
     private(set) var savedCodexExtraHome = ""
     var isSavingCodexHome = false
@@ -317,12 +342,20 @@ final class SettingsModel {
         ("antigravity", "Antigravity / AGY", .antigravity),
     ]
 
-    init(appState: AppState) {
+    init(
+        appState: AppState,
+        configAccess: ConfigAccess = .init(),
+        discoverUsageSources: @escaping @Sendable () async -> Result<[UsageSourceCLIBridge.Source], UsageSourceCLIBridge.LoadFailure> = {
+            await UsageSourceCLIBridge.discover()
+        }
+    ) {
         self.appState = appState
+        self.configAccess = configAccess
+        self.discoverUsageSourcesImpl = discoverUsageSources
     }
 
     func load() {
-        let config = ConfigManager.load()
+        let config = configAccess.load()
         codexExtraHome = config?.codexExtraHome ?? ""
         hasAPIKey = config?.apiKey != nil
         apiKeyDisplay = config?.apiKey.map(Self.maskedKey) ?? "未配置"
@@ -351,6 +384,41 @@ final class SettingsModel {
         }
     }
 
+    // MARK: 用量来源
+
+    func loadUsageSourcesIfNeeded() async {
+        guard case .idle = usageSourcesState else { return }
+        await rediscoverUsageSources()
+    }
+
+    private func refreshUsageSourcesIfVisited() {
+        // Even an in-flight first read may have seen the previous directories.
+        if case .idle = usageSourcesState { return }
+        Task { await rediscoverUsageSources() }
+    }
+
+    func rediscoverUsageSources() async {
+        usageSourcesGeneration &+= 1
+        let generation = usageSourcesGeneration
+        isDiscoveringUsageSources = true
+        if case .loaded = usageSourcesState {
+            // Keep the current list on screen while refreshing.
+        } else {
+            usageSourcesState = .loading
+        }
+        let result = await discoverUsageSourcesImpl()
+        guard generation == usageSourcesGeneration else { return }
+        isDiscoveringUsageSources = false
+        switch result {
+        case .success(let sources):
+            // Counts and ForEach must use the same first row for each ID.
+            var seen = Set<String>()
+            usageSourcesState = .loaded(sources.filter { seen.insert($0.id).inserted })
+        case .failure(let failure):
+            usageSourcesState = .failed(failure)
+        }
+    }
+
     // MARK: 数据同步
 
     func startRelink() {
@@ -376,6 +444,7 @@ final class SettingsModel {
         appState.applyConfig(nil)
         apiKeyDisplay = "未配置"
         hasAPIKey = false
+        refreshUsageSourcesIfVisited()
     }
 
     // MARK: 数据目录
@@ -411,10 +480,11 @@ final class SettingsModel {
 
         let value = CodexHomeDraft.trimmed(codexExtraHome)
         do {
-            try await CLIBridge.configSet(key: "codexExtraHome", value: value)
+            try await configAccess.set("codexExtraHome", value)
             codexExtraHome = value
             savedCodexExtraHome = value
             codexHomeMessage = value.isEmpty ? "已移除额外目录" : "已保存，正在同步"
+            refreshUsageSourcesIfVisited()
             await appState.triggerSync()
         } catch {
             codexHomeError = error.localizedDescription
@@ -442,20 +512,21 @@ final class SettingsModel {
 
     func loadExtraRoots() async {
         do {
-            extraRoots = try await CLIBridge.configRoots()
+            extraRoots = try await configAccess.roots()
             extraRootsError = nil
         } catch {
             extraRootsError = error.localizedDescription
         }
     }
 
-    private func addExtraRoot(source: String, path: String) async {
+    func addExtraRoot(source: String, path: String) async {
         editingExtraRoots = true
         extraRootsError = nil
         defer { editingExtraRoots = false }
         do {
-            try await CLIBridge.configAddRoot(source: source, path: path)
-            extraRoots = try await CLIBridge.configRoots()
+            try await configAccess.addRoot(source, path)
+            extraRoots = try await configAccess.roots()
+            refreshUsageSourcesIfVisited()
             await appState.triggerSync()
         } catch {
             extraRootsError = error.localizedDescription
@@ -467,8 +538,9 @@ final class SettingsModel {
         extraRootsError = nil
         defer { editingExtraRoots = false }
         do {
-            try await CLIBridge.configRemoveRoot(source: source, path: path)
-            extraRoots = try await CLIBridge.configRoots()
+            try await configAccess.removeRoot(source, path)
+            extraRoots = try await configAccess.roots()
+            refreshUsageSourcesIfVisited()
             await appState.triggerSync()
         } catch {
             extraRootsError = error.localizedDescription

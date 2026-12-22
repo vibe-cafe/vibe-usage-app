@@ -75,4 +75,24 @@ final class CLIBridgeTests: XCTestCase {
         let grokStatus = snapshots.first(where: { $0.provider == .grok })?.status
         XCTAssertTrue(grokStatus == .ok || grokStatus == .noData || grokStatus == .retryableError)
     }
+
+    func testUsageSourceDiscoveryAgainstLocalCLI() async throws {
+        guard ProcessInfo.processInfo.environment["VIBE_USAGE_CLI_PACKAGE"] != nil else {
+            throw XCTSkip("需要本地 CLI 路径")
+        }
+
+        let result = await UsageSourceCLIBridge.discover()
+        switch result {
+        case .success(let sources):
+            XCTAssertGreaterThanOrEqual(sources.count, 36)
+            XCTAssertTrue(sources.contains(where: { $0.id == "kilo" && $0.name == "Kilo" }))
+            XCTAssertTrue(sources.contains(where: { $0.id == "mcode" && $0.name == "MiniMax Code" }))
+            XCTAssertEqual(
+                sources.first(where: { $0.id == "cindy" })?.mergedInto,
+                ["codex", "pi-coding-agent"]
+            )
+        case .failure(let failure):
+            XCTFail("Expected local CLI source discovery to succeed, got \(failure)")
+        }
+    }
 }

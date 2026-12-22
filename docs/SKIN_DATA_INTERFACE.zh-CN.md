@@ -65,7 +65,7 @@ App 只认面板里当前这个页面的主框架发来的调用，参数在 App
 | `setFilters` | `{ tools, models, terminals }`，每项是字符串数组，可以只给其中几项 | 设置筛选，值取 `usage.options` 里的 `id`（或当前已生效的值）：工具是来源 id，模型是显示名，终端是电脑名；被打码的 `id` 选中打码后相同的全部模型。没给的项保持不变，空数组表示不筛。有一个值不认识，整次返回 `invalidArgs`，什么都不改。和当前相同就什么都不做。菜单栏不跟筛选变 |
 | `syncUsage` | 不传，或 `{}` | 同步用量，和面板底栏的「同步用量」一样。没链接账号时返回 `unavailable` |
 | `refreshQuotas` | 不传或 `{}`：全部已开启的订阅；`{ provider: "codex" }`：一个订阅，值见 `quota[].provider` | 刷新额度，和面板上的「刷新额度」一样。涉及的订阅有一个正在读，整次返回 `cooldown`；没开启任何订阅、或这个订阅没开启时返回 `unavailable` |
-| `openSettings` | 不传；或 `{ page: "general" }`，`page` 也可以是 `"appearance"`、`"skins"`、`"quotas"`、`"sync"`、`"directories"`、`"about"` | 打开设置窗口的这一页。`"appearance"` 打开外观页，`"skins"` 打开外观页并选中「自定义皮肤」。不传时和面板的「设置」一样，窗口已开着就停在当前页。没链接账号时，`{ page: "sync" }` 就是去链接 |
+| `openSettings` | 不传或传 `{ page: "general" }`，`page` 也可以是 `"appearance"`、`"skins"`、`"quotas"`、`"sources"`、`"sync"`、`"directories"`、`"about"` | 打开设置窗口的这一页。`"appearance"` 打开外观页，`"skins"` 打开外观页并选中「自定义皮肤」，`"sources"` 打开「用量来源」。不传时和面板的「设置」一样，窗口已开着就停在当前页。没链接账号时，`{ page: "sync" }` 就是去链接 |
 | `checkForUpdates` | 不传，或 `{}` | App 已发现新版本（`app.updateAvailable`）时，打开 Sparkle 自己的更新窗口；没有时返回 `unavailable` |
 | `quit` | 不传，或 `{}` | 退出 App |
 

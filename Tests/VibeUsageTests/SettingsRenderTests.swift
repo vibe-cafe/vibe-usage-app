@@ -52,7 +52,7 @@ struct SettingsRenderTests {
         try await check(firstLight: true, secondLight: false)
     }
 
-    /// The fifteen light design sheets, plus the lifted quota row. Both user
+    /// The light design sheets, plus the lifted quota row. Both user
     /// channels and both base panel styles use the production theme selection.
     @Test(.enabled(if: lightDirectory != nil))
     func renderLightSettings() async throws {
@@ -73,6 +73,7 @@ struct SettingsRenderTests {
             ("订阅配额-各种状态", "quotas-status", 520),
             ("订阅配额-展开Cursor", "quotas-cursor", 560),
             ("订阅配额-下拉菜单", "quotas-menu", 620),
+            ("用量来源", "sources", 560),
             ("数据同步", "sync", 460),
             ("数据同步-出错", "sync-error", 460),
             ("数据目录", "directories-roots", 520),
@@ -185,6 +186,71 @@ struct SettingsRenderTests {
             }
         }
         try await host.settle()
+    }
+
+    @Test(arguments: [false, true])
+    func usageSourcesLoadOnlyOnFirstVisit(opensDirectly: Bool) async throws {
+        let fixture = try SettingsRenderFixture(
+            style: .modern, state: .init(name: "first-visit", page: .general), updatesEnabled: false
+        )
+        defer { fixture.cleanUp() }
+        actor Probe {
+            var calls = 0
+            func discover() -> Result<[UsageSourceCLIBridge.Source], UsageSourceCLIBridge.LoadFailure> {
+                calls += 1
+                return calls == 1 ? .failure(.timedOut) : .success([])
+            }
+        }
+        let probe = Probe()
+        let model = SettingsModel(appState: fixture.appState, configAccess: .init(
+            load: { nil }, roots: { ["codex": ["/fixture"]] }
+        )) { await probe.discover() }
+        let navigation = fixture.navigation
+        if opensDirectly { navigation.open(.page(.sources), zCodeKeyConfigured: false) }
+        let view = SettingsView()
+            .environment(fixture.appState)
+            .environment(navigation)
+            .environment(model)
+            .environmentObject(fixture.updater)
+            .environment(\.settingsStaticPreview, true)
+        let host = OffscreenHost(view, size: SettingsTheme.windowSize)
+        try await host.settle()
+        try await waitForDashboard { model.extraRoots["codex"] == ["/fixture"] }
+        if !opensDirectly {
+            #expect(await probe.calls == 0)
+            navigation.page = .sources
+            try await host.settle()
+        }
+        try await waitForDashboard { model.usageSourcesState == .failed(.timedOut) }
+        navigation.page = .general
+        try await host.settle()
+        navigation.page = .sources
+        try await host.settle()
+        #expect(await probe.calls == 1)
+        await model.rediscoverUsageSources()
+        #expect(model.usageSourcesState == .loaded([]))
+        #expect(await probe.calls == 2)
+    }
+
+    @Test
+    func duplicateSourceIDsKeepTheFirstRowAndRender() async throws {
+        let fixture = try SettingsRenderFixture(
+            style: .modern, state: .init(name: "duplicate-ids", page: .sources), updatesEnabled: false
+        )
+        defer { fixture.cleanUp() }
+        let first = UsageSourceCLIBridge.Source(id: "codex", name: "First", detected: false)
+        let duplicate = UsageSourceCLIBridge.Source(id: "codex", name: "Duplicate", detected: true)
+        let merged = UsageSourceCLIBridge.Source(id: "cindy", name: "Cindy", detected: true, mergedInto: ["codex"])
+        let rows = [first, duplicate, merged]
+        let model = SettingsModel(appState: fixture.appState) { .success(rows) }
+        await model.rediscoverUsageSources()
+        #expect(model.usageSourcesState == .loaded([first, merged]))
+
+        // Exercise the table's name lookup even when a fixture bypasses model filtering.
+        fixture.model.usageSourcesState = .loaded(rows)
+        let host = OffscreenHost(fixture.window, size: SettingsTheme.windowSize)
+        try await host.settle()
+        #expect(try !host.png(scale: 1).isEmpty)
     }
 
     @Test(arguments: [false, true])
@@ -557,6 +623,11 @@ struct SettingsRenderState: Sendable {
               zCodeKey: true),
         .init(name: "quotas-status", page: .quotas, height: 560,
               selected: [.claudeCode, .codex, .cursor, .grok, .antigravity, .kimiCode], warnings: true),
+        // 用量来源 (#282)
+        .init(name: "sources", page: .sources, height: 560),
+        .init(name: "sources-outdated", page: .sources) { model, _ in
+            model.usageSourcesState = .failed(.cliOutdated)
+        },
         // 数据同步 (138c, 141)
         .init(name: "sync", page: .sync) { model, appState in
             Self.linked(model, appState)
@@ -731,7 +802,10 @@ final class SettingsRenderFixture {
         navigation = SettingsNavigation()
         navigation.page = state.page
         navigation.expandedProviders = state.expanded
-        model = SettingsModel(appState: appState)
+        model = SettingsModel(appState: appState) {
+            .success(Self.sampleUsageSources)
+        }
+        model.usageSourcesState = .loaded(Self.sampleUsageSources)
         model.apiKeyDisplay = "未配置"
         if state.skins != nil {
             let library = SkinLibrary(root: skinRoot.appending(path: "Library"),
@@ -821,6 +895,24 @@ final class SettingsRenderFixture {
         TestPreferences.remove(suite)
         try? FileManager.default.removeItem(at: skinRoot)
     }
+
+    nonisolated private static let sampleUsageSources: [UsageSourceCLIBridge.Source] = [
+        .init(id: "claude-code", name: "Claude Code", detected: true),
+        .init(id: "codex", name: "Codex CLI", detected: true),
+        .init(id: "cursor", name: "Cursor", detected: true),
+        .init(id: "grok", name: "Grok", detected: true),
+        .init(id: "kilo", name: "Kilo", detected: true),
+        .init(id: "mcode", name: "MiniMax Code", detected: true),
+        .init(id: "qwen-code", name: "Qwen Code", detected: true),
+        .init(id: "dsh", name: "DeepSeek Harness", detected: true),
+        .init(id: "workbuddy", name: "WorkBuddy", detected: true),
+        .init(id: "alma", name: "Alma", detected: false),
+        .init(id: "cindy", name: "Cindy", detected: false, mergedInto: ["codex", "pi-coding-agent"]),
+        .init(id: "cline", name: "Cline", detected: false),
+        .init(id: "hermes", name: "Hermes", detected: false),
+        .init(id: "omp", name: "Oh My Pi", detected: false),
+        .init(id: "pi-coding-agent", name: "pi", detected: false),
+    ]
 
     private static let warnings: [ProviderRateLimit] = [
         ProviderRateLimit(provider: .codex, status: .unauthorized, fetchedAt: Date()),
