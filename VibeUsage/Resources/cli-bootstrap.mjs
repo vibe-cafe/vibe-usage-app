@@ -47,6 +47,7 @@
  * the maintainer on 2026-12-16 and 2026-12-22).
  */
 import { createHash } from 'node:crypto';
+import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
@@ -499,6 +500,36 @@ function proxyRequest(target, proxy, ms) {
   });
 }
 
+/**
+ * `fetch`, closing the connections it opened if it fails. On a timeout Node's
+ * `fetch` drops the request but not the CONNECT it sent for it: behind a proxy
+ * that never answers, that connection would keep this process alive for five
+ * minutes, long after the CLI is done (vibe-usage-windows#214). It is closed
+ * with an error because after a plain close Node 22.23 and 24.5 ask the proxy
+ * again for the request already given up. Nothing else in this process
+ * connects during the call, so only its own connections are closed; Bun
+ * reports none here and closes them itself.
+ */
+async function fetchOrClose(url, init) {
+  const open = new Set();
+  const opened = ({ socket }) => {
+    open.add(socket);
+    socket.once('close', () => open.delete(socket));
+  };
+  subscribe('net.client.socket', opened);
+  try {
+    return await fetch(url, init);
+  } catch (err) {
+    for (const socket of open) {
+      socket.on('error', () => {});
+      socket.destroy(new Error('the launcher gave up on this request'));
+    }
+    throw err;
+  } finally {
+    unsubscribe('net.client.socket', opened);
+  }
+}
+
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const MAX_REDIRECTS = 3;
 
@@ -519,7 +550,7 @@ async function routedGet(url, timeoutMs) {
       response = new Response([204, 205, 304].includes(status) ? null : body, { status });
       location = headers.location;
     } else {
-      response = await fetch(target, { redirect: 'manual', signal: AbortSignal.timeout(left) });
+      response = await fetchOrClose(target, { redirect: 'manual', signal: AbortSignal.timeout(left) });
       location = response.headers.get('location');
     }
     if (!REDIRECTS.has(response.status) || !location) return response;
@@ -537,7 +568,7 @@ async function routedGet(url, timeoutMs) {
  */
 async function get(url, timeoutMs) {
   if (!['https:', 'http:'].some(protocol => leftToLauncher(proxyValue(protocol)))) {
-    return fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    return fetchOrClose(url, { signal: AbortSignal.timeout(timeoutMs) });
   }
   try {
     return await routedGet(url, timeoutMs);
