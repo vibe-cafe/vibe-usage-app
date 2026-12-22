@@ -1100,6 +1100,27 @@ struct RateLimitCoordinatorTests {
             == .sessionWithoutPlanLimits)
     }
 
+    /// #291: a signed-out Claude Code says where to sign in, keeping no
+    /// numbers, in the words the other tools already use.
+    @Test @MainActor
+    func aSignedOutClaudeCodeSaysToSignIn() async throws {
+        let appState = AppState()
+        appState.claudeRateLimitEnabled = true
+        let coordinator = RateLimitCoordinator(
+            appState: appState,
+            claudeNonessentialTrafficDisabled: { false },
+            fetchClaudeLive: { throw ClaudeUsageProbe.ProbeError.notSignedIn },
+            loadClaudeCache: { self.claudeSnapshot(utilization: 10, dataAsOf: Date(timeIntervalSince1970: 100)) }
+        )
+
+        await coordinator.refreshClaude()
+
+        let shown = try #require(appState.rateLimits.first { $0.provider == .claudeCode })
+        #expect(shown.status == .unauthorized && shown.liveFailure == .credentialsNotFound)
+        #expect(shown.fiveHour == nil && shown.emptyReason == nil)
+        #expect(QuotaStatusText.authorizationText(for: shown) == "请先登录")
+    }
+
     /// The organization's policy forces Claude Code's nonessential traffic
     /// off, which blocks its usage read too, so the coordinator starts
     /// nothing, paints no cached numbers, and replaces an earlier reading with

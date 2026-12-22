@@ -46,6 +46,9 @@ actor SyncEngine {
         var exitCode: Int32?
         var launcherStage: SyncRecord.LauncherStage?
         var cliFallback: SyncRecord.LauncherStage?
+        /// The run failed without an answer (`unanswered`). Not recorded: it
+        /// only says whether a proxy that is down may be why (#312).
+        var gotNoAnswer = false
     }
 
     /// `outcome` is nil only when no sync actually ran (one was already in
@@ -109,7 +112,7 @@ actor SyncEngine {
     nonisolated static func outcome(for output: CLIProcessRunner.Output) -> Outcome {
         // Like the Windows app, a timeout keeps no fallback stage: the
         // timeout path does not judge what was printed before the kill.
-        if output.timedOut { return Outcome(result: .timedOut) }
+        if output.timedOut { return Outcome(result: .timedOut, gotNoAnswer: true) }
         var outcome = classify(
             stdout: output.stdout,
             stderr: CLILauncher.withoutNotice(output.stderr),
@@ -118,36 +121,47 @@ actor SyncEngine {
         if outcome.result != .launchFailed {
             outcome.cliFallback = CLILauncher.fallbackStage(in: output.stderr)
         }
+        outcome.gotNoAnswer = unanswered(output) != nil
         return outcome
     }
 
+    /// Which side gave a failed run no answer: npm for the launcher, or the
+    /// server for the CLI. For the CLI its own last failure line decides
+    /// (`✗ …`, printed right before it exits), so a rejected key, an HTTP
+    /// status, a crash or anything else is none.
+    enum Unanswered { case registry, server }
+
+    nonisolated static func unanswered(_ output: CLIProcessRunner.Output) -> Unanswered? {
+        if output.timedOut { return .server }
+        if output.exitCode == 0 { return nil }
+        if let stage = CLILauncher.failureStage(in: output.stderr) { return stage == .network ? .registry : nil }
+        let failure = output.stderr.split(whereSeparator: \.isNewline).last { $0.contains("✗") } ?? ""
+        return (unansweredMarkers + networkMarkers).contains { failure.contains($0) } ? .server : nil
+    }
+
     /// Whether a failed run got nowhere only because the `environment` it was
-    /// started with had no route (`SystemProxy.failsClosed`): the launcher to
-    /// npm, or the CLI to the server. For the CLI its own last failure line
-    /// decides (`✗ …`, printed right before it exits), so a rejected key, a
-    /// crash or anything else keeps its reason. Only the sync line changes;
-    /// the history records the run as before (`outcome`).
+    /// started with had no route (`SystemProxy.failsClosed`) to the side that
+    /// gave no answer. Only the sync line changes; the history records the run
+    /// as before (`outcome`).
     nonisolated static func heldByProxy(
         _ output: CLIProcessRunner.Output,
         environment: [String: String],
         server: String,
         registry: String
     ) -> Bool {
-        if !output.timedOut, output.exitCode == 0 { return false }
-        if !output.timedOut, let stage = CLILauncher.failureStage(in: output.stderr) {
-            return stage == .network && SystemProxy.failsClosed(environment, host: registry)
+        switch unanswered(output) {
+        case .registry: SystemProxy.failsClosed(environment, host: registry)
+        case .server: SystemProxy.failsClosed(environment, host: server)
+        case nil: false
         }
-        guard SystemProxy.failsClosed(environment, host: server) else { return false }
-        if output.timedOut { return true }
-        let failure = output.stderr.split(whereSeparator: \.isNewline).last { $0.contains("✗") } ?? ""
-        return (unansweredMarkers + networkMarkers).contains { failure.contains($0) }
     }
 
     /// Fixed parts of the CLI's failure lines for a server that gave no answer
     /// (`src/sync.js`, `src/api.js`, `src/codex-ultrafast.js`,
     /// `src/sync-history.js`), beside Node's own codes. The CLI also prints the
     /// last two after an answer it could not use (HTTP 400); a server without
-    /// a route gave none, which `heldByProxy` has settled by then.
+    /// a route gave none, which both callers check too (`heldByProxy`,
+    /// `AppState.holdSync`).
     private static let unansweredMarkers = ["暂时无法读取上传设置", "Request timed out",
                                             "Codex 本次未上传", "上传设置不可用"]
     private static let networkMarkers = ["ECONNREFUSED", "ENOTFOUND", "ETIMEDOUT", "ECONNRESET",

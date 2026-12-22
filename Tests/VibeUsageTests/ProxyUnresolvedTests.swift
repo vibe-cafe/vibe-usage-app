@@ -242,6 +242,12 @@ struct ProxyUnresolvedTests {
             activityFetcher: { _, _, _, _, _ in throw URLError(.notConnectedToInternet) },
             quotaDefaults: try #require(UserDefaults(suiteName: domain))
         )
+        // The wait for the route is `HeldSyncTests`' subject.
+        state.serverRouteIsReady = { _ in false }
+        state.routeRecoveryTiming = RouteRecovery.Timing(
+            sleep: { _ in try? await Task.sleep(for: .seconds(3_600)) }, watchProxy: { _ in {} }
+        )
+        defer { state.applyConfig(nil) }
         let failed = run("✗ 同步失败: connect ECONNREFUSED 127.0.0.1:1")
         state.runSync = { (.failure(.proxyUnresolved), SyncEngine.outcome(for: failed)) }
         await state.triggerSync()

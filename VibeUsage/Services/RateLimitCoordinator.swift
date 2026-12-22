@@ -342,6 +342,13 @@ final class RateLimitCoordinator {
                 lastClaudeLiveModels = nil
                 upsert(ProviderRateLimit(provider: .claudeCode, status: .noData,
                     fetchedAt: Date(), emptyReason: .sessionWithoutPlanLimits))
+            } else if failure == .unauthorized {
+                // No sign-in at all (#291): as above no numbers are kept, and
+                // the card says to sign in.
+                debugLog("[rate-limit] claude code is not signed in")
+                lastClaudeLiveModels = nil
+                upsert(ProviderRateLimit(provider: .claudeCode, status: .unauthorized,
+                    fetchedAt: Date(), liveFailure: reason))
             } else {
                 // No binary, offline, or the binary's own usage fetch failed.
                 // Keep whatever cache painted, now marked with the reason; with

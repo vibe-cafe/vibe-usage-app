@@ -2,8 +2,9 @@ import Foundation
 
 /// Waits for a held route to become followable again, then runs `onReady`
 /// once (#146). It runs only while something is held: started when a read or
-/// an update check was not sent because its route could not be followed
-/// (`SystemProxy.followableRoutes`), ended by `onReady` or `stop()`.
+/// an update check was not sent, or a sync failed (#312), because its route
+/// could not be followed (`SystemProxy.followableRoutes`), ended by `onReady`
+/// or `stop()`.
 ///
 /// The first check is 2 s after the start, then every 2 s for about half a
 /// minute (a proxy client starting up), then each wait doubles up to one a

@@ -156,6 +156,8 @@ struct OpenCodeGoUsageAPITests {
     func mapsFailuresToTheSharedRetryPolicy() {
         #expect(OpenCodeGoUsageAPI.FetchError.notLoggedIn.rateLimitFailure == .absent)
         #expect(OpenCodeGoUsageAPI.FetchError.signInExpired.rateLimitFailure == .absent)
+        #expect(OpenCodeGoUsageAPI.FetchError.loginUnreadable.rateLimitFailure == .transient)
+        #expect(OpenCodeGoUsageAPI.FetchError.loginUnreadable.liveFailure == .credentialsUnreadable)
         #expect(OpenCodeGoUsageAPI.FetchError.notLoggedIn.liveFailure == .credentialsNotFound)
         #expect(OpenCodeGoUsageAPI.FetchError.signInExpired.liveFailure == .credentialsExpired)
         #expect(OpenCodeGoUsageAPI.FetchError.unauthorized.liveFailure == .credentialsRejected)
@@ -395,21 +397,67 @@ extension OpenCodeGoUsageAPITests {
             ("opencode-go", "not json", 1),
         ], authJSON: #"{"opencode":{"type":"api","key":"   "}}"#)
         let empty = try temporaryDirectory()
-        let foreign = try temporaryDirectory()
-        try Data("not a sqlite database".utf8).write(to: foreign.appendingPathComponent("opencode.db"))
-        defer { [unusable, empty, foreign].forEach { try? FileManager.default.removeItem(at: $0) } }
+        defer { [unusable, empty].forEach { try? FileManager.default.removeItem(at: $0) } }
         #expect(lookup(unusable) == .missing)
         #expect(lookup(empty) == .missing)
-        #expect(lookup(foreign) == .missing)
     }
 
-    /// An unreadable database cannot hide a perfectly good 1.x login.
+    private static let previousLogin =
+        #"{"opencode-go":{"type":"api","key":"sk-previous"},"opencode":{"type":"api","key":"sk-previous"}}"#
+    private static let legacyImport = "20260805200742_import_legacy_credentials"
+
+    private func withDatabase(in root: URL, _ sql: String, whileOpen body: () throws -> Void = {}) throws {
+        var handle: OpaquePointer?
+        guard sqlite3_open(root.appendingPathComponent("opencode.db").path, &handle) == SQLITE_OK, let handle else {
+            throw NSError(domain: "sqlite", code: 1)
+        }
+        defer { sqlite3_close(handle) }
+        try exec(handle, sql)
+        try body()
+    }
+
+    /// 2.x leaves the imported auth.json behind: after signing out or
+    /// switching accounts it holds the previous login, and a database that
+    /// cannot be read cannot say whether that happened (vibe-usage#278, the
+    /// CLI's cases).
     @Test
-    func fallsBackToAuthJSONWhenTheDatabaseIsUnreadable() throws {
-        let root = try temporaryDirectory()
+    func neverUsesAuthJSONWhenTheDatabaseCannotBeRead() throws {
+        let broken = try store(authJSON: Self.previousLogin)
+        try Data("not a sqlite database".utf8).write(to: broken.appendingPathComponent("opencode.db"))
+        // The credential table reads, but whether auth.json was imported does not.
+        let migrations = try store(authJSON: Self.previousLogin)
+        try createCredentialDatabase(at: migrations.appendingPathComponent("opencode.db"), rows: [])
+        try withDatabase(in: migrations, "CREATE VIEW migration AS SELECT json_extract('not json', '$') AS id;")
+        // 2.x with a credential table this version does not know.
+        let unknown = try store(authJSON: Self.previousLogin)
+        try createCredentialDatabase(at: unknown.appendingPathComponent("opencode.db"), rows: [])
+        try addMigrations([Self.legacyImport], to: unknown)
+        try withDatabase(in: unknown, "ALTER TABLE credential RENAME COLUMN integration_id TO other_id;")
+        defer { [broken, migrations, unknown].forEach { try? FileManager.default.removeItem(at: $0) } }
+        #expect(lookup(broken) == .unreadable)
+        #expect(lookup(migrations) == .unreadable)
+        #expect(lookup(unknown) == .unreadable)
+    }
+
+    @Test
+    func neverUsesAuthJSONWhileAnotherProcessLocksTheDatabase() throws {
+        let root = try store(authJSON: Self.previousLogin)
         defer { try? FileManager.default.removeItem(at: root) }
-        try Data("not a sqlite database".utf8).write(to: root.appendingPathComponent("opencode.db"))
-        try Data(#"{"opencode":{"type":"api","key":"sk-auth-file"}}"#.utf8).write(to: root.appendingPathComponent("auth.json"))
-        #expect(lookup(root) == key("sk-auth-file"))
+        try createCredentialDatabase(at: root.appendingPathComponent("opencode.db"), rows: [])
+        try addMigrations([Self.legacyImport], to: root)
+        try withDatabase(in: root, "BEGIN EXCLUSIVE;") {
+            #expect(lookup(root) == .unreadable)
+        }
+        // Read again once it is free: this login was removed in OpenCode 2.x.
+        #expect(lookup(root) == .missing)
+    }
+
+    /// 1.x: a database that reads, with neither the table nor the import.
+    @Test
+    func stillUsesAuthJSONWhereAnOlderDatabaseHasNoCredentialTable() throws {
+        let root = try store(authJSON: #"{"opencode-go":{"type":"api","key":"sk-go-file"}}"#)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try withDatabase(in: root, "CREATE TABLE session (id TEXT PRIMARY KEY);")
+        #expect(lookup(root) == key("sk-go-file"))
     }
 }

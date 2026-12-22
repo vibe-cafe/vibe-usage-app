@@ -19,6 +19,8 @@ import ServiceManagement
 enum LoginLaunch {
     static let bootWindow: TimeInterval = 300
 
+    /// Only for `applicationDidFinishLaunching`: the event is nil before it
+    /// and gone after it (#176).
     static func isLoginItemLaunch(
         event: NSAppleEventDescriptor? = NSAppleEventManager.shared().currentAppleEvent,
         loginItemEnabled: Bool = SMAppService.mainApp.status == .enabled,

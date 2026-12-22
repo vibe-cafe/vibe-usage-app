@@ -45,6 +45,7 @@ enum OpenCodeGoUsageAPI {
     /// so the coordinator can treat every native provider the same way.
     enum FetchError: RateLimitFetchError {
         case notLoggedIn        // no usable OpenCode login in any store
+        case loginUnreadable    // OpenCode's database is there but could not be read
         case signInExpired      // an OpenCode account sign-in whose token lapsed
         case unauthorized       // 401 even after re-reading the stores
         case notSubscribed      // 403: this account has no OpenCode Go plan
@@ -60,13 +61,14 @@ enum OpenCodeGoUsageAPI {
             case .unauthorized: return .unauthorized
             case .notSubscribed: return .notApplicable
             case .transport(is SystemProxy.Unresolved): return .absent
-            case .transport, .badResponse, .unparseable: return .transient
+            case .loginUnreadable, .transport, .badResponse, .unparseable: return .transient
             }
         }
 
         var liveFailure: ProviderRateLimit.LiveFailure? {
             switch self {
             case .notLoggedIn: return .credentialsNotFound
+            case .loginUnreadable: return .credentialsUnreadable
             case .signInExpired: return .credentialsExpired
             case .unauthorized: return .credentialsRejected
             // A definitive answer, carried as `EmptyReason.notEntitled`.
@@ -92,6 +94,8 @@ enum OpenCodeGoUsageAPI {
         case found(Credential)
         case expired
         case missing
+        /// The store could not be read, so which login is current is unknown.
+        case unreadable
     }
 
     static let goIntegrationID = "opencode-go"
@@ -124,12 +128,12 @@ enum OpenCodeGoUsageAPI {
 
     /// Every store, in the order the CLI's adapter tries them: the 2.x
     /// credential table (`opencode-go`, then `opencode`), then 1.x `auth.json`
-    /// (`opencode-go`, then `opencode`) — the file only when the table holds
-    /// no OpenCode login and 2.x has not imported it (2.x leaves its imported
-    /// copy behind, and that stale copy must not stand in for a login the user
-    /// removed or a sign-in that expired). The first usable login wins; an
-    /// expired account sign-in is reported, with nothing sent, when no current
-    /// login is usable.
+    /// (`opencode-go`, then `opencode`) — the file only when the database was
+    /// read, holds no OpenCode login and 2.x has not imported it (2.x leaves
+    /// its imported copy behind, and that stale copy must not stand in for a
+    /// login the user removed or a sign-in that expired). The first usable
+    /// login wins; an expired account sign-in or a database that could not be
+    /// read is reported, with nothing sent, when no current login is usable.
     static func loadCredential(dataHome: URL = OpenCodeGoUsageAPI.dataHome, now: Date = Date()) -> Lookup {
         let table = loadCredentialTable(databaseURL: dataHome.appendingPathComponent("opencode.db"), now: now)
         for case let .found(credential) in table.lookups { return .found(credential) }
@@ -137,6 +141,7 @@ enum OpenCodeGoUsageAPI {
             let file = loadAuthFile(authFileURL: dataHome.appendingPathComponent("auth.json"), now: now)
             for case let .found(credential) in file { return .found(credential) }
         }
+        if table.lookups.contains(.unreadable) { return .unreadable }
         return table.lookups.contains(.expired) ? .expired : .missing
     }
 
@@ -193,26 +198,37 @@ enum OpenCodeGoUsageAPI {
         """
 
     /// Reads the current `opencode-go` and `opencode` rows from a read-only
-    /// connection. Any failure — no database, an older schema without the
-    /// table, a lock — yields no lookup and a non-authoritative table, so the
-    /// caller falls back to `auth.json` instead of reporting a missing login.
+    /// connection. `authoritative` says `auth.json` must not be used: the
+    /// table has a row for either integration, 2.x has imported `auth.json`,
+    /// or the database could not be read (a lock, a damaged file, a table
+    /// this version does not know), so nobody can tell whether the copy there
+    /// still is the user's login (vibe-usage#278). Only a missing database, or
+    /// one read without a login and without the import (1.x), leaves it to
+    /// `auth.json`.
     static func loadCredentialTable(
         databaseURL: URL = credentialDatabaseURL,
         now: Date = Date()
     ) -> (lookups: [Lookup], authoritative: Bool) {
+        let unreadable: (lookups: [Lookup], authoritative: Bool) = ([.unreadable], true)
+        guard FileManager.default.fileExists(atPath: databaseURL.path) else { return ([], false) }
         var handle: OpaquePointer?
         guard sqlite3_open_v2(databaseURL.path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK,
               let handle else {
             if let handle { sqlite3_close(handle) }
-            return ([], false)
+            return unreadable
         }
         defer { sqlite3_close(handle) }
 
         var lookups: [Lookup] = []
         for id in [goIntegrationID, openCodeIntegrationID] {
             var statement: OpaquePointer?
-            guard sqlite3_prepare_v2(handle, credentialQuery(integrationID: id), -1, &statement, nil) == SQLITE_OK,
-                  let statement else { return ([], false) }
+            let prepared = sqlite3_prepare_v2(handle, credentialQuery(integrationID: id), -1, &statement, nil)
+            // The query is fixed, so SQLITE_ERROR means no such table or column.
+            if prepared == SQLITE_ERROR {
+                guard legacyLoginsImported(handle) == false else { return unreadable }
+                return ([], false)
+            }
+            guard prepared == SQLITE_OK, let statement else { return unreadable }
             defer { sqlite3_finalize(statement) }
             switch sqlite3_step(statement) {
             case SQLITE_ROW:
@@ -227,18 +243,26 @@ enum OpenCodeGoUsageAPI {
             case SQLITE_DONE:
                 continue
             default:
-                return ([], false)
+                return unreadable
             }
         }
-        return (lookups, !lookups.isEmpty || legacyLoginsImported(handle))
+        if !lookups.isEmpty { return (lookups, true) }
+        guard let imported = legacyLoginsImported(handle) else { return unreadable }
+        return ([], imported)
     }
 
-    private static func legacyLoginsImported(_ handle: OpaquePointer) -> Bool {
+    /// Whether 2.x imported `auth.json`; nil when that could not be read.
+    private static func legacyLoginsImported(_ handle: OpaquePointer) -> Bool? {
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(handle, legacyImportQuery, -1, &statement, nil) == SQLITE_OK,
-              let statement else { return false }
+        let prepared = sqlite3_prepare_v2(handle, legacyImportQuery, -1, &statement, nil)
+        if prepared == SQLITE_ERROR { return false }
+        guard prepared == SQLITE_OK, let statement else { return nil }
         defer { sqlite3_finalize(statement) }
-        return sqlite3_step(statement) == SQLITE_ROW
+        switch sqlite3_step(statement) {
+        case SQLITE_ROW: return true
+        case SQLITE_DONE: return false
+        default: return nil
+        }
     }
 
     /// Turns one stored credential into a usable one, or the reason it is not.
@@ -295,6 +319,7 @@ enum OpenCodeGoUsageAPI {
         case let .found(found): credential = found
         case .expired: throw FetchError.signInExpired
         case .missing: throw FetchError.notLoggedIn
+        case .unreadable: throw FetchError.loginUnreadable
         }
 
         var (data, status) = try await send(credential)

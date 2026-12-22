@@ -129,6 +129,54 @@ struct ClaudeSOCKSRelayTests {
         #expect(launch.environment["HTTPS_PROXY"] == SystemProxy.failClosedURL)
     }
 
+    /// #174: Claude Code ignores a SOCKS `ALL_PROXY`, in the app's environment
+    /// or in its own settings.json; the relay carries it to that very proxy,
+    /// keeping the user's bypass list.
+    @Test(arguments: [false, true])
+    func aSOCKSProxyOnlyInALLPROXYGoesThroughTheRelay(inSettings: Bool) async throws {
+        let echo = try await LocalServer.echo()
+        defer { echo.stop() }
+        let socks = try await LocalServer.socks5(forwardingTo: echo.port)
+        defer { socks.stop() }
+        let own = ["ALL_PROXY": "socks5h://127.0.0.1:\(socks.port)"]
+        let launch = await SystemProxy.claudeLaunch(
+            base: (inSettings ? [:] : own).merging(["NO_PROXY": "corp.example"]) { value, _ in value },
+            settings: inSettings ? own : [:],
+            routes: { hosts in hosts.map { (host: $0, route: .direct) } }
+        )
+        let relay = try #require(launch.relay)
+        defer { relay.stop() }
+        #expect(launch.environment["HTTPS_PROXY"] == relay.proxyURL && launch.environment["HTTP_PROXY"] == relay.proxyURL)
+        #expect(launch.environment["NO_PROXY"]?.contains("corp.example") == true)
+
+        let client = try await TestClient.connect(port: relay.port)
+        defer { client.cancel() }
+        #expect(try await client.connect(target: "api.anthropic.com:443", credential: relay.token) == "200")
+        #expect(socks.seen == ["api.anthropic.com:443"])
+    }
+
+    @Test
+    func anALLPROXYRelayThatCannotStartFailsClosed() async {
+        struct Refused: Error {}
+        let launch = await SystemProxy.claudeLaunch(
+            base: ["ALL_PROXY": "socks5://127.0.0.1:7891"],
+            routes: { _ in Issue.record("system routes not read"); return [] },
+            startRelay: { _ in throw Refused() }
+        )
+        #expect(launch.relay == nil && launch.environment["HTTPS_PROXY"] == SystemProxy.failClosedURL)
+    }
+
+    @Test
+    func onlyASOCKS5AddressWithoutAPasswordIsFollowed() {
+        #expect(SystemProxy.socks5Route("socks5://127.0.0.1:7891") == .socks(host: "127.0.0.1", port: 7891))
+        #expect(SystemProxy.socks5Route("SOCKS5H://proxy.example:7891/") == .socks(host: "proxy.example", port: 7891))
+        #expect(SystemProxy.socks5Route("socks://[::1]") == .socks(host: "::1", port: 1080))
+        for value in ["socks4://127.0.0.1:7891", "socks4a://127.0.0.1:7891", "socks5://user:secret@127.0.0.1:7891",
+                      "socks5://user@127.0.0.1:7891", "http://127.0.0.1:7890", "127.0.0.1:7891", "socks5://"] {
+            #expect(SystemProxy.socks5Route(value) == nil, "\(value)")
+        }
+    }
+
     @Test
     func anHTTPProxyOrTheUsersOwnNeedsNoRelay() async {
         let http = await SystemProxy.claudeLaunch(
@@ -145,6 +193,14 @@ struct ClaudeSOCKSRelayTests {
         )
         #expect(own.relay == nil)
         #expect(own.environment["HTTPS_PROXY"] == "http://10.0.0.2:3128")
+        // The system's HTTP proxy is there for Claude Code to use: a SOCKS
+        // ALL_PROXY in its settings.json changes nothing.
+        let beside = await SystemProxy.claudeLaunch(
+            base: ["PATH": "/usr/bin"], settings: ["ALL_PROXY": "socks5://127.0.0.1:7891"],
+            routes: { hosts in hosts.map { (host: $0, route: .http(host: "127.0.0.1", port: 7890)) } },
+            startRelay: { _ in Issue.record("no relay expected"); throw CancellationError() }
+        )
+        #expect(beside.relay == nil && beside.environment["HTTPS_PROXY"] == "http://127.0.0.1:7890")
     }
 }
 

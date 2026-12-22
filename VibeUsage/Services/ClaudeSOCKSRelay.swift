@@ -2,10 +2,11 @@ import Foundation
 import Network
 import Security
 
-/// Lets the Claude probe follow a SOCKS-only system proxy. Claude Code
-/// speaks only HTTP proxies, so with a SOCKS proxy it used to connect
-/// directly with the user's Claude login (network-privacy principle,
-/// workspace AGENTS.md, rules 1, 2 and 6).
+/// Lets the Claude probe follow a SOCKS proxy when that is all the user has:
+/// the system's, or an `ALL_PROXY` (#174). Claude Code speaks only HTTP
+/// proxies, so with such a SOCKS proxy it used to connect directly with the
+/// user's Claude login (network-privacy principle, workspace AGENTS.md,
+/// rules 1, 2 and 6).
 ///
 /// A small HTTP `CONNECT` relay that exists only while one probe runs:
 ///
@@ -24,8 +25,9 @@ import Security
 ///   chained; a host the PAC sends direct (the user's own rule) connects
 ///   directly; an unresolvable route is refused (`502`), never sent direct.
 /// - **When it runs:** started by `ClaudeUsageProbe.fetch` when the system
-///   routes Anthropic's hosts through SOCKS only, stopped (listener and every
-///   connection) as soon as that probe finishes.
+///   routes Anthropic's hosts through SOCKS only, or `ALL_PROXY` alone names
+///   a SOCKS5 proxy, stopped (listener and every connection) as soon as that
+///   probe finishes.
 final class ClaudeSOCKSRelay: @unchecked Sendable {
     static let allowedDomains = ["anthropic.com", "claude.com", "claude.ai"]
     static let user = "vibe-usage"
