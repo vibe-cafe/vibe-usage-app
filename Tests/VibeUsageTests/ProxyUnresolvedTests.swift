@@ -117,11 +117,15 @@ struct ProxyUnresolvedTests {
             #expect(empty.status == .noData && empty.liveFailure == .proxyUnresolved)
             // With a proxy, the same failure is a failure.
             #expect(try answers(failed, environment: proxied).status == .retryableError)
-            let record = try answers(
-                #""status":"no_data","source":"local","meters":[],"emptyReason":"noLocalRecord","failureReason":"\#(reason)""#,
-                environment: closed
-            )
-            #expect(record.status == .noData && record.liveFailure == .proxyUnresolved && record.emptyReason == nil)
+            // The pause comes before what the local record lacks.
+            for lacking in ["noLocalRecord", "periodEnded"] {
+                let record = try answers(
+                    #""status":"no_data","source":"local","meters":[],"emptyReason":"\#(lacking)","failureReason":"\#(reason)""#,
+                    environment: closed
+                )
+                #expect(record.status == .noData && record.liveFailure == .proxyUnresolved)
+                #expect(QuotaStatusText.emptyStateText(for: record, isDetected: true) == "系统代理没响应，已暂停读取")
+            }
             let kept = try answers(#""status":"ok","source":"cache",\#(meter),"failureReason":"\#(reason)""#, environment: closed)
             #expect(kept.status == .ok && kept.liveFailure == .proxyUnresolved && kept.source == .cache)
             #expect(kept.meters.first?.window.utilization == 30)
@@ -169,14 +173,14 @@ struct ProxyUnresolvedTests {
             }
         }
         let closed = cliEnvironment()
-        let noCLI = "vibe-usage launcher: TypeError: fetch failed\n    at async fetchLatest"
+        let noCLI = "vibe-usage launcher: TypeError: fetch failed"
         #expect(reason(stderr: noCLI, environment: closed) == .proxyUnresolved)
         #expect(reason(timedOut: true, environment: closed) == .proxyUnresolved)
         #expect(reason(stderr: noCLI, environment: proxied) == .cliFailed)
         #expect(reason(stderr: noCLI, environment: cliEnvironment(["registry.npmjs.org": .direct])) == .cliFailed)
         #expect(reason(timedOut: true, environment: proxied) == .cliTimedOut)
         #expect(reason(timedOut: true, environment: cliEnvironment(["open.bigmodel.cn": .direct])) == .cliTimedOut)
-        #expect(reason(stderr: "vibe-usage launcher: registry answered 503", environment: closed) == .cliFailed)
+        #expect(reason(stderr: "vibe-usage launcher: registry returned 503 for @vibe-cafe/vibe-usage@latest", environment: closed) == .cliFailed)
         #expect(reason(stderr: "TypeError: x is not a function", environment: closed) == .cliFailed)
     }
 
@@ -190,16 +194,19 @@ struct ProxyUnresolvedTests {
         func held(_ output: CLIProcessRunner.Output, _ environment: [String: String]) -> Bool {
             SyncEngine.heldByProxy(output, environment: environment, server: "vibefriends.com", registry: "registry.npmjs.org")
         }
-        // The CLI's and the launcher's own lines against a closed port
-        // (measured 2026-12-22 with 0.15.21, sandboxed to this Mac).
-        let noCLI = run("vibe-usage launcher: TypeError: fetch failed\n    at async fetchLatest")
+        // The CLI's and the launcher's own lines (0.15.21), most of them
+        // measured against a closed port, sandboxed to this Mac.
+        let noCLI = run("vibe-usage launcher: TypeError: fetch failed")
         let unanswered = [
             run("✗ 暂时无法读取上传设置，本次同步已安全取消（未上传数据）。请稍后重试。"),
             run("✗ 同步失败: connect ECONNREFUSED 127.0.0.1:1"),
             // npm had no route either, so the cached CLI ran.
-            run("vibe-usage launcher notice: stage=network; running cached @vibe-cafe/vibe-usage@0.15.21 because latest is unavailable (fetch failed)\n✗ 同步失败: connect ECONNREFUSED 127.0.0.1:1"),
+            run("vibe-usage launcher notice: stage=network; running cached @vibe-cafe/vibe-usage@0.15.21 because latest is unavailable (fetch failed: ECONNREFUSED)\n\n✗ 同步失败: connect ECONNREFUSED 127.0.0.1:1"),
             run("✗ 同步失败: Request timed out (60s)"),
-            run("✗ 同步未完成: Codex 本次未上传，下次同步时重试"),
+            run("✗ 同步未完成: Codex 本次未上传：服务端暂时没有答复这台设备的 Ultrafast 档位起点，其他工具已正常同步，下次同步自动补传。"),
+            // Cached settings, and only windows a server check protects changed.
+            // The same line follows an HTTP 400 for the settings, which takes a route.
+            run("✗ 同步未完成: antigravity 暂未更新的时间段 1 个（上传设置不可用 1）"),
             run("", timedOut: true),
         ]
         let closed = cliEnvironment()
@@ -216,8 +223,8 @@ struct ProxyUnresolvedTests {
             run("✗ API Key 无效，请运行 `npx @vibe-cafe/vibe-usage init` 重新配置。"),
             run("✗ 同步失败: HTTP 502: bad gateway"),
             run("RangeError: Invalid string length\n    at node:internal/readline"),
-            run("! Cursor 用量读取失败: connect ECONNREFUSED 127.0.0.1:1\n✗ 同步失败: unexpected token"),
-            run("vibe-usage launcher: could not install 0.15.21"),
+            run("  cursor: Cursor usage export skipped (network: ECONNREFUSED). 请检查终端网络和代理配置；浏览器能访问 Cursor 不代表 Node.js 使用了相同代理。\n✗ 同步失败: Invalid JSON response: <html>"),
+            run("vibe-usage launcher: could not install @vibe-cafe/vibe-usage@0.15.21: ENOSPC: no space left on device"),
             run("", exit: 0),
         ] {
             #expect(!held(output, closed), "\(output.stderr)")

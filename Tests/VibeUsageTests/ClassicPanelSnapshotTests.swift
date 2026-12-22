@@ -27,6 +27,7 @@ struct ClassicPanelSnapshotTests {
         case emptyNoSubscriptions = "18-暂无数据-无订阅卡"
         case proxyUnresolved = "19-系统代理没响应-没有旧数字"
         case proxyUnresolvedKept = "20-系统代理没响应-保留旧数字"
+        case proxyUnresolvedLive = "21-系统代理没响应-保留上次实时读取的数字"
 
         /// An off-screen window is never key, so the other scenes show the
         /// inactive panel (as behind the browser during a sign-in); these
@@ -49,9 +50,10 @@ struct ClassicPanelSnapshotTests {
                 panel.signIn = .failed
             case .syncing: panel.syncStatus = .syncing
             case .syncError: panel.syncStatus = .error("同步出错：连接超时")
-            case .proxyUnresolved, .proxyUnresolvedKept:
+            case .proxyUnresolved, .proxyUnresolvedKept, .proxyUnresolvedLive:
                 panel.syncStatus = .paused("系统代理没响应，已暂停同步")
-                panel.quotas = self == .proxyUnresolved ? .proxyUnresolvedEmpty : .proxyUnresolvedKept
+                panel.quotas = self == .proxyUnresolved ? .proxyUnresolvedEmpty
+                    : .proxyUnresolvedKept(self == .proxyUnresolvedKept ? .cache : .live)
             case .customDates: panel.recent?.range = .custom
             case .noSubscriptions, .emptyNoSubscriptions: panel.showQuotaSection = false
             default: break

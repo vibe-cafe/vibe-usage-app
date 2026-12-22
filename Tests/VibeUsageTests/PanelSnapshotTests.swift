@@ -683,9 +683,9 @@ struct PanelScene {
         PanelScene(id: "71-系统代理没响应-没有旧数字",
                    syncStatus: .paused("系统代理没响应，已暂停同步"), recent: .init(), quotas: .proxyUnresolvedEmpty),
         PanelScene(id: "72-系统代理没响应-保留旧数字",
-                   syncStatus: .paused("系统代理没响应，已暂停同步"), recent: .init(), quotas: .proxyUnresolvedKept),
+                   syncStatus: .paused("系统代理没响应，已暂停同步"), recent: .init(), quotas: .proxyUnresolvedKept(.cache)),
         PanelScene(id: "73-系统代理没响应-保留旧数字-指着 Codex",
-                   syncStatus: .paused("系统代理没响应，已暂停同步"), recent: .init(), quotas: .proxyUnresolvedKept,
+                   syncStatus: .paused("系统代理没响应，已暂停同步"), recent: .init(), quotas: .proxyUnresolvedKept(.cache),
                    quotaPreview: .init(hoveredOverviewBadge: .codex)),
     ]
 }

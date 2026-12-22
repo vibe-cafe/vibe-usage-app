@@ -140,6 +140,8 @@ enum QuotaCLIBridge {
         }
         arguments.append("--json")
         if cursorLogin != nil { arguments.append("--cursor-login-stdin") }
+        // Read before the start, as the route is: both are what this run got.
+        let registryHost = SystemProxy.launcherRegistryHost()
         let run = try await CLIBridge.start(
             args: arguments,
             timeout: 30,
@@ -148,7 +150,8 @@ enum QuotaCLIBridge {
             standardInput: cursorLogin?.data
         )
         return try results(
-            of: run.output, environment: run.environment, providers: providers, zCodeRegion: zCodeRegion
+            of: run.output, environment: run.environment, providers: providers, zCodeRegion: zCodeRegion,
+            registryHost: registryHost
         )
     }
 
@@ -161,7 +164,7 @@ enum QuotaCLIBridge {
         environment: [String: String],
         providers: [ProviderRateLimit.Provider],
         zCodeRegion: ZCodeQuotaRegion,
-        registryHost: @autoclosure () -> String = SystemProxy.launcherRegistryHost()
+        registryHost: String
     ) throws -> [ProviderRateLimit] {
         func hasNoRoute(_ provider: ProviderRateLimit.Provider) -> Bool {
             vendorHosts(provider, zCodeRegion: zCodeRegion)
@@ -173,7 +176,7 @@ enum QuotaCLIBridge {
         } catch CLIBridge.CLIError.timeout where providers.allSatisfy(hasNoRoute) {
             throw SystemProxy.Unresolved(underlying: CLIBridge.CLIError.timeout)
         } catch let error as CLIBridge.CLIError where CLILauncher.failureStage(in: output.stderr) == .network
-            && SystemProxy.failsClosed(environment, host: registryHost()) {
+            && SystemProxy.failsClosed(environment, host: registryHost) {
             throw SystemProxy.Unresolved(underlying: error)
         }
     }
@@ -202,8 +205,6 @@ enum QuotaCLIBridge {
         }
         var paused = answer
         paused.liveFailure = .proxyUnresolved
-        // As the CLI's own pauses: no word on what the local record lacks.
-        paused.emptyReason = nil
         if paused.status == .retryableError { paused.status = .noData }
         return paused
     }

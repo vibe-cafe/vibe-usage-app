@@ -640,6 +640,8 @@ final class RateLimitCoordinator {
                             }
                         }
                     } else if snapshot.status != .retryableError && snapshot.liveFailure != .proxyUnresolved
+                                // The CLI's record says the period of the numbers here is over.
+                                || snapshot.emptyReason == .periodEnded
                                 || currentSnapshot(provider)?.status != .ok
                                 || provider == .cursor || provider == .antigravity {
                         upsert(snapshot)

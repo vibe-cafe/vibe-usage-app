@@ -19,8 +19,11 @@ enum QuotaStatusText {
         }
     }
 
-    /// A settled card prefers the source's empty reason, then the live read's failure.
+    /// A settled card names a pause first, then the source's empty reason, then the live read's failure.
     static func emptyStateText(for snapshot: ProviderRateLimit, isDetected: Bool) -> String {
+        if let failure = snapshot.liveFailure, failure.isPause {
+            return liveFailureText(failure, provider: snapshot.provider)
+        }
         switch snapshot.emptyReason {
         case .limitReached:
             return "额度已用满 · 等待重置"

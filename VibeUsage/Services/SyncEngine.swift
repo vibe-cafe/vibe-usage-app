@@ -71,6 +71,9 @@ actor SyncEngine {
             let environment = await SystemProxy.cliEnvironment(
                 base: runtime.environment(base: ProcessInfo.processInfo.environment)
             )
+            // The hosts this run asks, read with its route and not after it.
+            let server = AppState.launchProbeURL().host ?? ""
+            let registry = SystemProxy.launcherRegistryHost()
             let cursorLogin = await CursorLogin.credentialForCLIRun()
             let output = try await CLIProcessRunner.run(
                 executable: runtime.executablePath,
@@ -83,10 +86,7 @@ actor SyncEngine {
                 _ = await CursorLogin.shared.renewAfterRejection(of: cursorLogin)
             }
             let result = interpret(output)
-            let held = Self.heldByProxy(
-                output, environment: environment,
-                server: AppState.launchProbeURL().host ?? "", registry: SystemProxy.launcherRegistryHost()
-            )
+            let held = Self.heldByProxy(output, environment: environment, server: server, registry: registry)
             return (held ? .failure(.proxyUnresolved) : result, Self.outcome(for: output))
         } catch {
             return (
@@ -144,8 +144,12 @@ actor SyncEngine {
     }
 
     /// Fixed parts of the CLI's failure lines for a server that gave no answer
-    /// (`src/sync.js`, `src/api.js`), beside Node's own codes.
-    private static let unansweredMarkers = ["暂时无法读取上传设置", "Request timed out", "Codex 本次未上传"]
+    /// (`src/sync.js`, `src/api.js`, `src/codex-ultrafast.js`,
+    /// `src/sync-history.js`), beside Node's own codes. The CLI also prints the
+    /// last two after an answer it could not use (HTTP 400); a server without
+    /// a route gave none, which `heldByProxy` has settled by then.
+    private static let unansweredMarkers = ["暂时无法读取上传设置", "Request timed out",
+                                            "Codex 本次未上传", "上传设置不可用"]
     private static let networkMarkers = ["ECONNREFUSED", "ENOTFOUND", "ETIMEDOUT", "ECONNRESET",
                                          "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "socket hang up"]
 

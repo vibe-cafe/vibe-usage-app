@@ -146,6 +146,8 @@ enum SettingsQuotaStatus {
         cursorSignInEnded: Bool = false
     ) -> (kind: SettingsStatusKind, text: String) {
         if let snapshot = warningSnapshot {
+            // A pause comes first, as on the cards.
+            if snapshot.liveFailure?.isNetworkPause == true { return (.warning, "已暂停") }
             let reason = snapshot.liveFailure.map { failureText($0, provider: product.provider) }
             switch snapshot.status {
             case .unauthorized:
@@ -167,8 +169,7 @@ enum SettingsQuotaStatus {
             case .retryableError: return (.warning, reason ?? "失败")
             case .error: return (.error, "出错")
             case .disabled: return (.warning, "未启用")
-            case .ok:
-                if snapshot.liveFailure?.isNetworkPause == true { return (.warning, "已暂停") }
+            case .ok: break
             }
         }
         if product.provider == .zCode, product.availability == .ready, !zCodeKeyConfigured {
