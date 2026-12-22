@@ -11,6 +11,11 @@ import Testing
 struct MenuBarStatusImageTests {
     nonisolated static let cost = "¥230.20"
     nonisolated static let tokens = "364,100,000"
+    /// Kept for the whole run. When nothing else holds this system font,
+    /// making a new one for every measurement soon throws "attempt to insert
+    /// nil object" inside CoreText, which kills the test process (#288).
+    private static let oneLineFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .medium)
+    private static let twoLineFont = NSFont.monospacedSystemFont(ofSize: 10, weight: .medium)
 
     @Test
     func buttonShowsATemplateImageAndNothingOverIt() throws {
@@ -31,19 +36,17 @@ struct MenuBarStatusImageTests {
     /// button, whatever the menu bar's height, a half point included.
     @Test(arguments: [22.0, 24.0, 28.5, 37.0])
     func sizeFollowsTheLayoutAndTheButtonHeight(height: CGFloat) {
-        func textWidth(_ text: String, _ size: CGFloat) -> CGFloat {
-            (text as NSString).size(withAttributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: size, weight: .medium),
-            ]).width
+        func textWidth(_ text: String, _ font: NSFont) -> CGFloat {
+            (text as NSString).size(withAttributes: [.font: font]).width
         }
         #expect(MenuBarStatusImage.size(lines: [], height: height) == NSSize(width: 26, height: height))
 
         let one = MenuBarStatusImage.size(lines: [Self.cost], height: height)
         #expect(one.height == height)
-        #expect(abs(one.width - ceil(4 + 18 + 7 + textWidth(Self.cost, 13) + 4)) <= 1)
+        #expect(abs(one.width - ceil(4 + 18 + 7 + textWidth(Self.cost, Self.oneLineFont) + 4)) <= 1)
 
         let two = MenuBarStatusImage.size(lines: [Self.cost, Self.tokens], height: height)
-        let widest = max(textWidth(Self.cost, 10), textWidth(Self.tokens, 10))
+        let widest = max(textWidth(Self.cost, Self.twoLineFont), textWidth(Self.tokens, Self.twoLineFont))
         #expect(two.height == height)
         #expect(abs(two.width - ceil(4 + 18 + 7 + widest + 4)) <= 1)
     }

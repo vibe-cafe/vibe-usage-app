@@ -144,6 +144,31 @@ struct UpdateChannelTests {
         #expect(route.manualChecks == 2 && route.alerts.count == 1 && route.asked.count == asked)
     }
 
+    /// A manual check while a background check reads the feed: Sparkle turns
+    /// it away and, when that check finds nothing, ends its session without
+    /// calling the user driver. The popup's level comes back with the end of
+    /// the session (#227).
+    @Test func aManualCheckTurnedAwayByABackgroundCheckGivesThePopupBack() async throws {
+        defer { TestPreferences.remove(domain) }
+        let host = try UpdateTestHost(domain: domain)
+        let driver = host.makeUpdater()
+        let route = UpdateRouteStandIn(ready: true)
+        let model = route.model(host: host, updater: driver)
+
+        model.sessionDidChange(true)
+        await model.startManualCheck(driver)
+        #expect(route.manualChecks == 1 && route.updateWindowVisible)
+        model.sessionDidChange(false)
+        #expect(!route.updateWindowVisible)
+
+        // The background check ends while the route is asked: Sparkle takes
+        // this one, and its windows still open above the popup.
+        model.sessionDidChange(true)
+        route.onAsk = { model.sessionDidChange(false) }
+        await model.startManualCheck(driver)
+        #expect(route.manualChecks == 2 && route.updateWindowVisible)
+    }
+
     /// The alert's words, in the app's language like the main menu.
     @Test func theRouteAlertReadsInTheAppsLanguage() {
         #expect(RouteNotReadyAlert.text(language: "zh-Hans")
@@ -345,6 +370,8 @@ final class UpdateRouteStandIn {
     private(set) var backgroundChecks = 0
     private(set) var manualChecks = 0
     private(set) var alerts: [RouteNotReadyAlert] = []
+    /// The popup is lowered for Sparkle's windows.
+    private(set) var updateWindowVisible = false
 
     init(ready: Bool) { self.ready = ready }
 
@@ -364,7 +391,8 @@ final class UpdateRouteStandIn {
             now: { [unowned self] in self.now },
             runBackgroundCheck: { [unowned self] _ in self.backgroundChecks += 1 },
             runManualCheck: { [unowned self] _ in self.manualChecks += 1 },
-            showRouteNotReady: { [unowned self] in self.alerts.append($0) }
+            showRouteNotReady: { [unowned self] in self.alerts.append($0) },
+            setUpdateWindowVisible: { [unowned self] in self.updateWindowVisible = $0 }
         )
     }
 }

@@ -58,6 +58,8 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
     ///   - runBackgroundCheck: Starts the held background check (tests: a stand-in).
     ///   - runManualCheck: Hands a manual check to Sparkle (tests: a stand-in).
     ///   - showRouteNotReady: Shows `RouteNotReadyAlert` (tests: a stand-in).
+    ///   - setUpdateWindowVisible: Lowers or restores the popup around
+    ///     Sparkle's windows (tests: a stand-in).
     init(
         defaults: UserDefaults, updater: SPUUpdater? = nil,
         routeIsReady: @escaping @MainActor ([URL]) async -> Bool = { await SystemProxy.followableRoutes(for: $0) != nil },
@@ -68,7 +70,10 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
         now: @escaping () -> Date = Date.init,
         runBackgroundCheck: @escaping @MainActor (SPUUpdater) -> Void = { $0.checkForUpdatesInBackground() },
         runManualCheck: @escaping @MainActor (SPUUpdater) -> Void = { $0.checkForUpdates() },
-        showRouteNotReady: @escaping @MainActor (RouteNotReadyAlert) -> Void = RouteNotReadyAlert.present
+        showRouteNotReady: @escaping @MainActor (RouteNotReadyAlert) -> Void = RouteNotReadyAlert.present,
+        setUpdateWindowVisible: @escaping @MainActor (Bool) -> Void = {
+            ActivationCoordinator.shared.updateModalVisibilityDidChange($0)
+        }
     ) {
         self.defaults = defaults
         let selected = defaults.string(forKey: "updateChannel").flatMap(UpdateChannel.init(rawValue:)) ?? .stable
@@ -81,6 +86,7 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
         self.runBackgroundCheck = runBackgroundCheck
         self.runManualCheck = runManualCheck
         self.showRouteNotReady = showRouteNotReady
+        self.setUpdateWindowVisible = setUpdateWindowVisible
         super.init()
         if let updater { observeUpdater(updater) }
     }
@@ -112,6 +118,10 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
     func sessionDidChange(_ active: Bool) {
         sessionInProgress = active
         applyChannelWhenIdle()
+        // No session, no Sparkle window. Sparkle turns a manual check away
+        // while a background session without a window runs, and such a session
+        // ends without standardUserDriverWillFinishUpdateSession (#227).
+        if !active { setUpdateWindowVisible(false) }
         // A background check owed while Sparkle was ending the held session:
         // on a later turn, once Sparkle's own callback has returned.
         if !active, owesBackgroundCheck {
@@ -172,9 +182,9 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
         // Sparkle's "Checking for updates…" progress window appears immediately —
         // BEFORE any user-driver delegate callback fires — so lower the popup
         // now rather than waiting for standardUserDriverWillHandleShowingUpdate.
-        // The matching restore comes from standardUserDriverWillFinishUpdateSession
-        // (every Sparkle session ends by dismissing the update installation).
-        ActivationCoordinator.shared.updateModalVisibilityDidChange(true)
+        // The matching restore comes from standardUserDriverWillFinishUpdateSession,
+        // or from sessionDidChange when Sparkle turned this check away.
+        setUpdateWindowVisible(true)
         // Activate explicitly so Sparkle's windows come forward from the nonactivating panel.
         NSApp.activate(ignoringOtherApps: true)
         Task { await startManualCheck(updater) }
@@ -187,6 +197,8 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
     func startManualCheck(_ updater: SPUUpdater) async {
         var followable = routesAreDirectAtOnce(updateRouteURLs)
         if !followable { followable = await refreshRouteVerdict() }
+        // Again: a background session may have ended while the route was asked.
+        setUpdateWindowVisible(true)
         if followable {
             runManualCheck(updater)
         } else {
@@ -218,6 +230,7 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
     private let runBackgroundCheck: @MainActor (SPUUpdater) -> Void
     private let runManualCheck: @MainActor (SPUUpdater) -> Void
     private let showRouteNotReady: @MainActor (RouteNotReadyAlert) -> Void
+    private let setUpdateWindowVisible: @MainActor (Bool) -> Void
     /// When the routes were last found followable, and for which URLs.
     private var routeReady: (at: Date, urls: [URL])?
     private var routeCheck: Task<Void, Never>?
@@ -318,11 +331,11 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate, SP
         forUpdate update: SUAppcastItem,
         state: SPUUserUpdateState
     ) {
-        Task { @MainActor in ActivationCoordinator.shared.updateModalVisibilityDidChange(true) }
+        Task { @MainActor in setUpdateWindowVisible(true) }
     }
 
     nonisolated func standardUserDriverWillFinishUpdateSession() {
-        Task { @MainActor in ActivationCoordinator.shared.updateModalVisibilityDidChange(false) }
+        Task { @MainActor in setUpdateWindowVisible(false) }
     }
 
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {

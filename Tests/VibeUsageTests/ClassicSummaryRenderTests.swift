@@ -56,9 +56,12 @@ struct ClassicSummaryRenderTests {
         // ImageRenderer has no pointer. Select Nov 24 in the same overlay a hover would display.
         try render(BarChartView(initialHoveredIndex: 3), name: "classic-active-trend-hover.png")
 
+        // A period that was never read: a failed refresh keeps the figures (#313).
         shouldFail = true
+        state.customRangeTo = try #require(Formatters.dateFromDayKey("2026-11-26"))
         await state.fetchUsageData()
-        try await waitForDashboard { state.activity == nil }
+        try await waitForDashboard { !state.isLoadingActivity }
+        #expect(state.activity == nil)
         try render(SummaryCardsView(), name: "classic-summary-unavailable.png", height: 204)
     }
 }
