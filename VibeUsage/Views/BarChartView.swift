@@ -86,9 +86,9 @@ struct BarChartView: View {
             buckets[key, default: BarData(id: key)].add(bucket)
         }
 
-        func bar(for key: String) -> BarData {
+        func bar(for key: String, startingAt start: Date) -> BarData {
             var bar = buckets[key] ?? BarData(id: key)
-            bar.activity = appState.activity?.time(in: key)
+            bar.activity = appState.activity?.time(in: key, startingAt: start)
             return bar
         }
 
@@ -113,7 +113,7 @@ struct BarChartView: View {
             while hour <= currentHour {
                 let iso = isoFormatter.string(from: hour)
                 let key = String(iso.prefix(13))
-                result.append(bar(for: key))
+                result.append(bar(for: key, startingAt: hour))
                 guard let next = calendar.date(byAdding: .hour, value: 1, to: hour) else { break }
                 hour = next
             }
@@ -133,7 +133,7 @@ struct BarChartView: View {
                     let formatter = DateFormatter()
                     formatter.dateFormat = "yyyy-MM-dd"
                     let key = formatter.string(from: date)
-                    result.append(bar(for: key))
+                    result.append(bar(for: key, startingAt: date))
                 }
             }
             return result

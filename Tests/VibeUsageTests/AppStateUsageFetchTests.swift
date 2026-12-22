@@ -71,7 +71,7 @@ struct AppStateUsageFetchTests {
             },
             activityFetcher: { _, _, _, filters, _ in
                 requests.append(filters)
-                if requests.count == 2 || requests.count == 4 { throw URLError(.timedOut) }
+                if [2, 4, 5].contains(requests.count) { throw URLError(.timedOut) }
                 return activity
             }
         )
@@ -93,10 +93,73 @@ struct AppStateUsageFetchTests {
         await state.fetchUsageData()
         try await waitForDashboard { state.activity != nil }
         #expect(requests.count == 3)
-        // A failed refresh of the same query must also replace an existing success.
+        // A failed refresh of the same query keeps the report, as cost and
+        // Tokens keep their figures (#313).
         await state.fetchUsageData()
-        try await waitForDashboard { state.activity == nil }
+        try await waitForDashboard { !state.isLoadingActivity }
         #expect(requests.count == 4)
+        #expect(state.activity?.summary?.activeText == "1m")
+        // Another period keeps nothing of the previous one.
+        state.timeRange = .sevenDays
+        await state.fetchUsageData()
+        try await waitForDashboard { !state.isLoadingActivity }
+        #expect(requests.count == 5)
+        #expect(state.activity == nil)
+    }
+
+    /// Filters picked on one account go with it (#214): the next account's
+    /// figures are not narrowed by them, and its server never sees the
+    /// previous account's computer, tool or project names.
+    @Test(arguments: [InterfaceStyle.classic, .modern]) @MainActor
+    func anAccountOrServerChangeResetsTheManualFilters(style: InterfaceStyle) async throws {
+        var config = VibeUsageConfig(apiKey: "one", apiUrl: "https://one.example.test")
+        var asked: [(account: String, filters: FilterState)] = []
+        let state = AppState(
+            initialConfig: config,
+            loadConfig: { config },
+            usageFetcher: { _, _, _ in UsageResponse(buckets: [], hasAnyData: true, names: nil) },
+            activityFetcher: { server, key, _, filters, _ in
+                asked.append(("\(key)@\(server.baseURL)", filters))
+                return UsageActivity(activeSeconds: 60, workSeconds: 60, parallel: 1,
+                                     series: [], firstBucketStart: "2026-01-01T00:00:00Z")
+            },
+            interfaceStyle: InterfaceStylePreference(previewing: style)
+        )
+        let picked = FilterState(sources: ["codex"], models: ["m"], projects: ["p"], hostnames: ["old-mac"])
+        func pick() async throws {
+            state.filters = picked
+            try await waitForDashboard { asked.last?.filters.hostnames == ["old-mac"] && !state.isLoadingActivity }
+        }
+
+        await state.fetchUsageData()
+        try await pick()
+
+        // Another account, then another server, linked by the CLI: the next
+        // read picks the change up from the shared config.
+        let changes = [("two", "https://one.example.test"), ("two", "https://two.example.test")]
+        for (key, server) in changes {
+            config = VibeUsageConfig(apiKey: key, apiUrl: server)
+            await state.fetchUsageData()
+            try await waitForDashboard { !state.isLoadingActivity }
+            #expect(state.filters.isEmpty)
+            let sent = asked.filter { $0.account == "\(key)@\(server)" }.map(\.filters)
+            #expect(sent == [FilterState()])
+            try await pick()
+        }
+
+        // The change is first noticed by a click on a filter.
+        config.apiKey = "three"
+        state.filters.hostnames.insert("other-old-mac")
+        try await waitForDashboard { asked.last?.account.hasPrefix("three@") == true && !state.isLoadingActivity }
+        #expect(state.filters.isEmpty)
+        #expect(asked.filter { $0.account.hasPrefix("three@") }.map(\.filters) == [FilterState()])
+
+        // An unchanged config keeps the selection; 「重置配置」 clears it.
+        try await pick()
+        await state.fetchUsageData()
+        #expect(state.filters == picked)
+        state.applyConfig(nil)
+        #expect(state.filters.isEmpty)
     }
 
     @Test @MainActor

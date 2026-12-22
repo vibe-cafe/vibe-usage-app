@@ -871,6 +871,9 @@ final class AppState {
             buckets = []
             usageNames = nil
             yearReview = nil
+            // Picked from the previous account's terminals, tools, models and
+            // projects. After `activityRange`, so this starts no read (#214).
+            filters = FilterState()
         }
         config = latest
         isConfigured = latest?.apiKey != nil
@@ -1303,16 +1306,19 @@ final class AppState {
             await self.waitForLaunchNetwork()
             guard !Task.isCancelled else { return }
             let coverageEnd = self.usageNow()
-            let result: UsageActivity?
+            var result: UsageActivity?
             do {
                 result = try await self.activityFetcher(server, key, range, filters, hourly)
                 self.noteReadArrived(.activity, range: range, account: account)
             } catch {
                 self.noteHeldRead(.activity, error, account: account)
-                result = nil
             }
             guard !Task.isCancelled else { return }
-            self.activity = result.map { ActivityReport($0, rangeStart: start, hourly: hourly, coverageEnd: coverageEnd) }
+            // A failed refresh keeps this query's report, as cost and Tokens
+            // keep theirs; a changed query already cleared it above (#313).
+            if let result {
+                self.activity = ActivityReport(result, rangeStart: start, hourly: hourly, coverageEnd: coverageEnd)
+            }
             self.activityTask = nil
         }
     }

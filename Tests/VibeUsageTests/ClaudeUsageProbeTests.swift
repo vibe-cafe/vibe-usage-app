@@ -657,13 +657,25 @@ struct ClaudeUsageProbeTests {
     /// Writing to a child that already exited must fail with an error, never
     /// SIGPIPE: the signal's default action kills the whole app (and, here,
     /// the test runner — which is how CI first caught it).
+    ///
+    /// Written until it fails: while another test starts a child, the new
+    /// process holds a copy of this read end until its exec closes it, and a
+    /// write in that moment still succeeds (#217).
     @Test
-    func requestPipeFailsWithAnErrorInsteadOfSIGPIPE() throws {
+    func requestPipeFailsWithAnErrorInsteadOfSIGPIPE() async throws {
         let pipe = ClaudeUsageProbe.makeRequestPipe()
         try pipe.fileHandleForReading.close()
-        #expect(throws: (any Error).self) {
-            try pipe.fileHandleForWriting.write(contentsOf: Data("{}\n".utf8))
+        let deadline = ContinuousClock.now + .seconds(10)
+        var failed = false
+        while !failed && ContinuousClock.now < deadline {
+            do {
+                try pipe.fileHandleForWriting.write(contentsOf: Data("{}\n".utf8))
+            } catch {
+                failed = true
+            }
+            if !failed { try await Task.sleep(for: .milliseconds(10)) }
         }
+        #expect(failed)
     }
 
     /// A Claude Code that exits at once without reading its stdin (e.g. it
