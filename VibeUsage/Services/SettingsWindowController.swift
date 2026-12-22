@@ -20,6 +20,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private weak var observedPreference: InterfaceStylePreference?
     var skins = SkinFeature()
     private var navigation = SettingsNavigation()
+    /// The open window's; its views own it.
+    weak var model: SettingsModel?
 
     /// Standard Settings opens on 通用 and brings an existing window forward
     /// on its current page. An explicit destination also selects its page.
@@ -49,10 +51,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             cursorNeedsSignIn: appState.cursorSignInNeeded, skinPanel: skins.panel
         )
 
+        let model = SettingsModel(appState: appState)
+        self.model = model
         let settingsView = SettingsView()
             .environment(appState)
             .environment(navigation)
-            .environment(SettingsModel(appState: appState))
+            .environment(model)
             .modifier(SkinFeatureEnvironment(skins: skins))
             .environmentObject(updaterViewModel)
 
@@ -109,6 +113,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        model?.feedbackTask?.cancel()
         skins.panel?.skinPickerVisible(false)
         ActivationCoordinator.shared.windowDidClose(.settings)
         // Drop the closed window's content so nothing it showed (the 通用

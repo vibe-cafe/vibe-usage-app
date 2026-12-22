@@ -26,14 +26,15 @@ enum UsageSourceFeedback {
 
     enum RuntimeReading: Equatable, Sendable {
         case found(DiagnosticSummary.Runtime)
-        case none
+        case unavailable
         case unread
     }
 
     /// Read on this Mac when the button is pressed, without a request.
     struct Facts: Equatable, Sendable {
         var runtime: RuntimeReading = .unread
-        var cliVersion: String?
+        /// The newest complete version in the launcher's cache, the one it runs.
+        var cachedCLIVersion: String?
         var history: CLISyncHistory?
     }
 
@@ -58,16 +59,13 @@ enum UsageSourceFeedback {
         cachedCLIVersion: @escaping @Sendable () async -> String? = { CLILauncher.newestCachedVersion() },
         history: @escaping @Sendable () async -> CLISyncHistory? = { CLISyncHistory.read() }
     ) async -> Facts {
-        async let runtimeReading = value(within: limit) { await runtime().map(RuntimeReading.found) ?? .none }
+        async let runtimeReading = value(within: limit) { await runtime().map(RuntimeReading.found) ?? .unavailable }
         async let cached = value(within: limit, cachedCLIVersion)
         async let record = value(within: limit, history)
-        let read = await record ?? nil
-        // The newest cached version is the one the launcher runs.
-        let version = await cached ?? nil
         return Facts(
             runtime: await runtimeReading ?? .unread,
-            cliVersion: version ?? read?.entries.first?.cliVersion,
-            history: read
+            cachedCLIVersion: await cached ?? nil,
+            history: await record ?? nil
         )
     }
 
@@ -165,22 +163,31 @@ enum UsageSourceFeedback {
             "App：\(app)\(build)",
             "系统：\(input.osVersion) \(input.architecture)",
             "运行环境：\(runtimeText(input.facts.runtime))",
-            "CLI：\(CLISyncHistory.version(input.facts.cliVersion) ?? unread)",
+            "CLI：\(cliText(input.facts))",
             "最近同步：\(input.appSync.map(DiagnosticSummary.syncResultText) ?? "暂无记录")",
             "CLI 同步记录：\(historyText(input.facts.history))",
-            "来源：\(detectionText(input.detection))",
+            "来源：\(detectionText(input))",
         ]
     }
 
     private static func runtimeText(_ reading: RuntimeReading) -> String {
         switch reading {
         case .unread: return unread
-        case .none: return RuntimeDetector.unavailableMessage
+        case .unavailable: return RuntimeDetector.unavailableMessage
         case .found(var runtime):
             runtime.version = CLISyncHistory.version(runtime.version)
             runtime.nodeVersion = CLISyncHistory.version(runtime.nodeVersion)
             return DiagnosticSummary.runtimeText(runtime)
         }
+    }
+
+    /// Both versions when they differ: an old background service may still
+    /// sync with its own CLI, or the launcher updated after the last sync.
+    private static func cliText(_ facts: Facts) -> String {
+        let cached = CLISyncHistory.version(facts.cachedCLIVersion)
+        let synced = facts.history?.entries.first?.cliVersion
+        guard let cached, let synced, cached != synced else { return cached ?? synced ?? unread }
+        return "\(cached)（最近同步用 \(synced)）"
     }
 
     private static func historyText(_ history: CLISyncHistory?) -> String {
@@ -190,31 +197,32 @@ enum UsageSourceFeedback {
         return [result, last.failure, last.httpStatus.map(String.init)].compactMap { $0 }.joined(separator: " ")
     }
 
-    private static func detectionText(_ detection: Detection) -> String {
-        switch detection {
+    private static func detectionText(_ input: Input) -> String {
+        let standIn = input.facts.history?.entries.isEmpty == false ? "，清单来自同步记录" : ""
+        switch input.detection {
         case .loaded(let sources):
             let detected = sources.filter(\.detected).count
             return "检测到 \(detected) 个，未检测到 \(sources.count - detected) 个"
-        case .failed(let failure): return "检测失败（\(failure.displayText)）"
-        case .unfinished: return "\(unread)（检测还没完成）"
+        case .failed(let failure): return "检测失败（\(failure.displayText)）\(standIn)"
+        case .unfinished: return "\(unread)（检测还没完成）\(standIn)"
         }
     }
 
     /// Sources with something wrong first, one line each, then the healthy
-    /// ones grouped by state.
+    /// ones grouped by state. As in `doctor`, a source that was not detected
+    /// counts only when its last sync had data or a problem.
     static func sourceLines(_ input: Input) -> [String] {
-        let listed: [UsageSourceCLIBridge.Source]
+        var loaded: [UsageSourceCLIBridge.Source]?
         if case .loaded(let sources) = input.detection {
-            listed = sources.filter { CLISyncHistory.isSourceID($0.id) }
-        } else {
-            // No list: the sources the sync record names.
-            let ids = Set((input.facts.history?.entries ?? []).flatMap(\.tools.keys))
-            listed = ids.sorted().map { .init(id: $0, name: $0, detected: true) }
+            loaded = sources.filter { CLISyncHistory.isSourceID($0.id) }
         }
         guard let history = input.facts.history else {
-            let detected = listed.filter(\.detected).map(\.id)
+            let detected = (loaded ?? []).filter(\.detected).map(\.id)
             return (detected.isEmpty ? [] : ["检测到：\(detected.joined(separator: " "))"]) + ["来源状态：\(unread)"]
         }
+        // No list: the sources the sync record names, whether detected or not.
+        let listed = loaded ?? Set(history.entries.flatMap(\.tools.keys)).sorted()
+            .map { .init(id: $0, name: $0, detected: false) }
 
         var lines: [String] = []
         var groups: [String: [String]] = [:]
@@ -223,11 +231,12 @@ enum UsageSourceFeedback {
             let merged = source.mergedInto?.isEmpty == false
             let last = merged ? nil : history.lastSync(of: source.id)
             let problems = last?.problems(source: source.id) ?? []
+            let name = source.id + (source.detected || loaded == nil ? "" : "（未检测到）")
             if !problems.isEmpty {
-                lines.append("\(source.id)\(source.detected ? "" : "（未检测到）")：\(problems.joined(separator: " "))")
-            } else if source.detected {
+                lines.append("\(name)：\(problems.joined(separator: " "))")
+            } else if source.detected || last?.hasData == true {
                 let state = merged ? "merged" : last.map { $0.hasData ? "ok" : "no_data" } ?? "no_record"
-                groups[state, default: []].append(source.id)
+                groups[state, default: []].append(name)
             }
         }
         for state in ["no_data", "no_record", "ok", "merged"] {

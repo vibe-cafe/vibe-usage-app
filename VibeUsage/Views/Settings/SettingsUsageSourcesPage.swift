@@ -128,7 +128,7 @@ struct UsageSourcesActions: View {
     var body: some View {
         HStack(spacing: 8) {
             Button {
-                Task { await model.openUsageSourceFeedback() }
+                model.feedbackTask = Task { await model.openUsageSourceFeedback() }
             } label: {
                 SettingsIconLabel(title: "反馈问题", systemImage: "exclamationmark.bubble",
                                   isBusy: model.isPreparingFeedback)

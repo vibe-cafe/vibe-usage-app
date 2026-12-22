@@ -6,8 +6,8 @@ import Foundation
 /// (the server and the npm registry); reading the file sends none.
 ///
 /// Only the fixed codes below, source ids, version numbers and counts are
-/// kept, the CLI's own rule in `sanitizeSyncEntry`. A file with another
-/// `schemaVersion`, or none, counts as not read.
+/// kept, the CLI's own rule in `sanitizeSyncEntry`. A file whose
+/// `schemaVersion` is missing or another one counts as not read.
 struct CLISyncHistory: Equatable, Sendable {
     struct Tool: Equatable, Sendable {
         /// The parser read something in that sync.
@@ -41,6 +41,8 @@ struct CLISyncHistory: Equatable, Sendable {
     // MARK: - Vocabularies
 
     static let schemaVersion = 1
+    /// The CLI's `SYNC_HISTORY_LIMIT`.
+    static let limit = 10
     static let results: Set = ["success", "failed", "partial"]
     static let failureCodes: Set = [
         "unauthorized", "settings_unavailable", "network_failed", "server_error", "invalid_response",
@@ -82,8 +84,16 @@ struct CLISyncHistory: Equatable, Sendable {
         return directory.appendingPathComponent(AppConfig.isDev ? "sync-history.dev.json" : "sync-history.json")
     }
 
+    /// Without entries when there is no file (nothing synced yet), nil when it
+    /// cannot be read.
     static func read(from url: URL = fileURL()) -> CLISyncHistory? {
-        (try? Data(contentsOf: url)).flatMap(CLISyncHistory.init(data:))
+        do {
+            return try CLISyncHistory(data: Data(contentsOf: url))
+        } catch CocoaError.fileReadNoSuchFile {
+            return CLISyncHistory(entries: [])
+        } catch {
+            return nil
+        }
     }
 
     init(entries: [Entry]) {
@@ -96,7 +106,7 @@ struct CLISyncHistory: Equatable, Sendable {
               let raw = root["entries"] as? [Any]
         else { return nil }
         // The file is oldest first.
-        entries = raw.suffix(SyncHistoryStore.limit).reversed()
+        entries = raw.suffix(Self.limit).reversed()
             .compactMap { ($0 as? [String: Any]).map(Self.entry) }
     }
 

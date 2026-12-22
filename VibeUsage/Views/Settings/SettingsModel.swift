@@ -302,6 +302,8 @@ final class SettingsModel {
     @ObservationIgnored private var usageSourcesGeneration = 0
     /// 「反馈问题」 is collecting; its page has not opened yet.
     var isPreparingFeedback = false
+    /// Closing the window cancels it; switching pages does not.
+    @ObservationIgnored var feedbackTask: Task<Void, Never>?
     /// Tests replace these with fixtures and a short limit.
     @ObservationIgnored var collectFeedbackFacts: @Sendable (Duration) async -> UsageSourceFeedback.Facts = {
         await UsageSourceFeedback.collectFacts(limit: $0)
@@ -429,6 +431,7 @@ final class SettingsModel {
     /// 「反馈问题」: opens GitHub's new-issue page with the form and this Mac's
     /// diagnostic lines filled in. It starts no detection of its own and opens
     /// the page at `feedbackLimit` at the latest, whatever could not be read.
+    /// Cancelled, it opens nothing.
     func openUsageSourceFeedback() async {
         guard !isPreparingFeedback else { return }
         isPreparingFeedback = true
@@ -439,8 +442,10 @@ final class SettingsModel {
         // A first detection still running may answer in time; a list already
         // on screen is used as it is.
         while case .loading = usageSourcesState, ContinuousClock.now < deadline {
-            guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { break }
+            let next = min(deadline, .now + .milliseconds(50))
+            guard (try? await Task.sleep(until: next, clock: .continuous)) != nil else { break }
         }
+        guard !Task.isCancelled else { return }
         let detection: UsageSourceFeedback.Detection = switch usageSourcesState {
         case .idle, .loading: .unfinished
         case .loaded(let sources): .loaded(sources)

@@ -52,7 +52,7 @@ struct UsageSourceFeedbackTests {
     }
 
     private static func facts(_ entries: String = sync) throws -> Feedback.Facts {
-        .init(runtime: .found(.init(kind: .bundledNode, version: "24.24.0")), cliVersion: "0.15.21",
+        .init(runtime: .found(.init(kind: .bundledNode, version: "24.24.0")), cachedCLIVersion: "0.15.21",
               history: try history(entries))
     }
 
@@ -118,7 +118,7 @@ struct UsageSourceFeedbackTests {
         #expect(try lines(.failed(.timedOut), .init()).contains("来源：检测失败（CLI 操作超时）"))
         // Without the list, the sync record still names the sources.
         let failed = try lines(.failed(.cliFailed), try Self.facts())
-        #expect(failed.contains("来源：检测失败（CLI 检测失败）"))
+        #expect(failed.contains("来源：检测失败（CLI 检测失败），清单来自同步记录"))
         #expect(failed.contains("hermes：error:parser_error"))
         #expect(failed.contains("ok：claude-code cursor"))
         // Without the sync record, the list still names the detected ones.
@@ -126,10 +126,52 @@ struct UsageSourceFeedbackTests {
         #expect(unsynced.contains("检测到：claude-code codex cursor grok kiro cindy"))
         #expect(unsynced.contains("来源状态：没取到"))
 
-        let empty = try lines(.loaded([]), .init(runtime: .none, history: .init(entries: [])))
+        let empty = try lines(.loaded([]), .init(runtime: .unavailable, history: .init(entries: [])))
         #expect(empty.contains("来源：检测到 0 个，未检测到 0 个"))
         #expect(empty.contains("运行环境：\(RuntimeDetector.unavailableMessage)"))
         #expect(empty.contains("CLI 同步记录：暂无记录"))
+        #expect(try lines(.unfinished, .init(history: .init(entries: []))).contains("来源：没取到（检测还没完成）"))
+    }
+
+    /// The CLI marks Cursor skipped on a Mac that never had it, and an older
+    /// sync may name a source that has been fine and idle since.
+    @Test(arguments: [Feedback.Detection.unfinished, .failed(.timedOut)])
+    func theSyncRecordStandsInForAMissingList(detection: Feedback.Detection) throws {
+        let input = Self.input(detection: detection, facts: try Self.facts("""
+        {"parsed":true,"tools":{"grok":{"buckets":2}}},
+        {"parsed":true,"tools":{"codex":{"buckets":3},"cursor":{"buckets":0,"sessions":0,"skipped":true},
+                                "kiro":{"warnings":{"read_failed":1}}}}
+        """))
+        #expect(Feedback.sourceLines(input) == ["kiro：read_failed×1", "ok：codex"])
+        #expect(try #require(Feedback.environmentLines(input).last).hasSuffix("），清单来自同步记录"))
+    }
+
+    @Test func aSourceWithDataIsListedEvenWhenNotDetected() throws {
+        let input = Self.input(detection: .loaded([
+            .init(id: "codex", name: "Codex CLI", detected: true),
+            .init(id: "hermes", name: "Hermes", detected: false),
+            .init(id: "cursor", name: "Cursor", detected: false),
+            .init(id: "alma", name: "Alma", detected: false),
+        ]), facts: try Self.facts("""
+        {"parsed":true,"tools":{"codex":{"buckets":3},"hermes":{"sessions":1},"cursor":{"skipped":true}}}
+        """))
+        #expect(Feedback.sourceLines(input) == ["ok：codex hermes（未检测到）"])
+        #expect(Feedback.environmentLines(input).last == "来源：检测到 1 个，未检测到 3 个")
+    }
+
+    @Test(arguments: [
+        ("0.15.21", "0.15.20", "0.15.21（最近同步用 0.15.20）"),
+        ("0.15.21", "0.15.21", "0.15.21"),
+        ("0.15.21", nil, "0.15.21"),
+        (nil, "0.15.20", "0.15.20"),
+        (nil, nil, "没取到"),
+    ] as [(String?, String?, String)])
+    func namesTheVersionThatLastSyncedWhenItDiffers(cached: String?, synced: String?, line: String) {
+        let input = Self.input(facts: .init(
+            cachedCLIVersion: cached,
+            history: .init(entries: [.init(cliVersion: synced), .init(cliVersion: "0.15.1")])
+        ))
+        #expect(Feedback.environmentLines(input).contains("CLI：\(line)"))
     }
 
     // MARK: - Privacy
@@ -165,7 +207,7 @@ struct UsageSourceFeedbackTests {
                     appVersion: value, buildNumber: value, osVersion: "macOS 27.0.0", architecture: "arm64",
                     detection: detection, appSync: nil,
                     facts: .init(runtime: .found(.init(kind: .npx, version: value, nodeVersion: value)),
-                                 cliVersion: value, history: history)
+                                 cachedCLIVersion: value, history: history)
                 ), homeDirectory: Self.home)
                 let form = try Self.form(url)
                 for text in [form.title, form.body, url.absoluteString] {
@@ -238,11 +280,13 @@ struct UsageSourceFeedbackTests {
     /// The part that never gives way, at its longest.
     @Test func theFixedLinesAlwaysFit() throws {
         let version = "12345678901234567890-12345678901234567890".prefix(40)
+        let last = CLISyncHistory.Entry(cliVersion: String(version.reversed()), result: "partial",
+                                        failure: "settings_unavailable")
         for reason in [SyncRecord.Reason.runtimeMissing, .launcherFailed, .cliCrashed, .keyRejected] {
             let record = SyncRecord(startedAt: Date(), duration: 1, trigger: .manual, result: .launchFailed,
                                     reason: reason, launcherStage: .network, cliFallback: .download)
             var input = Self.input(detection: .failed(.unsupportedSchema(.max)), appSync: record, facts: .init(
-                runtime: .none, cliVersion: String(version), history: nil
+                runtime: .unavailable, cachedCLIVersion: String(version), history: .init(entries: [last])
             ))
             input.appVersion = String(version)
             input.buildNumber = String(version)
@@ -263,12 +307,21 @@ struct UsageSourceFeedbackTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = CLISyncHistory.fileURL(environment: ["VIBE_USAGE_STATE_DIR": folder.path])
         #expect(file.lastPathComponent == (AppConfig.isDev ? "sync-history.dev.json" : "sync-history.json"))
-        #expect(CLISyncHistory.read(from: file) == nil)
+        // Nothing synced yet, against a record that is there and cannot be used.
+        #expect(CLISyncHistory.read(from: file) == .init(entries: []))
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data(#"{"schemaVersion":1,"entries":[7,\#(Self.sync)],"later":true}"#.utf8).write(to: file)
         let history = try #require(CLISyncHistory.read(from: file))
         #expect(history.entries.map(\.cliVersion) == ["0.15.21"])
         #expect(history.entries.first?.failure == "window_guard_held")
+        try Data(#"{"schemaVersion":2,"entries":[]}"#.utf8).write(to: file)
+        #expect(CLISyncHistory.read(from: file) == nil)
+        #expect(CLISyncHistory.read(from: folder) == nil)
+    }
+
+    @Test func readsTheNewestTenSyncs() throws {
+        let history = try Self.history((1...12).map { #"{"cliVersion":"0.15.\#($0)"}"# }.joined(separator: ","))
+        #expect(history.entries.map(\.cliVersion) == (3...12).reversed().map { "0.15.\($0)" })
     }
 
     /// `doctor`'s rule: the newest sync whose parsers finished for the source.
@@ -304,12 +357,12 @@ struct UsageSourceFeedbackTests {
             history: { history }
         )
         #expect(ContinuousClock.now - started < .seconds(20))
-        #expect(facts == .init(runtime: .unread, cliVersion: "0.15.21", history: history))
+        #expect(facts == .init(runtime: .unread, history: history))
 
         let cached = await Feedback.collectFacts(
             limit: .seconds(20), runtime: { nil }, cachedCLIVersion: { "0.15.22" }, history: { nil }
         )
-        #expect(cached == .init(runtime: .none, cliVersion: "0.15.22", history: nil))
+        #expect(cached == .init(runtime: .unavailable, cachedCLIVersion: "0.15.22", history: nil))
     }
 
     // MARK: - The button
@@ -396,6 +449,26 @@ struct UsageSourceFeedbackTests {
         await detecting.value
     }
 
+    @Test @MainActor func closingTheWindowWhileCollectingOpensNothing() async throws {
+        let page = try Page()
+        defer { page.clean() }
+        let detecting = Task { await page.model.loadUsageSourcesIfNeeded() }
+        try await waitForDashboard { page.model.usageSourcesState == .loading }
+        page.model.feedbackLimit = .seconds(30)
+        let click = Task { await page.model.openUsageSourceFeedback() }
+        page.model.feedbackTask = click
+        try await waitForDashboard { page.model.isPreparingFeedback }
+
+        let settings = SettingsWindowController()
+        settings.model = page.model
+        settings.windowWillClose(Notification(name: NSWindow.willCloseNotification))
+        await click.value
+        #expect(page.opened.isEmpty && !page.model.isPreparingFeedback)
+        page.detector.finish()
+        await detecting.value
+        #expect(page.opened.isEmpty)
+    }
+
     /// Presses the page's real button in every state. The buttons are hosted
     /// alone: an off-screen scroll view does not list its accessibility children.
     @Test(arguments: [InterfaceStyle.classic, .modern]) @MainActor
@@ -447,6 +520,19 @@ struct UsageSourceFeedbackTests {
 
         page.model.isPreparingFeedback = true
         #expect(try await button().isAccessibilityEnabled?() == false)
+
+        // Leaving the page removes its views, not the collection they started.
+        page.model.isPreparingFeedback = false
+        page.model.usageSourcesState = .loading
+        page.model.feedbackLimit = .seconds(30)
+        page.model.feedbackTask = nil
+        #expect(try await button().accessibilityPerformPress?() == true)
+        try await waitForDashboard { page.model.isPreparingFeedback }
+        window.contentView = nil
+        page.model.usageSourcesState = .loaded([])
+        try await waitForDashboard { page.opened.count == states.count + 1 }
+        // The button's own task is the one closing the window cancels.
+        #expect(page.model.feedbackTask != nil)
     }
 }
 
