@@ -876,16 +876,20 @@ extension ButtonStyle where Self == SettingsButtonStyle {
     static var settingsSquare: SettingsButtonStyle { SettingsButtonStyle(square: true) }
 }
 
-/// A button label with a leading symbol.
+/// A button label with a leading symbol, or a spinner in its place while busy.
 struct SettingsIconLabel: View {
     let title: String
     let systemImage: String
+    var isBusy = false
     @Environment(\.settingsTheme) private var theme
 
     var body: some View {
         HStack(spacing: 5) {
             Image(systemName: systemImage)
                 .font(.system(size: theme.isModern ? 10 : 11, weight: theme.isModern ? .semibold : .medium))
+                .opacity(isBusy ? 0 : 1)
+                // Hidden from VoiceOver, or the button reads as a busy indicator.
+                .overlay { if isBusy { SettingsSpinner().accessibilityHidden(true) } }
             Text(title)
         }
     }

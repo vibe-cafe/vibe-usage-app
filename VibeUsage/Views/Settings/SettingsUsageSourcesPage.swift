@@ -22,19 +22,7 @@ struct SettingsUsageSourcesPage: View {
                     .foregroundStyle(theme.secondaryText)
                 }
             } trailing: {
-                HStack(spacing: 8) {
-                    if model.isDiscoveringUsageSources, case .loaded = model.usageSourcesState {
-                        SettingsSpinner()
-                    }
-                    Button {
-                        Task { await model.rediscoverUsageSources() }
-                    } label: {
-                        SettingsIconLabel(title: "重新检测", systemImage: "arrow.2.circlepath")
-                    }
-                    .buttonStyle(.settings)
-                    .disabled(model.isDiscoveringUsageSources)
-                    .help("重新检测本机用量来源")
-                }
+                UsageSourcesActions()
             }
 
             content
@@ -127,6 +115,41 @@ struct SettingsUsageSourcesPage: View {
     ) -> String? {
         guard let targets = source.mergedInto, !targets.isEmpty else { return nil }
         return targets.map { nameByID[$0] ?? $0 }.joined(separator: " / ")
+    }
+}
+
+// MARK: - Page buttons
+
+/// 「反馈问题」 works in every state of the page, a failed or unfinished
+/// detection included.
+struct UsageSourcesActions: View {
+    @Environment(SettingsModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button {
+                Task { await model.openUsageSourceFeedback() }
+            } label: {
+                SettingsIconLabel(title: "反馈问题", systemImage: "exclamationmark.bubble",
+                                  isBusy: model.isPreparingFeedback)
+            }
+            .disabled(model.isPreparingFeedback)
+            .help("去 GitHub 反馈，检测结果已填好")
+            Button {
+                Task { await model.rediscoverUsageSources() }
+            } label: {
+                SettingsIconLabel(title: "重新检测", systemImage: "arrow.2.circlepath", isBusy: isRediscovering)
+            }
+            .disabled(model.isDiscoveringUsageSources)
+            .help("重新检测本机用量来源")
+        }
+        .buttonStyle(.settings)
+    }
+
+    /// With a list on screen; without one the card says 「正在检测…」.
+    private var isRediscovering: Bool {
+        guard model.isDiscoveringUsageSources, case .loaded = model.usageSourcesState else { return false }
+        return true
     }
 }
 
