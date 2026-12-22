@@ -1767,6 +1767,14 @@ final class AppState {
         guard let url = server.url(for: "api/usage") else { return true }
         return await SystemProxy.followableRoutes(for: [url], routes: SystemProxy.serverRoutes) != nil
     }
+    /// Whether that route is a proxy that answers: what a held sync waits
+    /// for (`holdSync`). A seam for tests.
+    @ObservationIgnored var serverProxyIsReady: @MainActor (UsageServer) async -> Bool = { server in
+        guard let url = server.url(for: "api/usage"),
+              let route = await SystemProxy.followableRoutes(for: [url], routes: SystemProxy.serverRoutes)?.first
+        else { return false }
+        return route != .direct
+    }
     /// The waits between those checks (tests: no real time).
     @ObservationIgnored lazy var routeRecoveryTiming: RouteRecovery.Timing = .live
     /// Runs only while a dashboard read is held. Several held reads (usage,
@@ -1819,23 +1827,27 @@ final class AppState {
     }
 
     /// A sync got no answer. When the user's proxy is why (the route to the
-    /// server cannot be followed), sync once more as soon as it can, instead
-    /// of at the next 30-minute tick (#312). Over a route that can be followed
-    /// the server itself did not answer: left to that tick. A run that had
-    /// only the closed port to go to (`unresolved`) is held without asking,
-    /// since its proxy may be back by now — but a made-up one is asked about
-    /// like any other, so one that keeps failing does not start the next.
-    /// The sync itself goes through the same route decision as any other.
+    /// server cannot be followed), sync once more as soon as that route is a
+    /// proxy that answers, instead of at the next 30-minute tick (#312). A
+    /// direct route does not end the wait: a proxy client that restarts takes
+    /// the system proxy away for a moment, and a whole sync started then would
+    /// send the Cursor read, which carries the user's login, without the proxy.
+    /// Over a route that can be followed, direct included, the server itself
+    /// did not answer: left to that tick. A run that had only the closed port
+    /// to go to (`unresolved`) is held without asking, since its proxy may be
+    /// back by now — but a made-up one is asked about like any other, so one
+    /// that keeps failing does not start the next. The sync itself goes through
+    /// the same route decision as any other.
     private func holdSync(_ trigger: SyncRecord.Trigger, madeUp: Bool, unresolved: Bool) async {
         let id = heldSyncID
         if madeUp || !unresolved, await serverRouteIsReady(usageServer) { return }
         guard id == heldSyncID else { return }
         let recovery = RouteRecovery(timing: routeRecoveryTiming) { [weak self] in
             guard let self else { return false }
-            return await self.serverRouteIsReady(self.usageServer)
+            return await self.serverProxyIsReady(self.usageServer)
         } onReady: { [weak self] in
             guard let self else { return }
-            Task { await self.triggerSync(trigger, madeUp: true) }
+            Task { if id == self.heldSyncID { await self.triggerSync(trigger, madeUp: true) } }
         }
         heldSyncRecovery = recovery
         recovery.start()
