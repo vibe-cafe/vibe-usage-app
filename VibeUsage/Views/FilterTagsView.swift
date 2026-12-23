@@ -83,7 +83,7 @@ struct FilterTagsView: View {
             }
 
             if appState.timeRange == .custom {
-                customRangeControls
+                ClassicCustomDates()
             }
 
             filterGrid
@@ -148,58 +148,6 @@ struct FilterTagsView: View {
         .padding(2)
         .background(palette.periodStrip)
         .clipShape(Capsule())
-    }
-
-    private var customRangeControls: some View {
-        HStack(spacing: 8) {
-            DatePicker(
-                "",
-                selection: Binding(
-                    get: { appState.customRangeFrom },
-                    set: { appState.customRangeFrom = Calendar.current.startOfDay(for: $0) }
-                ),
-                displayedComponents: .date
-            )
-            .labelsHidden()
-            .datePickerStyle(.compact)
-            .controlSize(.small)
-
-            Text("–")
-                .font(.system(size: 12))
-                .foregroundStyle(palette.caption)
-
-            DatePicker(
-                "",
-                selection: Binding(
-                    get: { appState.customRangeTo },
-                    set: { appState.customRangeTo = Calendar.current.startOfDay(for: $0) }
-                ),
-                displayedComponents: .date
-            )
-            .labelsHidden()
-            .datePickerStyle(.compact)
-            .controlSize(.small)
-
-            Spacer(minLength: 0)
-
-            Button {
-                Task { await appState.fetchUsageData() }
-            } label: {
-                Text("应用")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(palette.prominentLabel)
-                    .padding(.horizontal, 10)
-                    .frame(height: 24)
-                    .background(palette.prominentFill)
-                    .clipShape(Capsule())
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(palette.inset)
-        .clipShape(RoundedRectangle(cornerRadius: 4))
-        .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.insetBorder, lineWidth: 1))
     }
 
     private func filterButton(for dimension: FilterDimension) -> some View {
@@ -545,5 +493,69 @@ struct FlowLayout: Layout {
         }
 
         return (positions, CGSize(width: maxX, height: y + rowHeight))
+    }
+}
+
+/// The two dates of 自定义 and 「应用」. The dates are drafts until 「应用」:
+/// a date field writes a year as soon as typing stops for a second, so 「2」
+/// on the way to 「2026」 is the year 2 for a moment (#327).
+private struct ClassicCustomDates: View {
+    @Environment(\.classicPalette) private var palette
+    @Environment(AppState.self) private var appState
+    /// Nil while the fields show the range in effect.
+    @State private var draft: (from: Date, to: Date)?
+
+    private var shown: (from: Date, to: Date) { draft ?? appState.normalizedCustomRange }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            field(Binding(get: { shown.from }, set: { draft = ($0, shown.to) }))
+
+            Text("–")
+                .font(.system(size: 12))
+                .foregroundStyle(palette.caption)
+
+            field(Binding(get: { shown.to }, set: { draft = (shown.from, $0) }))
+
+            Spacer(minLength: 0)
+
+            Button(action: apply) {
+                Text("应用")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.prominentLabel)
+                    .padding(.horizontal, 10)
+                    .frame(height: 24)
+                    .background(palette.prominentFill)
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(palette.inset)
+        .clipShape(RoundedRectangle(cornerRadius: 4))
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.insetBorder, lineWidth: 1))
+        // A new open, or a range set elsewhere (a skin, the new panel).
+        .onChange(of: appState.modernPanel.presentation) { draft = nil }
+        .onChange(of: appState.currentQueryRange) { draft = nil }
+    }
+
+    private func field(_ date: Binding<Date>) -> some View {
+        DatePicker("", selection: date, in: appState.customRangeLimits, displayedComponents: .date)
+            .labelsHidden()
+            .datePickerStyle(.compact)
+            .controlSize(.small)
+    }
+
+    private func apply() {
+        // The click leaves the field focused, with what was typed in the last
+        // second not written yet. Giving up focus writes it into the draft.
+        NSApp.keyWindow?.makeFirstResponder(nil)
+        if let draft {
+            appState.customRangeFrom = Calendar.current.startOfDay(for: draft.from)
+            appState.customRangeTo = Calendar.current.startOfDay(for: draft.to)
+            self.draft = nil
+        }
+        Task { await appState.fetchUsageData() }
     }
 }

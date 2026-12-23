@@ -520,6 +520,17 @@ struct SkinActionTests {
         #expect(surface.call("setPeriod", custom(-6, 0)) == .ok)
         #expect(f.state.normalizedCustomRange == (day(-6), day(0)))
         try await waitForDashboard { f.reads.usage == 2 }
+
+        // Days before the earliest one move to it (#327); the same call is then the same period.
+        for _ in 0..<2 {
+            f.user.send(.pressed)
+            #expect(surface.call("setPeriod", ["id": "custom", "from": "0002-01-01", "to": "0002-01-31"]) == .ok)
+            let earliest = f.state.customRangeLimits.lowerBound
+            #expect(f.state.normalizedCustomRange == (earliest, earliest))
+            try await waitForDashboard { f.reads.usage == 3 }
+            await f.settle()
+        }
+        #expect(f.reads.usage == 3)
     }
 
     // MARK: setFilters

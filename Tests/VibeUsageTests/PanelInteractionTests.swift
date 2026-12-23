@@ -445,6 +445,126 @@ final class PanelInteractionTests: XCTestCase {
         XCTAssertNil(state.takeDisclosureStart(now: 20.6))
     }
 
+    // MARK: - Custom dates (#327)
+
+    private func dateFields(in rig: PanelRig) -> [NSDatePicker] {
+        func collect(_ view: NSView) -> [NSDatePicker] {
+            (view as? NSDatePicker).map { [$0] } ?? view.subviews.flatMap(collect)
+        }
+        return collect(rig.host).sorted { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }
+    }
+
+    /// What a date field does when a typed or picked date is written.
+    private func pick(_ date: Date, in field: NSDatePicker) {
+        field.dateValue = date
+        field.sendAction(field.action, to: field.target)
+    }
+
+    private func day(_ offset: Int) -> Date {
+        let calendar = Calendar.current
+        return calendar.startOfDay(for: calendar.date(byAdding: .day, value: offset, to: Date())!)
+    }
+
+    /// The classic fields wrote every date straight into the range the chart
+    /// draws, so 「2」 typed for the year drew a bar for each of 739,000 days.
+    func testClassicCustomDatesAreDraftsUntilApplied() async throws {
+        let scene = PanelScene(id: "classic-dates", showQuotaSection: false, recent: .init(range: .custom))
+        let rig = try await PanelRig(scene, appearance: .dark)
+        defer { rig.close() }
+        let state = rig.state
+        state.interfaceStyle.select(.classic)
+        try await rig.waitUntil { dateFields(in: rig).count == 2 }
+        try await rig.settle()
+        let fields = dateFields(in: rig)
+        XCTAssertEqual(fields.count, 2)
+        guard fields.count == 2 else { return }
+        let shown = { fields.map(\.dateValue) }
+        let effective = { [state.normalizedCustomRange.from, state.normalizedCustomRange.to] }
+        func apply(_ expected: [Date]) async throws {
+            let field = fields[1].convert(fields[1].bounds, to: nil)
+            let row = rig.host.bounds.height - field.midY
+            let button = try XCTUnwrap(rig.controls { abs($0.frame.midY - row) < 4 && $0.frame.minX > field.maxX }.last)
+            try await rig.click(button) {
+                state.loadedUsageRange == .custom(from: expected[0], to: expected[1]) && !state.isLoadingData
+            }
+            XCTAssertEqual(effective(), expected)
+            XCTAssertEqual(state.loadedUsageRange, state.currentQueryRange, "应用 reads the range")
+            try await rig.waitUntil { shown() == expected }
+            XCTAssertEqual(shown(), expected, "The fields show the range in effect")
+        }
+        let initial = effective()
+        XCTAssertEqual(shown(), initial)
+        for field in fields {
+            XCTAssertEqual(field.minDate, state.customRangeLimits.lowerBound)
+            XCTAssertEqual(field.maxDate, state.customRangeLimits.upperBound)
+        }
+
+        // A draft changes neither the chart nor the next request, and a new open drops it.
+        pick(day(-40), in: fields[0])
+        try await rig.settle()
+        XCTAssertEqual(shown(), [day(-40), initial[1]])
+        XCTAssertEqual(effective(), initial)
+        state.modernPanel.panelDidOpen()
+        try await rig.waitUntil { shown() == initial }
+        XCTAssertEqual(shown(), initial, "A new open")
+
+        pick(day(-40), in: fields[0])
+        try await rig.settle()
+        try await apply([day(-40), initial[1]])
+        // The last day before the first one.
+        pick(day(-50), in: fields[1])
+        try await rig.settle()
+        XCTAssertEqual(effective(), [day(-40), initial[1]])
+        try await apply([day(-50), day(-40)])
+
+        // A range set elsewhere replaces the draft.
+        pick(day(-45), in: fields[0])
+        try await rig.settle()
+        state.customRangeFrom = day(-9)
+        state.customRangeTo = day(-3)
+        try await rig.waitUntil { shown() == [day(-9), day(-3)] }
+        XCTAssertEqual(shown(), [day(-9), day(-3)], "Set elsewhere")
+
+        // The years 2 and 9999 stop at the limits in the field already.
+        pick(.distantFuture, in: fields[1])
+        try await rig.settle()
+        XCTAssertEqual(shown(), [day(-9), day(0)])
+        for field in fields { pick(.distantPast, in: field) }
+        try await rig.settle()
+        XCTAssertEqual(effective(), [day(-9), day(-3)])
+        let earliest = state.customRangeLimits.lowerBound
+        try await apply([earliest, earliest])
+        XCTAssertEqual(state.visibleDayCount, 1)
+    }
+
+    /// The new panel's fields keep to the same limits.
+    func testModernCustomDatesKeepToTheLimits() async throws {
+        let rig = try await PanelRig(PanelScene(id: "modern-dates", recent: .init()), appearance: .dark)
+        defer { rig.close() }
+        let state = rig.state
+        let initial = state.normalizedCustomRange
+        state.modernPanel.filterMenu.open(.time)
+        state.modernPanel.filterMenu.customDraft = initial
+        try await rig.waitUntil { dateFields(in: rig).count == 2 }
+        try await rig.settle()
+        let fields = dateFields(in: rig)
+        XCTAssertEqual(fields.count, 2)
+        guard fields.count == 2 else { return }
+        for field in fields { pick(.distantPast, in: field) }
+        try await rig.settle()
+        XCTAssertTrue(state.normalizedCustomRange == initial && state.timeRange == .oneDay, "A draft")
+
+        let below = rig.host.bounds.height - fields[1].convert(fields[1].bounds, to: nil).minY
+        let button = try XCTUnwrap(rig.controls {
+            $0.height.near(22) && $0.minY > below && $0.minY < below + 24
+        }.last)
+        try await rig.click(button) { state.timeRange == .custom }
+        let earliest = state.customRangeLimits.lowerBound
+        XCTAssertTrue(state.normalizedCustomRange == (earliest, earliest))
+        XCTAssertEqual(state.timeRange, .custom)
+        XCTAssertFalse(state.modernPanel.filterMenu.isOpen)
+    }
+
     // MARK: - Classic card row
 
     private func classicCardRow(in root: NSView) throws -> NSScrollView {

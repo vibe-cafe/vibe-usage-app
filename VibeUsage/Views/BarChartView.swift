@@ -123,12 +123,12 @@ struct BarChartView: View {
             let calendar = Calendar.current
             let today = calendar.startOfDay(for: Date())
             let numDays = appState.visibleDayCount
+            let endDay = appState.timeRange == .custom
+                ? calendar.startOfDay(for: appState.normalizedCustomRange.to)
+                : today
             var result: [BarData] = []
 
             for i in stride(from: numDays - 1, through: 0, by: -1) {
-                let endDay = appState.timeRange == .custom
-                    ? calendar.startOfDay(for: appState.normalizedCustomRange.to)
-                    : today
                 if let date = calendar.date(byAdding: .day, value: -i, to: endDay) {
                     let formatter = DateFormatter()
                     formatter.dateFormat = "yyyy-MM-dd"

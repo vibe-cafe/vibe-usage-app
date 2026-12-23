@@ -589,9 +589,7 @@ private struct UsageCustomDates: View {
             .padding(.top, 2)
             .padding(.horizontal, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            Button {
-                apply(draft)
-            } label: {
+            Button(action: apply) {
                 Text("应用")
                     .font(ModernTheme.text(11, .semibold))
                     .foregroundStyle(theme.prominentLabel)
@@ -608,14 +606,17 @@ private struct UsageCustomDates: View {
     }
 
     private func field(_ date: Date, set: @escaping (Date) -> Void) -> some View {
-        ModernDateField(date: date, onChange: set)
+        ModernDateField(date: date, limits: appState.customRangeLimits, onChange: set)
             .frame(width: 64, height: 14)
             .padding(.horizontal, 7)
             .frame(height: 22)
             .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(theme.text.opacity(0.08)))
     }
 
-    private func apply(_ draft: (from: Date, to: Date)) {
+    private func apply() {
+        // As in the classic panel: write what was typed in the last second.
+        NSApp.keyWindow?.makeFirstResponder(nil)
+        let draft = menu.customDraft ?? appState.normalizedCustomRange
         let calendar = Calendar.current
         appState.customRangeFrom = calendar.startOfDay(for: draft.from)
         appState.customRangeTo = calendar.startOfDay(for: draft.to)
@@ -629,6 +630,7 @@ private struct UsageCustomDates: View {
 private struct ModernDateField: NSViewRepresentable {
     @Environment(\.modernTheme) private var theme
     let date: Date
+    let limits: ClosedRange<Date>
     let onChange: (Date) -> Void
 
     func makeNSView(context: Context) -> NSDatePicker {
@@ -643,7 +645,8 @@ private struct ModernDateField: NSViewRepresentable {
         // the user's own short format can be 「2026年11月 3日」.
         picker.locale = Locale(identifier: "sv_SE")
         picker.font = NSFont(name: "JetBrainsMono-Regular", size: 11) ?? .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        picker.maxDate = Date()
+        picker.minDate = limits.lowerBound
+        picker.maxDate = limits.upperBound
         picker.target = context.coordinator
         picker.action = #selector(Coordinator.changed(_:))
         picker.dateValue = date
