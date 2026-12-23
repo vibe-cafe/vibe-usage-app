@@ -540,17 +540,17 @@ private struct ClassicCustomDates: View {
         .onChange(of: appState.currentQueryRange) { draft = nil }
     }
 
+    /// No first day here: the field would turn 「2」, on the way to 2025, into
+    /// 2023-01-01, and the month and day would be lost. 「应用」 keeps to it.
     private func field(_ date: Binding<Date>) -> some View {
-        DatePicker("", selection: date, in: appState.customRangeLimits, displayedComponents: .date)
+        DatePicker("", selection: date, in: ...appState.customRangeLimits.upperBound, displayedComponents: .date)
             .labelsHidden()
             .datePickerStyle(.compact)
             .controlSize(.small)
     }
 
     private func apply() {
-        // The click leaves the field focused, with what was typed in the last
-        // second not written yet. Giving up focus writes it into the draft.
-        NSApp.keyWindow?.makeFirstResponder(nil)
+        NSDatePicker.endTyping()
         if let draft {
             appState.customRangeFrom = Calendar.current.startOfDay(for: draft.from)
             appState.customRangeTo = Calendar.current.startOfDay(for: draft.to)

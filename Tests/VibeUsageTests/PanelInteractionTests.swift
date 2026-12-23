@@ -460,9 +460,29 @@ final class PanelInteractionTests: XCTestCase {
         field.sendAction(field.action, to: field.target)
     }
 
-    private func day(_ offset: Int) -> Date {
-        let calendar = Calendar.current
-        return calendar.startOfDay(for: calendar.date(byAdding: .day, value: offset, to: Date())!)
+    /// The same month and day in another year.
+    private func year(_ year: Int, of date: Date) -> Date {
+        let calendar = Calendar(identifier: .gregorian)
+        var parts = calendar.dateComponents([.year, .month, .day], from: date)
+        parts.year = year
+        return calendar.date(from: parts)!
+    }
+
+    /// 「应用」 on the classic panel's row of dates.
+    private func classicApply(in rig: PanelRig) throws -> PanelRig.Control {
+        let field = try XCTUnwrap(dateFields(in: rig).last)
+        let frame = field.convert(field.bounds, to: nil)
+        let row = rig.host.bounds.height - frame.midY
+        return try XCTUnwrap(rig.controls { abs($0.frame.midY - row) < 4 && $0.frame.minX > frame.maxX }.last)
+    }
+
+    /// 「应用」 under the new panel's dates.
+    private func modernApply(in rig: PanelRig) throws -> PanelRig.Control {
+        let field = try XCTUnwrap(dateFields(in: rig).last)
+        let below = rig.host.bounds.height - field.convert(field.bounds, to: nil).minY
+        return try XCTUnwrap(rig.controls {
+            $0.height.near(22) && $0.minY > below && $0.minY < below + 24
+        }.last)
     }
 
     /// The classic fields wrote every date straight into the range the chart
@@ -472,6 +492,13 @@ final class PanelInteractionTests: XCTestCase {
         let rig = try await PanelRig(scene, appearance: .dark)
         defer { rig.close() }
         let state = rig.state
+        // One day for the whole test, also across midnight.
+        let now = Date()
+        state.usageNow = { now }
+        func day(_ offset: Int) -> Date {
+            let calendar = Calendar.current
+            return calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: now))!
+        }
         state.interfaceStyle.select(.classic)
         try await rig.waitUntil { dateFields(in: rig).count == 2 }
         try await rig.settle()
@@ -481,10 +508,7 @@ final class PanelInteractionTests: XCTestCase {
         let shown = { fields.map(\.dateValue) }
         let effective = { [state.normalizedCustomRange.from, state.normalizedCustomRange.to] }
         func apply(_ expected: [Date]) async throws {
-            let field = fields[1].convert(fields[1].bounds, to: nil)
-            let row = rig.host.bounds.height - field.midY
-            let button = try XCTUnwrap(rig.controls { abs($0.frame.midY - row) < 4 && $0.frame.minX > field.maxX }.last)
-            try await rig.click(button) {
+            try await rig.click(try classicApply(in: rig)) {
                 state.loadedUsageRange == .custom(from: expected[0], to: expected[1]) && !state.isLoadingData
             }
             XCTAssertEqual(effective(), expected)
@@ -494,10 +518,7 @@ final class PanelInteractionTests: XCTestCase {
         }
         let initial = effective()
         XCTAssertEqual(shown(), initial)
-        for field in fields {
-            XCTAssertEqual(field.minDate, state.customRangeLimits.lowerBound)
-            XCTAssertEqual(field.maxDate, state.customRangeLimits.upperBound)
-        }
+        for field in fields { XCTAssertEqual(field.maxDate, state.customRangeLimits.upperBound) }
 
         // A draft changes neither the chart nor the next request, and a new open drops it.
         pick(day(-40), in: fields[0])
@@ -525,44 +546,102 @@ final class PanelInteractionTests: XCTestCase {
         try await rig.waitUntil { shown() == [day(-9), day(-3)] }
         XCTAssertEqual(shown(), [day(-9), day(-3)], "Set elsewhere")
 
-        // The years 2 and 9999 stop at the limits in the field already.
+        // 「2」, on the way to 2025, keeps the month and day for the whole year
+        // to come. Applied as it is, it is the first day of the limits.
+        let half = year(2, of: day(-9))
+        pick(half, in: fields[0])
+        try await rig.settle()
+        XCTAssertEqual(shown(), [half, day(-3)])
+        XCTAssertEqual(effective(), [day(-9), day(-3)])
+        pick(year(2025, of: fields[0].dateValue), in: fields[0])
+        try await rig.settle()
+        XCTAssertEqual(shown(), [year(2025, of: day(-9)), day(-3)])
+        pick(half, in: fields[0])
+        try await rig.settle()
+        let earliest = state.customRangeLimits.lowerBound
+        try await apply([earliest, day(-3)])
+
+        // The field itself stops at today.
         pick(.distantFuture, in: fields[1])
         try await rig.settle()
-        XCTAssertEqual(shown(), [day(-9), day(0)])
+        XCTAssertEqual(shown(), [earliest, day(0)])
         for field in fields { pick(.distantPast, in: field) }
         try await rig.settle()
-        XCTAssertEqual(effective(), [day(-9), day(-3)])
-        let earliest = state.customRangeLimits.lowerBound
         try await apply([earliest, earliest])
         XCTAssertEqual(state.visibleDayCount, 1)
     }
 
-    /// The new panel's fields keep to the same limits.
+    /// The new panel's dates come within the same limits when applied.
     func testModernCustomDatesKeepToTheLimits() async throws {
         let rig = try await PanelRig(PanelScene(id: "modern-dates", recent: .init()), appearance: .dark)
         defer { rig.close() }
         let state = rig.state
         let initial = state.normalizedCustomRange
-        state.modernPanel.filterMenu.open(.time)
-        state.modernPanel.filterMenu.customDraft = initial
+        let menu = state.modernPanel.filterMenu
+        menu.open(.time)
+        menu.customDraft = initial
         try await rig.waitUntil { dateFields(in: rig).count == 2 }
         try await rig.settle()
         let fields = dateFields(in: rig)
         XCTAssertEqual(fields.count, 2)
         guard fields.count == 2 else { return }
-        for field in fields { pick(.distantPast, in: field) }
+
+        // 「2」, on the way to 2025, keeps the month and day.
+        let half = year(2, of: initial.from)
+        pick(half, in: fields[0])
+        try await rig.settle()
+        XCTAssertEqual(fields[0].dateValue, half)
+        pick(year(2025, of: fields[0].dateValue), in: fields[0])
+        try await rig.settle()
+        XCTAssertEqual(menu.customDraft?.from, year(2025, of: initial.from))
+
+        // Both fields write before the panel draws again.
+        for field in fields { pick(half, in: field) }
+        XCTAssertTrue(try XCTUnwrap(menu.customDraft) == (half, half))
         try await rig.settle()
         XCTAssertTrue(state.normalizedCustomRange == initial && state.timeRange == .oneDay, "A draft")
 
-        let below = rig.host.bounds.height - fields[1].convert(fields[1].bounds, to: nil).minY
-        let button = try XCTUnwrap(rig.controls {
-            $0.height.near(22) && $0.minY > below && $0.minY < below + 24
-        }.last)
-        try await rig.click(button) { state.timeRange == .custom }
+        try await rig.click(try modernApply(in: rig)) { state.timeRange == .custom }
         let earliest = state.customRangeLimits.lowerBound
         XCTAssertTrue(state.normalizedCustomRange == (earliest, earliest))
         XCTAssertEqual(state.timeRange, .custom)
-        XCTAssertFalse(state.modernPanel.filterMenu.isOpen)
+        XCTAssertFalse(menu.isOpen)
+    }
+
+    /// A date field writes a digit a second after the key, or when it loses
+    /// the focus, which a SwiftUI button does not take. 「应用」 right after the
+    /// key still applies it. The panel is not `NSApp.keyWindow` here, nor when
+    /// the menu bar item opens it.
+    func testApplyTakesTheDigitJustTyped() async throws {
+        let from = try XCTUnwrap(Formatters.dateFromDayKey("2025-11-17"))
+        for style in [InterfaceStyle.classic, .modern] {
+            let scene = style == .classic
+                ? PanelScene(id: "typed-classic", showQuotaSection: false, recent: .init(range: .custom))
+                : PanelScene(id: "typed-modern", recent: .init())
+            let rig = try await PanelRig(scene, appearance: .dark)
+            defer { rig.close() }
+            let state = rig.state
+            state.customRangeFrom = from
+            state.customRangeTo = from
+            state.interfaceStyle.select(style)
+            if style == .modern {
+                state.modernPanel.filterMenu.open(.time)
+                state.modernPanel.filterMenu.customDraft = (from, from)
+            }
+            try await rig.waitUntil { dateFields(in: rig).first?.dateValue == from }
+            try await rig.settle()
+            let field = try XCTUnwrap(dateFields(in: rig).first)
+            let button = try style == .classic ? classicApply(in: rig) : modernApply(in: rig)
+
+            XCTAssertTrue(rig.panel.makeFirstResponder(field))
+            try rig.press("1", keyCode: 18)
+            try await rig.click(button) { state.normalizedCustomRange.from != from }
+            // The field starts at its first part: the year, the month or the
+            // day, as the system's language orders them.
+            let typed = ["2023-01-01", "2025-01-17", "2025-11-01"].compactMap(Formatters.dateFromDayKey)
+            XCTAssertTrue(typed.contains(state.normalizedCustomRange.from),
+                          "\(style): \(state.normalizedCustomRange.from)")
+        }
     }
 
     // MARK: - Classic card row
@@ -805,6 +884,16 @@ private final class PanelRig {
         try sendClick(at: point)
         try await settle()
         try await waitUntil(effect)
+    }
+
+    /// A key press for the panel's first responder, in the same turn.
+    func press(_ character: String, keyCode: UInt16) throws {
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            panel.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber, context: nil, characters: character,
+                charactersIgnoringModifiers: character, isARepeat: false, keyCode: keyCode)))
+        }
     }
 
     /// Clicks a disclosure and returns the instant it noted and the height

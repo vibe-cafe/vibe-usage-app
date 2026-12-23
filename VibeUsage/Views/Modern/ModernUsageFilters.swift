@@ -575,8 +575,10 @@ private struct UsageCustomDates: View {
     @Environment(AppState.self) private var appState
     @Environment(UsageFilterMenuState.self) private var menu
 
+    /// Read again by each write: both fields can write between two renders.
+    private var draft: (from: Date, to: Date) { menu.customDraft ?? appState.normalizedCustomRange }
+
     var body: some View {
-        let draft = menu.customDraft ?? (appState.normalizedCustomRange.from, appState.normalizedCustomRange.to)
         VStack(alignment: .trailing, spacing: 0) {
             HStack(spacing: 5) {
                 field(draft.from) { menu.customDraft = ($0, draft.to) }
@@ -606,7 +608,7 @@ private struct UsageCustomDates: View {
     }
 
     private func field(_ date: Date, set: @escaping (Date) -> Void) -> some View {
-        ModernDateField(date: date, limits: appState.customRangeLimits, onChange: set)
+        ModernDateField(date: date, onChange: set)
             .frame(width: 64, height: 14)
             .padding(.horizontal, 7)
             .frame(height: 22)
@@ -614,9 +616,8 @@ private struct UsageCustomDates: View {
     }
 
     private func apply() {
-        // As in the classic panel: write what was typed in the last second.
-        NSApp.keyWindow?.makeFirstResponder(nil)
-        let draft = menu.customDraft ?? appState.normalizedCustomRange
+        NSDatePicker.endTyping()
+        let draft = self.draft
         let calendar = Calendar.current
         appState.customRangeFrom = calendar.startOfDay(for: draft.from)
         appState.customRangeTo = calendar.startOfDay(for: draft.to)
@@ -630,7 +631,6 @@ private struct UsageCustomDates: View {
 private struct ModernDateField: NSViewRepresentable {
     @Environment(\.modernTheme) private var theme
     let date: Date
-    let limits: ClosedRange<Date>
     let onChange: (Date) -> Void
 
     func makeNSView(context: Context) -> NSDatePicker {
@@ -645,8 +645,8 @@ private struct ModernDateField: NSViewRepresentable {
         // the user's own short format can be 「2026年11月 3日」.
         picker.locale = Locale(identifier: "sv_SE")
         picker.font = NSFont(name: "JetBrainsMono-Regular", size: 11) ?? .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        picker.minDate = limits.lowerBound
-        picker.maxDate = limits.upperBound
+        // No minDate, see `ClassicCustomDates`.
+        picker.maxDate = Date()
         picker.target = context.coordinator
         picker.action = #selector(Coordinator.changed(_:))
         picker.dateValue = date
