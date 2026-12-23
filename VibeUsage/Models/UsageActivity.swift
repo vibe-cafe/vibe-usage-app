@@ -124,7 +124,10 @@ struct ActivityReport: Equatable {
         }
     }
 
-    func time(in key: String) -> ActivityTime? {
+    /// `start`, when given, is the period's own: one that began after the read
+    /// is unknown, not idle (a failed refresh keeps the older report, #313).
+    func time(in key: String, startingAt start: Date? = nil) -> ActivityTime? {
+        if let start, start >= coverageEnd { return nil }
         // A day key ("yyyy-MM-dd") asked of an hourly report: the sum of its hours.
         if isHourly, key.count == 10 {
             guard let firstDayKey, key >= firstDayKey else { return nil }

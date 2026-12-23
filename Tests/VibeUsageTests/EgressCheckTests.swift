@@ -217,8 +217,6 @@ struct EgressCheckTests {
         // A proxy for all hosts (system, the app's own, or the SOCKS relay).
         #expect(route(["HTTPS_PROXY": proxy, "HTTP_PROXY": proxy], [:]) == .proxied)
         #expect(route(["http_proxy": proxy], [:]) == .proxied)
-        // Claude Code follows no ALL_PROXY / SOCKS of its own.
-        #expect(route(["ALL_PROXY": "socks5://127.0.0.1:7891"], [:]) == .direct("api.anthropic.com"))
         // A host the PAC sends direct, added to NO_PROXY by claudeLaunch.
         #expect(route(["HTTPS_PROXY": proxy, "NO_PROXY": "localhost,127.0.0.1,::1,claude.ai"], [:]) == .direct("claude.ai"))
         // A proxy set only in Claude Code's own settings.json is a proxy...
@@ -255,6 +253,75 @@ struct EgressCheckTests {
         defer { TestPreferences.remove(offSuite) }
         try await EgressCheck.checkClaude(environment: ["HTTPS_PROXY": proxy, "NO_PROXY": ".anthropic.com"],
             settingsEnvironment: [:], defaults: off, checker: check)
+    }
+
+    /// Claude Code ignores a SOCKS address in `ALL_PROXY` and connects direct
+    /// past it (#174): judged by what it is started with, so one the relay
+    /// follows is a proxy, and one it cannot follow pauses the read. What
+    /// `HTTPS_PROXY` / `HTTP_PROXY` name it follows, as an HTTP proxy whatever
+    /// the scheme.
+    @Test
+    func aSOCKSProxyOnlyInALLPROXYIsFollowedOrPaused() async throws {
+        let socks = "socks5://127.0.0.1:7891"
+        let http = "http://127.0.0.1:7890"
+        /// The environment Claude Code is started with, no proxy on this Mac.
+        func launched(_ own: [String: String], _ settings: [String: String] = [:]) async -> [String: String] {
+            let launch = await SystemProxy.claudeLaunch(
+                base: own, settings: settings, routes: { $0.map { (host: $0, route: .direct) } })
+            launch.relay?.stop()
+            return launch.environment
+        }
+        func route(_ own: [String: String], _ settings: [String: String] = [:]) async -> EgressCheck.ClaudeRoute {
+            EgressCheck.claudeRoute(environment: await launched(own, settings), settingsEnvironment: settings)
+        }
+
+        for value in [socks, " SOCKS5H://127.0.0.1:7891 ", "socks://[::1]:7891"] {
+            for name in ["ALL_PROXY", "all_proxy"] {
+                #expect(await route([name: value]) == .proxied, "\(name) \(value)")
+                #expect(await route([:], [name: value]) == .proxied, "settings.json \(name) \(value)")
+            }
+        }
+        #expect(await route(["ALL_PROXY": socks, "HTTPS_PROXY": ""]) == .proxied)
+        // The relay takes neither SOCKS4 nor a password.
+        let unusable = ["socks4://127.0.0.1:7891", "socks5://user:secret@127.0.0.1:7891"]
+        for value in unusable {
+            #expect(await route(["ALL_PROXY": value]) == .proxyUnusable, "\(value)")
+            #expect(await route([:], ["ALL_PROXY": value]) == .proxyUnusable, "settings.json \(value)")
+        }
+
+        // An HTTP proxy beside it (a common client setup) is the one used.
+        for value in [socks] + unusable {
+            #expect(await route(["HTTPS_PROXY": http, "HTTP_PROXY": http, "ALL_PROXY": value]) == .proxied, "\(value)")
+            #expect(await route(["ALL_PROXY": value], ["HTTPS_PROXY": http]) == .proxied, "\(value)")
+        }
+        // The proxy variables themselves, SOCKS or without a scheme.
+        for value in [socks, "socks4://127.0.0.1:7891", "127.0.0.1:7890"] {
+            #expect(await route(["HTTPS_PROXY": value]) == .proxied, "\(value)")
+            #expect(await route([:], ["HTTPS_PROXY": value]) == .proxied, "settings.json \(value)")
+        }
+        // The user's own bypass list still rules: a host it sends direct is
+        // checked as such, one it may send direct is not let through.
+        #expect(await route(["ALL_PROXY": socks, "NO_PROXY": "claude.ai"]) == .direct("claude.ai"))
+        #expect(await route(["ALL_PROXY": socks, "NO_PROXY": ".anthropic.com"]) == .unsure)
+        for value in [socks] + unusable {
+            #expect(await route(["ALL_PROXY": value, "NO_PROXY": "*"]) == .direct("api.anthropic.com"), "\(value)")
+        }
+        #expect(await route(["ALL_PROXY": unusable[0], "NO_PROXY": "api.anthropic.com"]) == .proxyUnusable)
+
+        // Paused under every setting, with nothing sent, the check included.
+        for (mode, enabled, required) in [("自动判断", true, false), ("照常读取", false, false), ("暂停读取", true, true)] {
+            let (store, suite) = defaults(enabled: enabled, requireProxy: required)
+            defer { TestPreferences.remove(suite) }
+            let calls = Box<[String]>([])
+            let environment = await launched(["ALL_PROXY": unusable[1]])
+            await #expect(throws: EgressCheck.Paused(reason: .proxyUnsupported), "\(mode)") {
+                try await EgressCheck.checkClaude(environment: environment, settingsEnvironment: [:],
+                                                  defaults: store, checker: checker(answer: Box<String?>("US"), calls: calls))
+            }
+            #expect(calls.value.isEmpty, "\(mode)")
+        }
+        let reason = EgressCheck.Paused(reason: .proxyUnsupported)
+        #expect(reason.rateLimitFailure == .absent && reason.liveFailure == .proxyUnsupported)
     }
 
     @Test

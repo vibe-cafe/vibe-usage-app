@@ -15,18 +15,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let appState = AppState()
     private let updaterViewModel = UpdaterViewModel()
     private var menuBarController: MenuBarController?
-    private var launchedAsLoginItem = false
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         appState.appearance.followSystem(NSApplication.shared)
-        // The open-application event is current only while launching.
-        launchedAsLoginItem = LoginLaunch.isLoginItemLaunch()
         // Before any view: the new panel's typefaces.
         AppFonts.registerAppFonts()
         ApplicationMenu(settingsTarget: self).install(in: NSApp)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // The open-application event is current from here on, only while this
+        // method runs (nil in `applicationWillFinishLaunching`, #176).
+        let launchedAsLoginItem = LoginLaunch.isLoginItemLaunch()
         ActivationCoordinator.shared.applyDockPreference()
         if launchedAsLoginItem {
             // The proxy client may not be up yet: network reads wait for it.

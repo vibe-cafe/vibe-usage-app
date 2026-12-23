@@ -585,7 +585,7 @@ struct DiagnosticSummaryTests {
         }
 
         #expect(outcome("同步完成", exit: 0) == .init(result: .success))
-        #expect(outcome(timedOut: true) == .init(result: .timedOut))
+        #expect(outcome(timedOut: true) == .init(result: .timedOut, gotNoAnswer: true))
         #expect(outcome("", "✗ API Key 无效，请运行 `npx @vibe-cafe/vibe-usage init` 重新配置。")
             == .init(result: .failure, reason: .keyRejected))
         #expect(outcome("", "npm error code ENOTFOUND\nnpm error network request to https://registry.npmjs.org/@vibe-cafe%2fvibe-usage failed")
@@ -593,7 +593,7 @@ struct DiagnosticSummaryTests {
         #expect(outcome("", "error: GET https://registry.npmjs.org/@vibe-cafe%2fvibe-usage - 404")
             == .init(result: .launchFailed, reason: .launcherFailed))
         #expect(outcome("", "✗ 同步失败: connect ECONNREFUSED 10.0.0.1:443")
-            == .init(result: .failure, reason: .network))
+            == .init(result: .failure, reason: .network, gotNoAnswer: true))
         #expect(outcome("", "RangeError: Invalid string length")
             == .init(result: .failure, reason: .cliCrashed))
         #expect(outcome("", "something unexpected", exit: 3)
@@ -722,13 +722,14 @@ struct DiagnosticSummaryTests {
             ("vibe-usage launcher: Error: cli failed to load", .other),
         ]
         for (stderr, stage) in failures {
-            #expect(outcome("", stderr) == .init(result: .launchFailed, reason: .launcherFailed, launcherStage: stage), "\(stderr)")
+            #expect(outcome("", stderr) == .init(result: .launchFailed, reason: .launcherFailed, launcherStage: stage,
+                                                 gotNoAnswer: stage == .network), "\(stderr)")
         }
         // #34 on Windows: a crash inside the CLI's run() carries no prefix.
         #expect(outcome("", "Error: cli crashed\n    at run (file:///x/src/index.js:1:1)", exit: 1)
             == .init(result: .failure, reason: .other, exitCode: 1))
         // A timeout is the app's own verdict, as before.
         #expect(SyncEngine.outcome(for: .init(stdout: "", stderr: notice, exitCode: 15, timedOut: true))
-            == .init(result: .timedOut))
+            == .init(result: .timedOut, gotNoAnswer: true))
     }
 }

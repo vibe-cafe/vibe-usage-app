@@ -55,9 +55,11 @@ enum ClaudeUsageProbe {
         /// `rate_limits_available: false` — API key / Bedrock / Vertex session,
         /// where plan limits genuinely do not apply.
         case limitsNotApplicable
+        /// Claude Code has no sign-in of any kind (`isSignedOut`, #291).
+        case notSignedIn
         /// Answered, but `rate_limits` was null: the binary's own fetch of the
-        /// usage endpoint failed (offline, or logged out). Distinct from
-        /// `limitsNotApplicable` because here a retry can succeed.
+        /// usage endpoint failed (offline, or a sign-in that lapsed). Distinct
+        /// from `limitsNotApplicable` because here a retry can succeed.
         case limitsUnavailable
         /// The organization's managed settings force Claude Code's
         /// nonessential traffic off (`ClaudeNonessentialTraffic.isForcedByPolicy`).
@@ -71,6 +73,8 @@ enum ClaudeUsageProbe {
                 return .absent
             case .limitsNotApplicable, .nonessentialTrafficDisabled:
                 return .notApplicable
+            case .notSignedIn:
+                return .unauthorized
             case let .allCandidatesFailed(underlying):
                 return (underlying as? any RateLimitFetchError)?.rateLimitFailure ?? .transient
             case .launchFailed, .timedOut, .noResponse, .limitsUnavailable:
@@ -88,6 +92,7 @@ enum ClaudeUsageProbe {
             case .timedOut: return .claudeTimedOut
             case .noResponse: return .claudeNoResponse
             case .limitsUnavailable: return .claudeNoWindows
+            case .notSignedIn: return .credentialsNotFound
             case .limitsNotApplicable, .nonessentialTrafficDisabled: return nil
             case let .allCandidatesFailed(underlying):
                 // Anything else `run` can throw is a failed write to the
@@ -118,13 +123,13 @@ enum ClaudeUsageProbe {
         // Claude Code reads proxy variables, never system settings: hand it
         // the system proxy for Anthropic's hosts (`SystemProxy`), through a
         // relay for this probe alone when that proxy is SOCKS.
-        let launch = await SystemProxy.claudeLaunch(base: ProcessInfo.processInfo.environment)
+        let settings = EgressCheck.claudeSettingsProxyEnvironment(base: ProcessInfo.processInfo.environment)
+        let launch = await SystemProxy.claudeLaunch(base: ProcessInfo.processInfo.environment, settings: settings)
         defer { launch.relay?.stop() }
         // Claude Code would reach Anthropic direct with that environment:
         // confirm the egress before it starts with the user's login
         // (`EgressCheck`; throws `EgressCheck.Paused`). Nothing to start,
         // nothing to check.
-        let settings = EgressCheck.claudeSettingsProxyEnvironment(base: ProcessInfo.processInfo.environment)
         if !candidates.isEmpty {
             try await EgressCheck.checkClaude(environment: launch.environment, settingsEnvironment: settings)
         }
@@ -194,7 +199,7 @@ enum ClaudeUsageProbe {
                     throw ProbeError.noResponse
                 }
                 if limitsAreNotApplicable(payload) {
-                    throw ProbeError.limitsNotApplicable
+                    throw reply.isSignedOut ? ProbeError.notSignedIn : ProbeError.limitsNotApplicable
                 }
                 guard var snapshot = parse(
                     payload, initializeSubscriptionType: reply.initializeSubscriptionType, now: now
@@ -218,6 +223,11 @@ enum ClaudeUsageProbe {
                 recorder.update(slot) { $0.outcome = .notApplicable }
                 finish()
                 throw ProbeError.limitsNotApplicable
+            } catch ProbeError.notSignedIn {
+                // Definitive too: every binary reads the same sign-in.
+                recorder.update(slot) { $0.outcome = .failed(.credentialsNotFound) }
+                finish()
+                throw ProbeError.notSignedIn
             } catch {
                 debugLog("[rate-limit] claude probe via \(candidate.label) failed: \(error)")
                 let reason = (error as? ProbeError)?.liveFailure ?? .claudeNoResponse
@@ -567,7 +577,7 @@ enum ClaudeUsageProbe {
     }
 
     private typealias UsageReply = (
-        usage: Data, accountScope: ClaudeQuotaAccountScope?, initializeSubscriptionType: String?
+        usage: Data, accountScope: ClaudeQuotaAccountScope?, initializeSubscriptionType: String?, isSignedOut: Bool
     )
 
     private static func run(
@@ -706,6 +716,7 @@ enum ClaudeUsageProbe {
         var sentUsageRequest = false
         var accountScope: ClaudeQuotaAccountScope?
         var initializeSubscriptionType: String?
+        var isSignedOut = false
         func handleLine(_ line: Data) throws -> UsageReply? {
             try Task.checkCancellation()
             guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
@@ -721,6 +732,7 @@ enum ClaudeUsageProbe {
                     accountScope = ClaudeQuotaAccountScope(email: account["email"] as? String,
                                                           organization: account["organization"] as? String)
                     initializeSubscriptionType = account["subscriptionType"] as? String
+                    isSignedOut = Self.isSignedOut(account)
                 }
                 onStep(.initialized)
                 sentUsageRequest = true
@@ -740,7 +752,7 @@ enum ClaudeUsageProbe {
                 else {
                     throw ProbeError.noResponse
                 }
-                return (data, accountScope, initializeSubscriptionType)
+                return (data, accountScope, initializeSubscriptionType, isSignedOut)
             default:
                 break
             }
@@ -904,6 +916,18 @@ enum ClaudeUsageProbe {
     /// condition isn't retried against every candidate binary.
     static func limitsAreNotApplicable(_ payload: [String: Any]) -> Bool {
         payload["rate_limits_available"] as? Bool == false
+    }
+
+    /// Whether the `initialize` reply's `account` says Claude Code has no
+    /// sign-in at all: no token of any source, no API key, and Anthropic
+    /// itself as the provider. Measured on Claude Code 2.1.332 and 2.1.354
+    /// (2026-12-23): `rate_limits_available` is false for this as well as for
+    /// a token, an API key, `apiKeyHelper` and Bedrock, each of which differs
+    /// here; a subscription sign-in, lapsed too, has no `tokenSource`. An
+    /// older Claude Code that does not report these stays `limitsNotApplicable`.
+    static func isSignedOut(_ account: [String: Any]) -> Bool {
+        account["tokenSource"] as? String == "none" && account["apiKeySource"] == nil
+            && account["apiProvider"] as? String == "firstParty"
     }
 
     static func modelScopedMeters(_ raw: Any?) -> [RateLimitMeter] {

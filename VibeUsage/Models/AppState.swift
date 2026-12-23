@@ -855,6 +855,7 @@ final class AppState {
             usageAccount &+= 1
             heldReadRecovery?.stop()
             heldReads = []
+            endHeldSync()
             clearRangeCaches()
             activityTask?.cancel()
             activityTask = nil
@@ -871,6 +872,9 @@ final class AppState {
             buckets = []
             usageNames = nil
             yearReview = nil
+            // Picked from the previous account's terminals, tools, models and
+            // projects. After `activityRange`, so this starts no read (#214).
+            filters = FilterState()
         }
         config = latest
         isConfigured = latest?.apiKey != nil
@@ -909,9 +913,11 @@ final class AppState {
         _ = await (sync, quotas)
     }
 
-    func triggerSync(_ trigger: SyncRecord.Trigger = .manual) async {
+    /// `madeUp`: run once more after a sync held for the proxy (`holdSync`).
+    func triggerSync(_ trigger: SyncRecord.Trigger = .manual, madeUp: Bool = false) async {
         guard isConfigured, syncStatus != .syncing else { return }
         syncStatus = .syncing
+        endHeldSync()
         // Any sync, manual ones too, waits for a login launch's proxy. A reset
         // or relink in the meantime drops this one.
         let account = config?.apiKey
@@ -972,6 +978,11 @@ final class AppState {
                 syncStatus = .error(message)
             }
             lastSyncMessage = message
+            var unresolved = false
+            if case .proxyUnresolved = error { unresolved = true }
+            if unresolved || outcome?.gotNoAnswer == true {
+                await holdSync(trigger, madeUp: madeUp, unresolved: unresolved)
+            }
         }
     }
 
@@ -1303,16 +1314,19 @@ final class AppState {
             await self.waitForLaunchNetwork()
             guard !Task.isCancelled else { return }
             let coverageEnd = self.usageNow()
-            let result: UsageActivity?
+            var result: UsageActivity?
             do {
                 result = try await self.activityFetcher(server, key, range, filters, hourly)
                 self.noteReadArrived(.activity, range: range, account: account)
             } catch {
                 self.noteHeldRead(.activity, error, account: account)
-                result = nil
             }
             guard !Task.isCancelled else { return }
-            self.activity = result.map { ActivityReport($0, rangeStart: start, hourly: hourly, coverageEnd: coverageEnd) }
+            // A failed refresh keeps this query's report, as cost and Tokens
+            // keep theirs; a changed query already cleared it above (#313).
+            if let result {
+                self.activity = ActivityReport(result, rangeStart: start, hourly: hourly, coverageEnd: coverageEnd)
+            }
             self.activityTask = nil
         }
     }
@@ -1759,6 +1773,14 @@ final class AppState {
         guard let url = server.url(for: "api/usage") else { return true }
         return await SystemProxy.followableRoutes(for: [url], routes: SystemProxy.serverRoutes) != nil
     }
+    /// Whether that route is a proxy that answers: what a held sync waits
+    /// for (`holdSync`). A seam for tests.
+    @ObservationIgnored var serverProxyIsReady: @MainActor (UsageServer) async -> Bool = { server in
+        guard let url = server.url(for: "api/usage"),
+              let route = await SystemProxy.followableRoutes(for: [url], routes: SystemProxy.serverRoutes)?.first
+        else { return false }
+        return route != .direct
+    }
     /// The waits between those checks (tests: no real time).
     @ObservationIgnored lazy var routeRecoveryTiming: RouteRecovery.Timing = .live
     /// Runs only while a dashboard read is held. Several held reads (usage,
@@ -1798,6 +1820,47 @@ final class AppState {
 
     /// Whether a held dashboard read waits for the route.
     var isWaitingForServerRoute: Bool { heldReadRecovery?.isWaiting ?? false }
+
+    /// Runs only while a sync is held.
+    @ObservationIgnored private var heldSyncRecovery: RouteRecovery?
+    @ObservationIgnored private var heldSyncID = 0
+
+    /// The next sync of any kind and an account or server change end the wait,
+    /// also one whose route is still being checked (`holdSync`).
+    private func endHeldSync() {
+        heldSyncID &+= 1
+        heldSyncRecovery?.stop()
+    }
+
+    /// A sync got no answer. When the user's proxy is why (the route to the
+    /// server cannot be followed), sync once more as soon as that route is a
+    /// proxy that answers, instead of at the next 30-minute tick (#312). A
+    /// direct route does not end the wait: a proxy client that restarts takes
+    /// the system proxy away for a moment, and a whole sync started then would
+    /// send the Cursor read, which carries the user's login, without the proxy.
+    /// Over a route that can be followed, direct included, the server itself
+    /// did not answer: left to that tick. A run that had only the closed port
+    /// to go to (`unresolved`) is held without asking, since its proxy may be
+    /// back by now — but a made-up one is asked about like any other, so one
+    /// that keeps failing does not start the next. The sync itself goes through
+    /// the same route decision as any other.
+    private func holdSync(_ trigger: SyncRecord.Trigger, madeUp: Bool, unresolved: Bool) async {
+        let id = heldSyncID
+        if madeUp || !unresolved, await serverRouteIsReady(usageServer) { return }
+        guard id == heldSyncID else { return }
+        let recovery = RouteRecovery(timing: routeRecoveryTiming) { [weak self] in
+            guard let self else { return false }
+            return await self.serverProxyIsReady(self.usageServer)
+        } onReady: { [weak self] in
+            guard let self else { return }
+            Task { if id == self.heldSyncID { await self.triggerSync(trigger, madeUp: true) } }
+        }
+        heldSyncRecovery = recovery
+        recovery.start()
+    }
+
+    /// Whether a held sync waits for the route.
+    var isSyncWaitingForServerRoute: Bool { heldSyncRecovery?.isWaiting ?? false }
 
     /// The URL whose route decides whether the user's proxy is up: the server
     /// the CLI syncs to.
