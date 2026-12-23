@@ -123,12 +123,12 @@ struct BarChartView: View {
             let calendar = Calendar.current
             let today = calendar.startOfDay(for: Date())
             let numDays = appState.visibleDayCount
+            let endDay = appState.timeRange == .custom
+                ? calendar.startOfDay(for: appState.normalizedCustomRange.to)
+                : today
             var result: [BarData] = []
 
             for i in stride(from: numDays - 1, through: 0, by: -1) {
-                let endDay = appState.timeRange == .custom
-                    ? calendar.startOfDay(for: appState.normalizedCustomRange.to)
-                    : today
                 if let date = calendar.date(byAdding: .day, value: -i, to: endDay) {
                     let formatter = DateFormatter()
                     formatter.dateFormat = "yyyy-MM-dd"
@@ -146,13 +146,22 @@ struct BarChartView: View {
             if count <= 18 { return 4 }
             return 6
         }
+        return Self.dayLabelInterval(count: count)
+    }
+
+    static func dayLabelInterval(count: Int) -> Int {
         if count <= 3 { return 1 }
         if count <= 7 { return 1 }
         if count <= 15 { return 3 }
         if count <= 45 { return 7 }
         if count <= 100 { return 14 }
-        return 30
+        // At most six labels: more would overlap in a long custom range.
+        return max(30, (count + 5) / 6)
     }
+
+    /// Past 100 days the gaps would be wider than the bars, and past 205 they
+    /// would fill the chart and leave the bars no width (#327).
+    static func barSpacing(count: Int) -> CGFloat { count <= 100 ? 2 : 0 }
 
     var body: some View {
         @Bindable var state = appState
@@ -274,7 +283,7 @@ private struct ChartContent: View {
                 .clipped()
 
                 // Bars
-                HStack(alignment: .bottom, spacing: 2) {
+                HStack(alignment: .bottom, spacing: BarChartView.barSpacing(count: data.count)) {
                     ForEach(data) { bar in
                         VStack(spacing: 0) {
                             switch chartMode {

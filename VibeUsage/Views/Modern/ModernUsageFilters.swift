@@ -575,8 +575,10 @@ private struct UsageCustomDates: View {
     @Environment(AppState.self) private var appState
     @Environment(UsageFilterMenuState.self) private var menu
 
+    /// Read again by each write: both fields can write between two renders.
+    private var draft: (from: Date, to: Date) { menu.customDraft ?? appState.normalizedCustomRange }
+
     var body: some View {
-        let draft = menu.customDraft ?? (appState.normalizedCustomRange.from, appState.normalizedCustomRange.to)
         VStack(alignment: .trailing, spacing: 0) {
             HStack(spacing: 5) {
                 field(draft.from) { menu.customDraft = ($0, draft.to) }
@@ -589,9 +591,7 @@ private struct UsageCustomDates: View {
             .padding(.top, 2)
             .padding(.horizontal, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            Button {
-                apply(draft)
-            } label: {
+            Button(action: apply) {
                 Text("应用")
                     .font(ModernTheme.text(11, .semibold))
                     .foregroundStyle(theme.prominentLabel)
@@ -615,7 +615,9 @@ private struct UsageCustomDates: View {
             .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(theme.text.opacity(0.08)))
     }
 
-    private func apply(_ draft: (from: Date, to: Date)) {
+    private func apply() {
+        NSDatePicker.endTyping()
+        let draft = self.draft
         let calendar = Calendar.current
         appState.customRangeFrom = calendar.startOfDay(for: draft.from)
         appState.customRangeTo = calendar.startOfDay(for: draft.to)
@@ -643,6 +645,7 @@ private struct ModernDateField: NSViewRepresentable {
         // the user's own short format can be 「2026年11月 3日」.
         picker.locale = Locale(identifier: "sv_SE")
         picker.font = NSFont(name: "JetBrainsMono-Regular", size: 11) ?? .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        // No minDate, see `ClassicCustomDates`.
         picker.maxDate = Date()
         picker.target = context.coordinator
         picker.action = #selector(Coordinator.changed(_:))

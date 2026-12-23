@@ -508,11 +508,29 @@ final class AppState {
         return max(days + 1, 1)
     }
 
+    /// The custom range in effect. Every chart, request and label reads this,
+    /// so no entry can make them count days outside `customRangeLimits` (#327).
     var normalizedCustomRange: (from: Date, to: Date) {
-        if customRangeFrom <= customRangeTo {
-            return (customRangeFrom, customRangeTo)
-        }
-        return (customRangeTo, customRangeFrom)
+        customRange(from: customRangeFrom, to: customRangeTo)
+    }
+
+    /// Two dates in order, each moved into `customRangeLimits`.
+    func customRange(from: Date, to: Date) -> (from: Date, to: Date) {
+        let limits = customRangeLimits
+        let first = min(max(from, limits.lowerBound), limits.upperBound)
+        let last = min(max(to, limits.lowerBound), limits.upperBound)
+        return first <= last ? (first, last) : (last, first)
+    }
+
+    /// The days a custom range may hold: 2023-01-01 (Gregorian, whatever
+    /// calendar the Mac uses) through today. The server sets no limit. The
+    /// oldest usage the CLI asks for is from 2024-01-01 (its Cursor backfill);
+    /// the year before that is slack. The classic chart draws a bar per day:
+    /// 1,453 on 2026-12-23, in about 0.2 s.
+    var customRangeLimits: ClosedRange<Date> {
+        let earliest = Calendar(identifier: .gregorian).date(from: DateComponents(year: 2023, month: 1, day: 1))!
+        // A clock set before 2023 must not make a reversed range.
+        return earliest...max(earliest, Calendar.current.startOfDay(for: usageNow()))
     }
 
     // MARK: - Config

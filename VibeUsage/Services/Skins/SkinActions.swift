@@ -243,10 +243,11 @@ extension AppState {
         case .custom(let from, let to):
             let calendar = Calendar.current
             let current = normalizedCustomRange
-            guard timeRange != .custom || calendar.startOfDay(for: current.from) != from
-                || calendar.startOfDay(for: current.to) != to else { return }
-            customRangeFrom = from
-            customRangeTo = to
+            let asked = customRange(from: from, to: to)
+            guard timeRange != .custom || calendar.startOfDay(for: current.from) != asked.from
+                || calendar.startOfDay(for: current.to) != asked.to else { return }
+            customRangeFrom = asked.from
+            customRangeTo = asked.to
             selectUsagePeriod(.custom)
         }
     }
