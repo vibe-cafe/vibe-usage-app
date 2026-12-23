@@ -121,7 +121,7 @@ struct CLILauncherTests {
         let empty = try await launch(node, home: home)
         #expect(empty.exitCode == 1)
         #expect(SyncEngine.outcome(for: empty)
-            == .init(result: .launchFailed, reason: .launcherFailed, launcherStage: .network))
+            == .init(result: .launchFailed, reason: .launcherFailed, launcherStage: .network, gotNoAnswer: true))
 
         // A cached version stands in and its own result counts.
         try cache(home, "0.14.11")

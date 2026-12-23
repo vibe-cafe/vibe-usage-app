@@ -265,6 +265,50 @@ struct ClaudeUsageProbeTests {
         #expect(!ClaudeUsageProbe.limitsAreNotApplicable(payload()))
     }
 
+    /// #291: only a Claude Code with no sign-in of any kind is signed out. The
+    /// accounts are what 2.1.332 and 2.1.354 answered, with an empty config
+    /// folder, invalid credentials and no network.
+    @Test(arguments: [
+        (#"{"tokenSource":"none","apiProvider":"firstParty"}"#, true),
+        (#"{"tokenSource":"none","apiKeySource":"ANTHROPIC_API_KEY","apiProvider":"firstParty"}"#, false),
+        (#"{"tokenSource":"ANTHROPIC_AUTH_TOKEN","apiProvider":"firstParty"}"#, false),
+        (#"{"tokenSource":"apiKeyHelper","apiKeySource":"apiKeyHelper","apiProvider":"firstParty"}"#, false),
+        (#"{"apiProvider":"bedrock"}"#, false),
+        // A Claude Code that does not say.
+        ("{}", false),
+    ])
+    func aSignedOutClaudeCodeIsToldApart(account: String, signedOut: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("claude-signed-out-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        func answer(_ id: String, _ response: String) -> String {
+            "read -r line\necho '{\"type\":\"control_response\",\"response\":{\"request_id\":\"\(id)\",\"subtype\":\"success\",\"response\":\(response)}}'"
+        }
+        let binary = directory.appendingPathComponent("claude")
+        try Data("""
+            #!/bin/sh
+            \(answer("vibe-init", "{\"account\":\(account)}"))
+            \(answer("vibe-usage", #"{"subscription_type":null,"rate_limits_available":false,"rate_limits":null}"#))
+            """.utf8).write(to: binary)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
+
+        let log = ClaudeUsageProbe.AttemptLogStore()
+        let candidate = ClaudeUsageProbe.Binary(url: binary, kind: .override, label: "signed-out fixture")
+        let error = await #expect(throws: ClaudeUsageProbe.ProbeError.self) {
+            // Every binary reads the same sign-in: the second is not asked.
+            _ = try await ClaudeUsageProbe.fetch(
+                candidates: [candidate, candidate], timeout: 5, attemptLog: log, environment: [:])
+        }
+        let failure: RateLimitFetchFailure = signedOut ? .unauthorized : .notApplicable
+        let reason: ProviderRateLimit.LiveFailure? = signedOut ? .credentialsNotFound : nil
+        let outcome: ClaudeUsageProbe.CandidateAttempt.Outcome = signedOut
+            ? .failed(.credentialsNotFound) : .notApplicable
+        #expect(error?.rateLimitFailure == failure)
+        #expect(error?.liveFailure == reason)
+        #expect(log.snapshot()?.attempts.map(\.outcome) == [outcome])
+    }
+
     /// `rate_limits: null` on a subscription account means the binary's own
     /// fetch failed — retryable, and never parsed into an empty ".ok" card.
     @Test

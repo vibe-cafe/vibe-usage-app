@@ -103,6 +103,8 @@ enum EgressCheck {
             case regionUnsupported(String)
             case unconfirmed
             case proxyNotDetected
+            /// A proxy is set that Claude Code cannot be sent through (`ClaudeRoute.proxyUnusable`).
+            case proxyUnsupported
         }
 
         let reason: Reason
@@ -114,6 +116,7 @@ enum EgressCheck {
             case let .regionUnsupported(region): return .egressRegionUnsupported(region)
             case .unconfirmed: return .egressUnconfirmed
             case .proxyNotDetected: return .proxyNotDetected
+            case .proxyUnsupported: return .proxyUnsupported
             }
         }
     }
@@ -174,6 +177,9 @@ enum EgressCheck {
             if requiresProxy(defaults) { throw Paused(reason: .proxyNotDetected) }
             guard isEnabled(defaults) else { return }
             throw Paused(reason: .unconfirmed)
+        case .proxyUnusable:
+            // Under every setting: 「没检测到代理时」 does not apply, a proxy is set.
+            throw Paused(reason: .proxyUnsupported)
         }
     }
 
@@ -184,14 +190,25 @@ enum EgressCheck {
         case direct(String)
         /// Some host may go direct, but none surely does.
         case unsure
+        /// The only proxy set is a SOCKS one in `ALL_PROXY` that the relay
+        /// cannot follow either (SOCKS4, or one with a password): Claude Code
+        /// ignores it and would go direct past it with the login (#174). Not
+        /// started, and nothing is checked: the anonymous check would go
+        /// direct past that proxy too.
+        case proxyUnusable
     }
 
     /// How Claude Code reaches Anthropic, judged by the proxy it really ends up
     /// with: the environment it is started with, with the proxy keys of its
     /// own `settings.json` `env` on top (Claude Code applies those over its
     /// environment; a proxy set only there is common). Claude Code follows
-    /// `HTTPS_PROXY` / `HTTP_PROXY` (either case), no SOCKS or `ALL_PROXY`.
-    /// With such a proxy a host goes direct only when the bypass list
+    /// `HTTPS_PROXY` / `HTTP_PROXY` (either case), whatever their value: it
+    /// speaks HTTP to a `socks5://` one too, which a client's mixed port
+    /// answers and any other fails. A SOCKS address in `ALL_PROXY` alone it
+    /// ignores and connects direct (#174; both measured on 2.1.332 and
+    /// 2.1.354, 2026-12-23), so `SystemProxy.claudeLaunch` puts its relay in
+    /// `HTTPS_PROXY` for the ones it can follow.
+    /// With a proxy it follows, a host goes direct only when the bypass list
     /// (`NO_PROXY` and `no_proxy` together) names it. How Claude Code reads an
     /// entry such as `.api.anthropic.com` or `*.anthropic.com` is not settled
     /// (three cross-review rounds read its code differently), so both ways
@@ -200,11 +217,15 @@ enum EgressCheck {
     /// under every reading, never to one the user's settings may proxy.
     static func claudeRoute(environment: [String: String], settingsEnvironment: [String: String]) -> ClaudeRoute {
         let effective = environment.merging(settingsEnvironment) { _, setting in setting }
-        let proxied = ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"].contains {
-            !(effective[$0]?.trimmingCharacters(in: .whitespaces) ?? "").isEmpty
-        }
-        guard proxied else { return .direct(SystemProxy.claudeHosts[0]) }
+        let proxied = SystemProxy.firstValue(effective, SystemProxy.proxyVariableNames) != nil
         let bypass = ["no_proxy", "NO_PROXY"].compactMap { effective[$0] }.joined(separator: ",")
+        guard proxied else {
+            // Everything goes direct. Past a SOCKS proxy the user set, only
+            // their own bypass list may say so.
+            let socks = SystemProxy.firstValue(effective, SystemProxy.allProxyNames).map(SystemProxy.isSOCKS) ?? false
+            let bypassed = SystemProxy.claudeHosts.allSatisfy { bypassSurely(host: $0, list: bypass) }
+            return socks && !bypassed ? .proxyUnusable : .direct(SystemProxy.claudeHosts[0])
+        }
         if let host = SystemProxy.claudeHosts.first(where: { bypassSurely(host: $0, list: bypass) }) { return .direct(host) }
         return SystemProxy.claudeHosts.contains { bypassPossibly(host: $0, list: bypass) } ? .unsure : .proxied
     }

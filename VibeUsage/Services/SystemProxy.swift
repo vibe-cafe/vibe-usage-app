@@ -21,7 +21,8 @@ import Foundation
 ///   as `socks5://` without the switch: the CLI then refuses requests that
 ///   carry a vendor account instead of letting Node connect directly.
 ///   Claude Code gets the HTTP variables only; it does not support SOCKS
-///   (with a SOCKS-only proxy the probe behaves as before).
+///   (a SOCKS-only system proxy, or one set only as `ALL_PROXY`, goes through
+///   `ClaudeSOCKSRelay`).
 /// - Codex and OpenCode Go requests pin the route on their own session, so a
 ///   proxy that is down makes them fail instead of connecting directly.
 /// - Our own server's requests (`ServerTransport.pinned`: usage, active time,
@@ -290,7 +291,7 @@ enum SystemProxy {
         if base["no_proxy"] != nil { out["no_proxy"] = value }
     }
 
-    private static func firstValue(_ base: [String: String], _ names: [String]) -> String? {
+    static func firstValue(_ base: [String: String], _ names: [String]) -> String? {
         names.lazy.compactMap { base[$0]?.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
     }
 
@@ -298,7 +299,7 @@ enum SystemProxy {
         value.contains("://") ? value : "http://\(value)"
     }
 
-    private static func isSOCKS(_ value: String) -> Bool {
+    static func isSOCKS(_ value: String) -> Bool {
         value.lowercased().hasPrefix("socks")
     }
 
@@ -361,19 +362,26 @@ enum SystemProxy {
         return env
     }
 
-    /// Claude Code's environment, plus the relay it needs when the system
-    /// routes Anthropic's hosts through SOCKS only (`ClaudeSOCKSRelay`; the
-    /// caller stops it when the probe ends). Claude Code speaks only HTTP
-    /// proxies: without the relay it would connect directly. A relay that
-    /// cannot start points Claude Code at the closed port instead.
+    /// Claude Code's environment, plus the relay it needs when its only proxy
+    /// is a SOCKS one (`ClaudeSOCKSRelay`; the caller stops it when the probe
+    /// ends): the system routes Anthropic's hosts through SOCKS only, or
+    /// nothing but `ALL_PROXY` names a proxy, in the app's environment or in
+    /// Claude Code's own `settings.json` (`settings`, which it applies over
+    /// its environment; #174). Claude Code speaks only HTTP proxies: without
+    /// the relay it would connect directly. A relay that cannot start points
+    /// Claude Code at the closed port instead. An `ALL_PROXY` the relay cannot
+    /// follow (`socks5Route`) stays, and pauses the probe (`EgressCheck`).
     static func claudeLaunch(
         base: [String: String],
+        settings: [String: String] = [:],
         routes resolve: ([String]) async -> [(host: String, route: Route)] = { await routes(forHosts: $0) },
         startRelay: (@escaping @Sendable (URL) async -> Route) async throws -> ClaudeSOCKSRelay = {
             try await ClaudeSOCKSRelay.start(route: $0)
         }
     ) async -> (environment: [String: String], relay: ClaudeSOCKSRelay?) {
         var env = base
+        var relayRoute: (@Sendable (URL) async -> Route)?
+        var direct: [String] = []
         let routes = hasOwnProxy(base) ? [] : await resolve(claudeHosts)
         let socksOnly = routes.contains { if case .socks = $0.route { return true }; return false }
             && !routes.contains { if case .http = $0.route { return true }; return false }
@@ -385,21 +393,34 @@ enum SystemProxy {
             // Anthropic host takes the SOCKS proxy.
             let fixed = Dictionary(routes.map { ($0.host.lowercased(), $0.route) }, uniquingKeysWith: { first, _ in first })
             let socks = routes.first { if case .socks = $0.route { return true }; return false }?.route ?? .unresolved
-            let relayRoute: @Sendable (URL) async -> Route = { url in
-                fixed[(url.host ?? "").lowercased()] ?? socks
+            relayRoute = { url in fixed[(url.host ?? "").lowercased()] ?? socks }
+            direct = routes.filter { $0.route == .direct }.map(\.host)
+        } else {
+            env.merge(proxyVariables(routes: routes, base: base, allowSOCKS: false, nodeSwitch: false)) { _, proxy in proxy }
+            let effective = env.merging(settings) { _, setting in setting }
+            if firstValue(effective, proxyVariableNames) == nil,
+               let socks = firstValue(effective, allProxyNames).flatMap(socks5Route) {
+                relayRoute = { _ in socks }
             }
-            let relay = try? await startRelay(relayRoute)
-            let proxyURL = relay?.proxyURL ?? failClosedURL
-            env["HTTPS_PROXY"] = proxyURL
-            env["HTTP_PROXY"] = proxyURL
-            for name in ["https_proxy", "http_proxy"] where base[name] != nil { env[name] = proxyURL }
-            let direct = routes.filter { $0.route == .direct }.map(\.host)
-            setNoProxy(&env, noProxy(base: base, adding: direct), base: base)
-            return (env, relay)
         }
-        let variables = proxyVariables(routes: routes, base: base, allowSOCKS: false, nodeSwitch: false)
-        env.merge(variables) { _, proxy in proxy }
-        return (env, nil)
+        guard let relayRoute else { return (env, nil) }
+        let relay = try? await startRelay(relayRoute)
+        let proxyURL = relay?.proxyURL ?? failClosedURL
+        env["HTTPS_PROXY"] = proxyURL
+        env["HTTP_PROXY"] = proxyURL
+        for name in ["https_proxy", "http_proxy"] where base[name] != nil { env[name] = proxyURL }
+        setNoProxy(&env, noProxy(base: base, adding: direct), base: base)
+        return (env, relay)
+    }
+
+    /// The route an `ALL_PROXY` value names, when the relay can follow it:
+    /// SOCKS5 without a user name or password. Nil for SOCKS4 and the rest.
+    static func socks5Route(_ value: String) -> Route? {
+        guard let url = URLComponents(string: value), ["socks5", "socks5h", "socks"].contains(url.scheme?.lowercased()),
+              url.user == nil, url.password == nil,
+              let host = url.host?.trimmingCharacters(in: CharacterSet(charactersIn: "[]")), !host.isEmpty
+        else { return nil }
+        return .socks(host: host, port: url.port ?? 1080)
     }
 
     static func hasOwnProxy(_ base: [String: String]) -> Bool {

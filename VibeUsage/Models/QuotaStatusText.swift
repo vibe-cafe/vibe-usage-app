@@ -33,9 +33,10 @@ enum QuotaStatusText {
             return "未订阅 \(snapshot.provider.displayName)"
         case .sessionWithoutPlanLimits:
             // Claude Code answers `rate_limits_available: false` for a token
-            // (a gateway or relay), an API key, a cloud provider, and for no
-            // sign-in at all; what they share is that it is not using a
-            // subscription sign-in. The subscription itself may be fine.
+            // (a gateway or relay), an API key and a cloud provider (and, when
+            // it is too old to say so, for no sign-in at all, #291); what they
+            // share is that it is not using a subscription sign-in. The
+            // subscription itself may be fine.
             return snapshot.provider == .claudeCode ? "Claude Code 未使用订阅登录" : "当前登录方式不含订阅额度"
         case .periodEnded:
             switch snapshot.provider {
