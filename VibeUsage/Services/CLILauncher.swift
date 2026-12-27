@@ -1,7 +1,7 @@
 import Foundation
 
 /// What the app reads from `cli-bootstrap.mjs` (`VibeUsage/Resources`, a
-/// byte-for-byte copy of the Windows app's `src-tauri/resources/`). The
+/// byte-for-byte copy of the Windows app's `native/resources/`). The
 /// launcher's text is only *matched* against its fixed beginnings, the same
 /// way the Windows app's `sync_history.rs` does; nothing from it is stored.
 enum CLILauncher {
