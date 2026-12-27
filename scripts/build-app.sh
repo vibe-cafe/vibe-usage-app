@@ -418,8 +418,19 @@ if $EXTERNAL_TEST; then
     rm -rf "$CLI_PACK_DIR"
 fi
 
+echo "==> Compiling AppIcon.icon..."
+ICON_BUILD_DIR=$(mktemp -d)
+TEMP_PATHS+=("$ICON_BUILD_DIR")
+xcrun actool "$PROJECT_DIR/VibeUsage/Resources/AppIcon.icon" \
+    --compile "$ICON_BUILD_DIR" --app-icon AppIcon --output-format human-readable-text \
+    --enable-on-demand-resources NO --development-region en --target-device mac --platform macosx \
+    --minimum-deployment-target "$MACOS_DEPLOYMENT_TARGET" \
+    --output-partial-info-plist "$ICON_BUILD_DIR/partial.plist"
+cp "$ICON_BUILD_DIR/Assets.car" "$APP_BUNDLE/Contents/Resources/"
+
+# actool's companion ICNS stops at 256 px. Keep the full 1024 px fallback.
 echo "==> Generating AppIcon.icns..."
-ICONSET_DIR=$(mktemp -d)/AppIcon.iconset
+ICONSET_DIR="$ICON_BUILD_DIR/AppIcon.iconset"
 mkdir -p "$ICONSET_DIR"
 
 cp "$ICON_SOURCE_DIR/icon_16x16.png"      "$ICONSET_DIR/icon_16x16.png"
@@ -434,8 +445,16 @@ cp "$ICON_SOURCE_DIR/icon_512x512.png"     "$ICONSET_DIR/icon_512x512.png"
 cp "$ICON_SOURCE_DIR/icon_512x512@2x.png"  "$ICONSET_DIR/icon_512x512@2x.png"
 
 iconutil -c icns "$ICONSET_DIR" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
-rm -rf "$(dirname "$ICONSET_DIR")"
-echo "    Generated AppIcon.icns"
+
+if [[ "$(plutil -extract CFBundleIconName raw "$APP_BUNDLE/Contents/Info.plist")" != "AppIcon" ]]; then
+    echo "ERROR: CFBundleIconName must be AppIcon" >&2
+    exit 1
+fi
+if ! xcrun assetutil --info "$APP_BUNDLE/Contents/Resources/Assets.car" |
+    jq -e 'any(.[]; .Name == "AppIcon" and .AssetType == "IconImageStack")' >/dev/null; then
+    echo "ERROR: Assets.car is missing the layered AppIcon" >&2
+    exit 1
+fi
 
 # Codesign inside-out: the bundled Node, all Sparkle internals, the framework,
 # then the app. Extract Sparkle's entitlements first to avoid

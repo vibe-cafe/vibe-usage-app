@@ -95,6 +95,22 @@ Windows repository first.
 Sparkle still receives a zip (`VibeUsage.zip`); only the DMG moved from UDZO
 to ULMO compression, which macOS 10.15 and later open.
 
+## App icons
+
+Ordinary and external test builds share one icon step before signing.
+`build-app.sh` uses Xcode 26 or later to compile
+`VibeUsage/Resources/AppIcon.icon` with `actool` for the Mac deployment target.
+It copies only `Assets.car` into the main app's `Contents/Resources`. Packaging
+stops if compilation fails, the catalog lacks the layered `AppIcon`, or
+`CFBundleIconName` in the packaged `Info.plist` does not name it.
+
+macOS 26 and later use the layered icon. The catalog also contains flat
+renditions for older systems. For readers that use `CFBundleIconFile`,
+`iconutil` builds `AppIcon.icns` from `Assets.xcassets/AppIcon.appiconset`
+up to 1024 × 1024. The ICNS emitted by `actool` tops out at 256 × 256.
+The DMG and Sparkle ZIP carry the whole app. Check the app icon in Finder
+and in the Dock after launch and after toggling 「在 Dock 中显示」.
+
 ## External test build
 
 An external test build uses the production API and the normal per-user config,
