@@ -86,7 +86,8 @@ every release:
    `x86_64 arm64`.
 
 The CLI launcher `VibeUsage/Resources/cli-bootstrap.mjs` is a byte-for-byte
-copy of `vibe-usage-windows` `src-tauri/resources/cli-bootstrap.mjs`. A release
+copy of `native/resources/cli-bootstrap.mjs` in `vibe-usage-windows`. The check
+uses `src-tauri/resources/cli-bootstrap.mjs` only if the native file is absent. A release
 build stops unless it equals `origin/main` of the `vibe-usage-windows` checkout
 beside this repository (`scripts/check-cli-bootstrap.sh --sibling`; set
 `VIBE_USAGE_WINDOWS_REPO` if it lives elsewhere). Change the launcher in the
