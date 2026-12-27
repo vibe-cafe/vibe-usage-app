@@ -306,11 +306,11 @@ struct ModernPanelTests {
         state.runSync = { (.success("ok"), nil) }
         #expect(state.lastSuccessfulSyncAt == nil)
 
-        // The success path waits three seconds before going idle; only its
-        // first half matters here.
+        // Skip the three-second delay and finish the sync before simulating a restart.
         let sync = Task { await state.triggerSync() }
-        defer { sync.cancel() }
-        while state.lastSuccessfulSyncAt == nil { await Task.yield() }
+        await waitUntil { state.lastSuccessfulSyncAt != nil }
+        sync.cancel()
+        await sync.value
         let saved = try #require(state.lastSuccessfulSyncAt)
 
         let restarted = AppState(initialConfig: config, loadConfig: { config }, quotaDefaults: defaults)
@@ -318,6 +318,9 @@ struct ModernPanelTests {
 
         restarted.applyConfig(nil)  // Settings 「重置配置」
         #expect(restarted.lastSuccessfulSyncAt == nil)
+        // Nothing else writes this key here. CI saw the old value when reading
+        // it immediately after removal (#205).
+        await waitUntil { defaults.object(forKey: AppState.lastSuccessfulSyncKey) == nil }
         #expect(AppState(loadConfig: { nil }, quotaDefaults: defaults).lastSuccessfulSyncAt == nil)
     }
 
