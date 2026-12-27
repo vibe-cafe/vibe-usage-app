@@ -110,6 +110,9 @@ final class ActivationCoordinator {
         if NSApp.activationPolicy() != policy {
             NSApp.setActivationPolicy(policy)
         }
+
+        // Let macOS draw the bundle's layered icon without overriding it with the legacy PNG.
+        if #available(macOS 26, *), Bundle.main.infoDictionary?["CFBundleIconName"] != nil { return }
         NSApp.applicationIconImage = policy == .regular ? dockIcon : nil
     }
 
