@@ -138,6 +138,8 @@ struct PopoverView: View {
                 }
             }
             .padding(16)
+
+            footerBar
         }
     }
 
@@ -179,13 +181,7 @@ struct PopoverView: View {
             // window, so the whole stack is exactly the window's height.
             .frame(maxHeight: .infinity)
 
-            Divider()
-                .background(palette.rule)
-
-            // Footer
             footerBar
-                .padding(.horizontal, 16)
-                .frame(height: Self.footerHeight)
         }
         // The window's own height. Until 2026-12-11 the scroll view was a
         // fixed 560 pt and the stack came to 635 pt: with a skin panel in
@@ -341,9 +337,9 @@ struct PopoverView: View {
 
     // MARK: - Footer
 
-    private var footerBar: some View {
-        HStack(spacing: 0) {
-            // Sync status
+    @ViewBuilder
+    private var syncStatus: some View {
+        if appState.isConfigured {
             HStack(spacing: 6) {
                 switch appState.syncStatus {
                 case .idle:
@@ -386,7 +382,16 @@ struct PopoverView: View {
                         .foregroundStyle(palette.caption)
                 }
             }
+        }
+    }
 
+    @ViewBuilder
+    private var footerBar: some View {
+        Divider()
+            .background(palette.rule)
+
+        HStack(spacing: 0) {
+            syncStatus
             Spacer()
 
             // Refresh button
@@ -403,7 +408,7 @@ struct PopoverView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(appState.syncStatus == .syncing)
+            .disabled(appState.isConfigured && appState.syncStatus == .syncing)
 
             // Quit button
             Button {
@@ -421,6 +426,8 @@ struct PopoverView: View {
             .buttonStyle(.plain)
             .padding(.leading, 12)
         }
+        .padding(.horizontal, 16)
+        .frame(height: Self.footerHeight)
     }
 
     // MARK: - States
