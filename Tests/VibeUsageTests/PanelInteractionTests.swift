@@ -176,6 +176,43 @@ final class PanelInteractionTests: XCTestCase {
         }
     }
 
+    func testClassicSignedOutFooterRefreshesOnlyEnabledQuotasAndQuits() async throws {
+        let previousDelegate = NSApplication.shared.delegate
+        let quit = QuitRecorder()
+        NSApp.delegate = quit
+        defer { NSApp.delegate = previousDelegate }
+        let enabled: [ProviderRateLimit.Provider] = [.kimiCode, .grok]
+        for showQuotas in [true, false] {
+            let scene = PanelScene(id: "classic-unlinked-footer", subscriptions: enabled, showQuotaSection: showQuotas,
+                                   linked: false, styleRollout: .released)
+            let rig = try await PanelRig(scene, appearance: .dark)
+            defer { rig.close() }
+            var reads: [[ProviderRateLimit.Provider]] = []
+            rig.state.makeRateLimitCoordinator = { state in
+                RateLimitCoordinator(appState: state, fetchCLIQuotas: { providers, _, _ in
+                    reads.append(providers)
+                    return providers.map { ProviderRateLimit(provider: $0, status: .noData, fetchedAt: nil) }
+                })
+            }
+            rig.state.startRateLimitCoordinator()
+            let controls = rig.footerControls
+            XCTAssertEqual(controls.count, 2)
+            guard controls.count == 2 else { return }
+            try await rig.click(controls[0]) { !reads.isEmpty && !rig.state.isRefreshingQuotas(.all) }
+            XCTAssertEqual(reads, [enabled])
+            XCTAssertEqual(rig.syncs, 0)
+            XCTAssertEqual(rig.state.syncStatus, .idle)
+            XCTAssertNil(rig.state.lastSyncMessage)
+            XCTAssertTrue(rig.state.syncHistory.records().isEmpty)
+
+            // The fixture's empty quota cards can change the signed-out height.
+            try await rig.followReportedHeight()
+            let before = quit.requests
+            try await rig.click(try XCTUnwrap(rig.footerControls.last)) { quit.requests > before }
+            XCTAssertEqual(quit.requests, before + 1)
+        }
+    }
+
     func testUnlinkedFooterHasOnlyQuitInBothPalettes() async throws {
         let previousDelegate = NSApplication.shared.delegate
         let delegate = QuitRecorder()
@@ -776,7 +813,8 @@ private final class PanelRig {
         try await fixture.prepare()
         fixture.state.appearance.select(appearance)
         let report = report
-        let root = PanelRootView(layout: ModernPanelLayout()) { report.height = $0 }
+        let root = PanelRootView(layout: ModernPanelLayout(), onModernHeightChange: { report.height = $0 },
+                                 onClassicHeightChange: { report.height = $0 ?? PopoverPanelSize.classicHeight })
             .environment(fixture.state)
             .environmentObject(fixture.updater)
         let hosting = NSHostingView(rootView: root)

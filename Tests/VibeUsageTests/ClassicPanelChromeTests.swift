@@ -25,6 +25,7 @@ struct ClassicPanelChromeTests {
         case empty = "暂无数据-无订阅卡-不满一屏"
         case scrolledToEnd = "分布图-滚到底"
         case unlinked = "未登录"
+        case unlinkedHidden = "未登录-隐藏订阅配额"
         case unlinkedWaiting = "未登录-等待浏览器确认"
         case unlinkedFailed = "未登录-登录失败"
 
@@ -33,6 +34,10 @@ struct ClassicPanelChromeTests {
             switch self {
             case .noSubscriptions, .empty: panel.showQuotaSection = false
             case .unlinked: panel.linked = false
+            case .unlinkedHidden:
+                panel.linked = false
+                panel.showQuotaSection = false
+                panel.syncStatus = .error("同步超时")
             case .unlinkedWaiting:
                 panel.linked = false
                 panel.signIn = .waiting
@@ -64,6 +69,7 @@ struct ClassicPanelChromeTests {
                     // pixel off must not fail it, and the old 19 / 3 still does.
                     #expect(abs(chrome.header.top - chrome.header.bottom) <= 1, "\(label) header \(chrome.header)")
                     let footer = try #require(chrome.footer, "\(label)")
+                    #expect(footer.left < 520, "\(label) missing sync status")
                     #expect(abs(footer.top - footer.bottom) <= 3, "\(label) footer \(footer)")
                 }
             }
@@ -84,12 +90,19 @@ struct ClassicPanelChromeTests {
                     defer { window.close() }
                     let label = "\(root) \(appearance) \(scene.rawValue)"
                     let reported = try #require(window.reportedSignedOutHeight, "\(label)")
-                    #expect(reported > 200 && reported < PopoverPanelSize.classicHeight, "\(label) \(reported)")
+                    let minimum = scene.panel.showQuotaSection ? 200 : PopoverView.headerHeight + PopoverView.footerHeight
+                    #expect(reported > minimum && reported < PopoverPanelSize.classicHeight, "\(label) \(reported)")
                     // The open itself, before any later turn: `positionPanel`'s
                     // synchronous pass must already have the height.
                     #expect(window.sizeAtOpen == NSSize(width: 520, height: reported), "\(label)")
                     #expect(window.panel.frame.size == NSSize(width: 520, height: reported), "\(label)")
                     let chrome = try #require(ChromeMeasurement(try window.bitmap()), "\(label)")
+                    let rule = try #require(chrome.footerRule, "\(label)")
+                    let footer = try #require(chrome.footer, "\(label)")
+                    #expect(reported == CGFloat(rule + 1) / 2 + PopoverView.footerHeight, "\(label) \(chrome)")
+                    #expect(abs(footer.top - footer.bottom) <= 3, "\(label) footer \(footer)")
+                    // At 2× the entire left half must be blank, even after a sync error.
+                    #expect(footer.left > 520, "\(label) unexpected sync status")
                     #expect(chrome.transparentPixels == 0, "\(label)")
                     #expect(chrome.top == 0 && chrome.headerRule == 2 * Int(PopoverView.headerHeight), "\(label) \(chrome)")
                     #expect(abs(chrome.header.top - chrome.header.bottom) <= 1, "\(label) header \(chrome.header)")
@@ -99,9 +112,8 @@ struct ClassicPanelChromeTests {
     }
 
     /// Signing in while the panel shows takes the window to the dashboard's
-    /// 620 pt and signing out back to the signed-out height, by themselves
-    /// (`ClassicPanelSizing.report`, as shipped: the test only changes the
-    /// account and waits), with the top edge (under the icon) where it was.
+    /// 620 pt and signing out back to the idle height. As with showing and
+    /// cancelling the code, `ClassicPanelSizing.report` keeps the top edge fixed.
     /// In the turn before each resize lands, the content starts at the
     /// window's top edge whether it is taller or shorter than the window.
     @Test @MainActor func signingInAndOutMovesOnlyTheBottomEdge() async throws {
@@ -112,6 +124,13 @@ struct ClassicPanelChromeTests {
             let top = window.panel.frame.maxY
             let signedOut = window.panel.frame.height
             #expect(window.sizeAtOpen.height == signedOut, "\(root)")
+            window.state.deviceLink.cancel()
+            try await window.settle()
+            let idle = window.panel.frame.height
+            #expect(idle < signedOut && window.panel.frame.maxY == top, "\(root)")
+            window.state.deviceLink.start()
+            try await window.settle()
+            #expect(window.panel.frame.height == signedOut && window.panel.frame.maxY == top, "\(root)")
             window.state.deviceLink.cancel()
             window.state.isConfigured = true
             // The turn before the window follows: the 620 pt dashboard in the
@@ -135,7 +154,7 @@ struct ClassicPanelChromeTests {
             #expect(leaving.top == 0 && leaving.headerRule == 2 * Int(PopoverView.headerHeight), "\(root) \(leaving)")
             try await window.settle()
             let back = try #require(window.reportedSignedOutHeight, "\(root)")
-            #expect(back < signedOut, "\(root): idle \(back), waiting was \(signedOut)")
+            #expect(back == idle, "\(root): idle \(idle), back \(back)")
             #expect(window.panel.frame.height == back && window.panel.frame.maxY == top, "\(root)")
             let signedOutAgain = try #require(ChromeMeasurement(try window.bitmap()), "\(root)")
             #expect(signedOutAgain.transparentPixels == 0 && signedOutAgain.top == 0, "\(root) \(signedOutAgain)")
@@ -331,7 +350,7 @@ private struct ChromeMeasurement: CustomStringConvertible {
     }
 
     var header: Gaps
-    /// Nil without a second full-width rule (the unlinked view).
+    /// Nil when the window cuts off the footer during a resize.
     var footer: Gaps?
     /// The panel's first opaque row and the header rule's top, in pixels.
     var top: Int
