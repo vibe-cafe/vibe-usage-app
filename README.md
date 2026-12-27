@@ -61,6 +61,7 @@ App 运行时，Sparkle 默认每 8 小时检查一次。打开设置和切换�
 
 - macOS 14 (Sonoma) 或更高版本
 - 不用另装 Node.js：App 自带官方 Node.js 24 运行同步工具（CLI）。自带的不能用时，会改用系统里的 [Node.js](https://nodejs.org)（v20+）或 [Bun](https://bun.sh)
+- 从源码打包需要 Xcode 26 或以上（编译 App 图标用，只装命令行工具不够）
 - 从源码构建需要联网下载官方 Node.js（`scripts/fetch-node.sh`，按两份 SHA256 校验），以及系统里的 Node.js 和 npm（打包前检查 CLI 契约）
 
 ## 从源码构建
