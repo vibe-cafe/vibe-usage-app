@@ -55,6 +55,11 @@ export function verifyPackage(packageRoot, specifier = releasePackage()) {
       GROK_HOME: join(fixtureRoot, 'grok'),
       CURSOR_STATE_DB_PATH: join(fixtureRoot, 'cursor-absent.vscdb'),
       ANTIGRAVITY_CLI_PATH: join(fixtureRoot, 'agy-absent'),
+      // Antigravity's desktop app is found in /Applications whatever HOME says,
+      // and since CLI 0.15.28 every read starts its engine. "This machine needs
+      // a proxy", with none set, pauses the read before any program starts.
+      VIBE_USAGE_REQUIRE_PROXY: '1',
+      VIBE_USAGE_SYSTEM_PROXY: '0',
     };
     const invoke = args => JSON.parse(run(process.execPath,
       [join(packageRoot, 'bin/vibe-usage.js'), ...args], { env: environment, cwd: fixtureRoot }));
@@ -89,14 +94,13 @@ export function verifyPackage(packageRoot, specifier = releasePackage()) {
     const quota = invoke(['quota', 'fetch', ...products.flatMap(id => ['--product', id]), '--json']);
     assert.equal(quota.schemaVersion, 1, 'Unsupported quota fetch schema');
     assert.deepEqual(quota.products.map(product => product.id), products);
-    // Antigravity's desktop app is looked for in /Applications, outside these
-    // disposable directories: not installed on this Mac is missing_credentials,
-    // installed but never used under this HOME is no_data.
     const statuses = quota.products.map(product => product.status);
     assert.deepEqual(statuses.slice(0, -1),
       ['missing_credentials', 'missing_credentials', 'no_data', 'missing_credentials']);
-    assert.ok(['missing_credentials', 'no_data'].includes(statuses.at(-1)),
-      `Unexpected Antigravity status: ${statuses.at(-1)}`);
+    // Not installed on this Mac, or installed and paused before it was started.
+    const antigravity = quota.products.at(-1);
+    assert.ok(antigravity.status === 'missing_credentials' || antigravity.pauseReason === 'proxyNotDetected',
+      `Unexpected Antigravity status: ${antigravity.status}`);
     for (const product of quota.products) {
       assert.deepEqual(product.meters, []);
       assert.ok(Number.isFinite(Date.parse(product.fetchedAt)), 'Missing quota timestamp');
