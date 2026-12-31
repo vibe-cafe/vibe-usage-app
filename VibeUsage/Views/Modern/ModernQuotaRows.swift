@@ -297,10 +297,9 @@ struct ModernQuotaRow: View {
         }
         var hot = windows.filter { $0.tone != .neutral }
         if let extra = row.additionalAlert, !hot.contains(extra) { hot.append(extra) }
-        // 收起的那几家没有自己的浮层，数字是多久前的写在这里。
-        if named, hot.isEmpty, row.showsOldNumbers, let note = row.sourceNote {
-            return [.init(title: row.provider.displayName, detail: note)]
-        }
+        // 收起的那几家没有自己的浮层，数字是多久前的写在这里，有别的提醒时排在它们后面。
+        let age = named && row.showsOldNumbers
+            ? row.sourceNote.map { QuotaPopoverItem(title: row.provider.displayName, detail: $0) } : nil
         return hot.map { meter in
             let name = "\(prefix)\(meter.label) 额度"
             let usedUp = meter.remaining == 0
@@ -316,7 +315,7 @@ struct ModernQuotaRow: View {
             }
             if named, let reset = resetText(meter, usedUp: usedUp) { parts.append(reset) }
             return .init(title: title, detail: parts.isEmpty ? nil : parts.joined(separator: "，"))
-        }
+        } + [age].compactMap { $0 }
     }
 
     /// 「21:21 重置」「4 天后重置」；用完了的写「恢复」。

@@ -2,8 +2,8 @@ import Foundation
 
 /// Refreshes rate-limit snapshots on demand and pushes results into AppState.
 ///
-/// Both providers follow the same shape: paint an on-disk snapshot instantly,
-/// then replace it with a live reading.
+/// Codex and Claude paint an on-disk snapshot instantly, then replace it with
+/// a live reading; OpenCode Go and the CLI-backed products are only read.
 ///
 /// Codex is network-first: `CodexUsageAPI` reads the zero-quota usage endpoint
 /// with the CLI's own OAuth token (a plain-file read — no prompts), falling
@@ -35,6 +35,8 @@ final class RateLimitCoordinator {
     private var openCodeGoRefreshTask: Task<Void, Never>?
     private var openCodeGoRefreshID: UUID?
     private var cliRefreshTask: Task<Void, Never>?
+    /// The CLI call that task is waiting for.
+    private var cliCall: Task<Void, Never>?
     /// In the CLI call running now, and still waiting for theirs.
     private var activeCLIProviders: [ProviderRateLimit.Provider] = []
     private var waitingCLIProviders: [ProviderRateLimit.Provider] = []
@@ -568,15 +570,18 @@ final class RateLimitCoordinator {
         appState.cliQuotaRefreshingProviders.formUnion(requested)
 
         let task = cliRefreshTask ?? Task { @MainActor [weak self] in
-            while !Task.isCancelled, let self, let call = self.nextCLICall() {
-                await self.performCLIRefresh(call)
+            while !Task.isCancelled, let self, let providers = self.nextCLICall() {
+                let call = Task { await self.performCLIRefresh(providers) }
+                self.cliCall = call
+                // Ends once its process has, also when it was cancelled.
+                await withTaskCancellationHandler { await call.value } onCancel: { call.cancel() }
                 guard !Task.isCancelled else { return }
                 self.activeCLIProviders = []
-                self.appState?.cliQuotaRefreshingProviders.subtract(call)
+                // Those of a restarted call wait again and go on spinning.
+                self.appState?.cliQuotaRefreshingProviders.subtract(
+                    providers.filter { !self.waitingCLIProviders.contains($0) })
             }
-            guard !Task.isCancelled, let self else { return }
-            self.cliRefreshTask = nil
-            self.appState?.cliQuotaRefreshingProviders = []
+            if !Task.isCancelled { self?.cliRefreshTask = nil }
         }
         cliRefreshTask = task
         await task.value
@@ -586,7 +591,9 @@ final class RateLimitCoordinator {
     /// goes last and alone: it takes 4 to 20 s, and the others in its call
     /// would wait for it.
     private func nextCLICall() -> [ProviderRateLimit.Provider]? {
-        waitingCLIProviders.removeAll { appState?.isQuotaProviderSelected($0) != true }
+        let switchedOff = waitingCLIProviders.filter { appState?.isQuotaProviderSelected($0) != true }
+        waitingCLIProviders.removeAll(where: switchedOff.contains)
+        appState?.cliQuotaRefreshingProviders.subtract(switchedOff)
         let others = waitingCLIProviders.filter { $0 != .antigravity }
         activeCLIProviders = others.isEmpty ? waitingCLIProviders : others
         waitingCLIProviders.removeAll(where: activeCLIProviders.contains)
@@ -729,6 +736,7 @@ final class RateLimitCoordinator {
             return
         }
         let task = Task {
+            guard !Task.isCancelled else { return }
             async let codex: Void = refreshCodex()
             async let claude: Void = refreshClaude()
             async let openCodeGo: Void = refreshOpenCodeGo()
@@ -736,7 +744,7 @@ final class RateLimitCoordinator {
                 appState?.selectedQuotaProviders.filter(\.usesQuotaCLI) ?? []
             )
             _ = await (codex, claude, openCodeGo, cli)
-            fullRefreshTask = nil
+            if !Task.isCancelled { fullRefreshTask = nil }
         }
         fullRefreshTask = task
         await task.value
@@ -776,10 +784,16 @@ final class RateLimitCoordinator {
     /// the panel does not come here (maintainer, 2026-12-31): a read takes up
     /// to 20 s, so a glance would never see new numbers, nor would the next.
     func cancelAllRefreshes() {
+        fullRefreshTask?.cancel()
+        fullRefreshTask = nil
         cancelCodexRefresh()
         cancelClaudeRefresh()
         cancelOpenCodeGoRefresh()
-        cancelCLIRefresh()
+        cliRefreshTask?.cancel()
+        cliRefreshTask = nil
+        activeCLIProviders = []
+        waitingCLIProviders = []
+        appState?.cliQuotaRefreshingProviders = []
     }
 
     /// Stop an in-flight Claude probe the moment monitoring is switched off, so
@@ -822,22 +836,24 @@ final class RateLimitCoordinator {
             cancelClaudeRefresh()
         case .kimiCode, .zCode, .grok, .cursor, .antigravity:
             restartCLIRefresh(ifReading: provider)
+            waitingCLIProviders.removeAll { $0 == provider }
+            appState?.cliQuotaRefreshingProviders.remove(provider)
         case .opencodeGo:
             cancelOpenCodeGoRefresh()
         }
     }
 
     /// ZCode's Key and region are part of its cache/request identity. Drop its
-    /// debounce timestamp and cancel a shared CLI request only when that
-    /// request actually includes ZCode.
+    /// debounce timestamp and restart the running CLI call only when that call
+    /// actually includes ZCode.
     func zCodeCredentialContextDidChange() {
         lastCLIFetchAt[.zCode] = nil
         restartCLIRefresh(ifReading: .zCode)
     }
 
-    /// The Cursor sign-in changed (signed in or out in Settings): a read in
-    /// flight used the previous one, so it is dropped and the next is not
-    /// debounced.
+    /// The Cursor sign-in changed (signed in or out in Settings): a call in
+    /// flight used the previous one, so it is restarted, and the next read is
+    /// not debounced.
     func cursorCredentialContextDidChange() {
         lastCLIFetchAt[.cursor] = nil
         restartCLIRefresh(ifReading: .cursor)
@@ -845,20 +861,13 @@ final class RateLimitCoordinator {
 
     /// Stops the running CLI call because of one product in it: switched off,
     /// or its Key or sign-in changed. The open or the click asked for the
-    /// others too, so those still selected are read again.
+    /// others too, so the same task reads those still selected again once the
+    /// stopped call has ended.
     private func restartCLIRefresh(ifReading provider: ProviderRateLimit.Provider) {
         guard activeCLIProviders.contains(provider) else { return }
-        let asked = activeCLIProviders + waitingCLIProviders
-        cancelCLIRefresh()
-        Task { await refreshCLIProviders(asked) }
-    }
-
-    private func cancelCLIRefresh() {
-        cliRefreshTask?.cancel()
-        cliRefreshTask = nil
+        waitingCLIProviders = activeCLIProviders + waitingCLIProviders
         activeCLIProviders = []
-        waitingCLIProviders = []
-        appState?.cliQuotaRefreshingProviders = []
+        cliCall?.cancel()
     }
 
     // MARK: - Helpers

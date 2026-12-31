@@ -433,23 +433,64 @@ struct RateLimitCoordinatorTests {
         await appState.setQuotaProductSelected(.antigravity, selected: false)
         await open.value
         await retry.value
-        while calls.count < 2 || appState.isRateLimitRefreshing(.kimiCode) { await Task.yield() }
         #expect(calls == [[.antigravity], [.kimiCode]])
         #expect(appState.rateLimits.map(\.provider) == [.kimiCode])
         #expect(appState.cliQuotaRefreshingProviders.isEmpty)
     }
 
+    /// Switched off while it waits behind a running call: it stops spinning at
+    /// once and is not read, and that call goes on.
+    @Test @MainActor
+    func switchingAWaitingCLIProductOffTakesItOutOfTheQueue() async {
+        let (appState, suite) = selectedAppState([.kimiCode, .antigravity])
+        defer { TestPreferences.remove(suite) }
+        let gate = Gate()
+        var calls: [[ProviderRateLimit.Provider]] = []
+        appState.makeRateLimitCoordinator = {
+            self.coordinator($0) { providers in
+                calls.append(providers)
+                await gate.pass()
+            }
+        }
+        appState.startRateLimitCoordinator()
+        let open = Task { @MainActor in await appState.refreshSelectedRateLimitsIfNeeded() }
+        while gate.reads == 0 { await Task.yield() }
+        #expect(appState.cliQuotaRefreshingProviders == [.kimiCode, .antigravity])
+
+        await appState.setQuotaProductSelected(.antigravity, selected: false)
+        #expect(appState.cliQuotaRefreshingProviders == [.kimiCode])
+        gate.open()
+        await open.value
+
+        #expect(calls == [[.kimiCode]])
+        #expect(appState.rateLimits.map(\.provider) == [.kimiCode])
+        #expect(appState.rateLimits.first?.status == .ok)
+        #expect(appState.cliQuotaRefreshingProviders.isEmpty)
+    }
+
     /// The CLI products share one read. Stopping it for one of them must not
-    /// cost the others the read the open asked for.
+    /// cost the others the read the open asked for. The next call waits for
+    /// the stopped process to end, the callers wait for all of it, and nothing
+    /// stops spinning in between.
     @Test @MainActor
     func stoppingASharedCLIReadForOneProductReadsTheOthersAgain() async throws {
         let (appState, suite) = selectedAppState([.kimiCode, .zCode, .antigravity], zCodeAPIKey: "old-key")
         defer { TestPreferences.remove(suite) }
         var calls: [Set<ProviderRateLimit.Provider>] = []
+        var running = 0
+        var mostAtOnce = 0
         appState.makeRateLimitCoordinator = {
             self.coordinator($0) { providers in
                 calls.append(Set(providers))
-                if calls.count < 3 { try await Task.sleep(for: .seconds(30)) }
+                running += 1
+                mostAtOnce = max(mostAtOnce, running)
+                defer { running -= 1 }
+                guard calls.count < 3 else { return }
+                do { try await Task.sleep(for: .seconds(30)) } catch {
+                    // A stopped process takes a moment to exit.
+                    for _ in 0..<100 { await Task.yield() }
+                    throw error
+                }
             }
         }
         appState.startRateLimitCoordinator()
@@ -457,11 +498,14 @@ struct RateLimitCoordinatorTests {
         while calls.count < 1 { await Task.yield() }
 
         try appState.storeZCodeAPIKey("new-key")
+        #expect(appState.cliQuotaRefreshingProviders == [.kimiCode, .zCode, .antigravity])
         while calls.count < 2 { await Task.yield() }
+        #expect(appState.cliQuotaRefreshingProviders == [.kimiCode, .zCode, .antigravity])
         await appState.setQuotaProductSelected(.kimiCode, selected: false)
-        while calls.count < 4 || appState.isRateLimitRefreshing(.antigravity) { await Task.yield() }
+        #expect(appState.cliQuotaRefreshingProviders == [.zCode, .antigravity])
         await read.value
 
+        #expect(mostAtOnce == 1)
         #expect(calls == [[.kimiCode, .zCode], [.kimiCode, .zCode], [.zCode], [.antigravity]])
         #expect(Set(appState.rateLimits.filter { $0.status == .ok }.map(\.provider)) == [.zCode, .antigravity])
         #expect(appState.cliQuotaRefreshingProviders.isEmpty)
@@ -515,6 +559,41 @@ struct RateLimitCoordinatorTests {
 
         #expect(!appState.isCodexRateLimitRefreshing)
         #expect(appState.rateLimits.first(where: { $0.provider == .codex }) == nil)
+    }
+
+    @Test @MainActor
+    func quittingStopsTheRunningCLICallAndTheWaitingOne() async {
+        let (appState, suite) = selectedAppState([.kimiCode, .antigravity])
+        defer { TestPreferences.remove(suite) }
+        var calls: [[ProviderRateLimit.Provider]] = []
+        var cancelled = 0
+        let coordinator = coordinator(appState) { providers in
+            calls.append(providers)
+            do { try await Task.sleep(for: .seconds(30)) } catch { cancelled += 1; throw error }
+        }
+        let read = Task { @MainActor in await coordinator.refreshCLIProviders([.kimiCode, .antigravity]) }
+        while calls.isEmpty { await Task.yield() }
+
+        coordinator.cancelAllRefreshes()
+        await read.value
+
+        #expect(calls == [[.kimiCode]] && cancelled == 1)
+        #expect(appState.rateLimits.isEmpty && appState.cliQuotaRefreshingProviders.isEmpty)
+    }
+
+    /// 「刷新额度」 pressed right before quitting: its task has not started yet.
+    @Test @MainActor
+    func quittingStopsAFullRefreshBeforeItStarts() async {
+        let (appState, suite) = selectedAppState([.codex, .kimiCode])
+        defer { TestPreferences.remove(suite) }
+        var reads = 0
+        let coordinator = coordinator(appState) { _ in reads += 1 }
+        let refresh = Task { @MainActor in await coordinator.refreshAll() }
+        let quit = Task { @MainActor in coordinator.cancelAllRefreshes() }
+        await refresh.value
+        await quit.value
+        #expect(reads == 0)
+        #expect(!appState.isCodexRateLimitRefreshing && appState.cliQuotaRefreshingProviders.isEmpty)
     }
 
     /// A genuine endpoint failure with no usable fallback must remain visible;
@@ -801,7 +880,6 @@ struct RateLimitCoordinatorTests {
         coordinator.cancelRefresh(for: .kimiCode)
         await active.value
         await queued.value
-        while calls.count < 2 || !appState.cliQuotaRefreshingProviders.isEmpty { await Task.yield() }
 
         #expect(calls == [[.kimiCode], [.zCode]])
         #expect(appState.cliQuotaRefreshingProviders.isEmpty)

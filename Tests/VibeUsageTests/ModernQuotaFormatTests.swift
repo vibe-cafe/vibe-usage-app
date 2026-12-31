@@ -295,6 +295,13 @@ struct ModernQuotaFormatTests {
             #expect(alerts.map(\.title) == ["Grok", title].compactMap { $0 })
             #expect(alerts.first?.detail == "2 小时前读取 · 没有返回额度")
         }
+        // Both on one folded row: yellow, and the popover names the age after the alert.
+        let both = try overviewRow(reading(used: 95, minutesAgo: 120))
+        let alerts = ModernQuotaRow.popoverAlerts(both, named: true)
+        #expect(ModernQuotaRow.attention(for: both) == .alert)
+        #expect(alerts.map(\.title) == ["Grok 7d 额度快用完了", "Grok"])
+        #expect(alerts.last?.detail == "2 小时前读取 · 没有返回额度")
+        #expect(ModernQuotaRow.popoverAlerts(both).count == 1)
     }
 
     @Test @MainActor func foldedBadgeAndVoiceOverReflectAlertsAfterAPausedRow() throws {

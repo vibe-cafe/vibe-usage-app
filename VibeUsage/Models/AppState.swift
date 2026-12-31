@@ -1662,10 +1662,10 @@ final class AppState {
         await rateLimitCoordinator?.refreshClaudeIfNeeded()
     }
 
-    /// Refresh both Codex and Claude (in parallel). Prompt-free: Codex hits the
-    /// zero-quota usage endpoint with the CLI's own token, Claude reads the
-    /// local cache then delegates the live read to Claude Code. Safe to call
-    /// from the global user-initiated refresh path.
+    /// Refresh every enabled product, unless the panel hides them. Prompt-free:
+    /// Codex hits the zero-quota usage endpoint with the CLI's own token, Claude
+    /// reads the local cache then delegates the live read to Claude Code. Safe
+    /// to call from the global user-initiated refresh path.
     func refreshAllRateLimits() async {
         guard panelShowsQuotas else { return }
         await rateLimitCoordinator?.refreshAll()
