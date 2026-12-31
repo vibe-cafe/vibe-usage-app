@@ -99,8 +99,9 @@ export function verifyPackage(packageRoot, specifier = releasePackage()) {
       ['missing_credentials', 'missing_credentials', 'no_data', 'missing_credentials']);
     // Not installed on this Mac, or installed and paused before it was started.
     const antigravity = quota.products.at(-1);
-    assert.ok(antigravity.status === 'missing_credentials' || antigravity.pauseReason === 'proxyNotDetected',
-      `Unexpected Antigravity status: ${antigravity.status}`);
+    assert.ok(antigravity.status === 'missing_credentials'
+      || (antigravity.status === 'unsupported' && antigravity.pauseReason === 'proxyNotDetected'),
+    `Unexpected Antigravity status: ${antigravity.status} (${antigravity.pauseReason})`);
     for (const product of quota.products) {
       assert.deepEqual(product.meters, []);
       assert.ok(Number.isFinite(Date.parse(product.fetchedAt)), 'Missing quota timestamp');
