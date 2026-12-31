@@ -36,6 +36,8 @@ enum PanelQuotas: Sendable {
     case claudeStale
     case kimiIncompatible
     case savedReading(ProviderRateLimit.Provider, ProviderRateLimit.Source, timedOut: Bool)
+    /// `agy` answered without a quota; the CLI's numbers of two hours ago.
+    case antigravityNoAnswer
     /// 133d: Claude needs a sign-in, Cursor's read failed.
     case dots
     /// Cursor needs the separate sign-in, or Cursor ended it.
@@ -137,6 +139,12 @@ enum PanelQuotas: Sendable {
         case let .savedReading(provider, source, timedOut):
             byProvider[provider]?.source = source
             byProvider[provider]?.liveFailure = timedOut ? .endpointTimedOut : nil
+        case .antigravityNoAnswer:
+            var antigravity = b.snapshot(.antigravity, b.window(83, 5, due: 70), b.window(92, 168, due: 88))
+            antigravity.source = .cache
+            antigravity.liveFailure = .programNoAnswer
+            antigravity.dataAsOf = now.addingTimeInterval(-2.1 * 3_600)
+            set(antigravity)
         case .dots:
             set(b.empty(.claudeCode, status: .unauthorized, failure: .credentialsNotFound))
             set(b.empty(.cursor, status: .retryableError, failure: .endpointTimedOut))

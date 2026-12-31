@@ -182,6 +182,8 @@ final class PanelInteractionTests: XCTestCase {
         NSApp.delegate = quit
         defer { NSApp.delegate = previousDelegate }
         let enabled: [ProviderRateLimit.Provider] = [.kimiCode, .grok]
+        // From 「关闭」 to 「更新数据」.
+        var updateOffset: CGFloat = 0
         for showQuotas in [true, false] {
             let scene = PanelScene(id: "classic-unlinked-footer", subscriptions: enabled, showQuotaSection: showQuotas,
                                    linked: false, styleRollout: .released)
@@ -196,10 +198,14 @@ final class PanelInteractionTests: XCTestCase {
             }
             rig.state.startRateLimitCoordinator()
             let controls = rig.footerControls
-            XCTAssertEqual(controls.count, 2)
-            guard controls.count == 2 else { return }
-            try await rig.click(controls[0]) { !reads.isEmpty && !rig.state.isRefreshingQuotas(.all) }
-            XCTAssertEqual(reads, [enabled])
+            // With the quotas hidden there is nothing to update: it is disabled.
+            XCTAssertEqual(controls.count, showQuotas ? 2 : 1)
+            var update = rig.center(try XCTUnwrap(controls.last))
+            if showQuotas { updateOffset = rig.center(controls[0]).x - update.x }
+            XCTAssertLessThan(updateOffset, 0)
+            update.x += updateOffset
+            try await rig.click(at: update) { !showQuotas || !reads.isEmpty && !rig.state.isRefreshingQuotas(.all) }
+            XCTAssertEqual(reads, showQuotas ? [enabled] : [])
             XCTAssertEqual(rig.syncs, 0)
             XCTAssertEqual(rig.state.syncStatus, .idle)
             XCTAssertNil(rig.state.lastSyncMessage)

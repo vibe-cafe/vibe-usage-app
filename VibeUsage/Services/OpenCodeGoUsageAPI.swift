@@ -371,7 +371,7 @@ enum OpenCodeGoUsageAPI {
         for attempt in 1...maxAttempts {
             if attempt > 1 {
                 // 0.5s / 1s exponential backoff, matching the Codex leg. A
-                // cancelled sleep (popover closed mid-fetch) aborts the fetch.
+                // cancelled sleep (switched off mid-fetch) aborts the fetch.
                 try await Task.sleep(for: .milliseconds(500 * (1 << (attempt - 2))))
             }
             do {

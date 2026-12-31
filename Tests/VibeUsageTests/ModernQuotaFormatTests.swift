@@ -247,6 +247,56 @@ struct ModernQuotaFormatTests {
         #expect(label.hasSuffix("来源：缓存"))
     }
 
+    /// A failed read that leaves numbers of half an hour ago or more marks the
+    /// row, gray (maintainer, 2026-12-31); a pace alert and a pause come first.
+    @Test func aFailedReadMarksNumbersThatAreAtLeastHalfAnHourOld() throws {
+        func reading(_ provider: ProviderRateLimit.Provider = .grok, used: Double = 20, resetsIn: TimeInterval = 100 * hours,
+                     source: ProviderRateLimit.Source = .cache, minutesAgo: Double?,
+                     failure: ProviderRateLimit.LiveFailure? = .programNoAnswer) -> ProviderRateLimit {
+            ProviderRateLimit(provider: provider, sevenDay: .init(utilization: used, resetsAt: now.addingTimeInterval(resetsIn),
+                                                                  windowDuration: 168 * hours),
+                              status: .ok, fetchedAt: now, dataAsOf: minutesAgo.map { now.addingTimeInterval(-$0 * 60) },
+                              source: source, liveFailure: failure)
+        }
+        let examples: [(ProviderRateLimit, ModernQuotaRow.Attention?)] = [
+            (reading(minutesAgo: 29), nil), (reading(minutesAgo: 30), .stale),
+            (reading(source: .live, minutesAgo: 120), .stale),
+            (reading(source: .localLog, minutesAgo: 29), nil), (reading(source: .localLog, minutesAgo: 120), .stale),
+            (reading(.claudeCode, source: .desktopRecord, minutesAgo: 5), nil),
+            (reading(.claudeCode, source: .desktopRecord, minutesAgo: 120), .stale),
+            // Nothing failed, or the age is not known.
+            (reading(source: .live, minutesAgo: 0, failure: nil), nil), (reading(minutesAgo: 120, failure: nil), nil),
+            (reading(minutesAgo: nil), nil),
+            // Every window has reset: no number is left to mistake for a current one.
+            (reading(resetsIn: -60, minutesAgo: 120), nil),
+            (reading(used: 95, minutesAgo: 120), .alert), (reading(used: 100, minutesAgo: 120), .alert),
+            (reading(minutesAgo: 120, failure: .egressUnconfirmed), .paused),
+            (reading(.claudeCode, source: .desktopRecord, minutesAgo: 120, failure: .claudeBlockedByPolicy), .stale),
+        ]
+        for (index, (snapshot, expected)) in examples.enumerated() {
+            let row = try overviewRow(snapshot)
+            #expect(ModernQuotaRow.attention(for: row) == expected, "example \(index)")
+            #expect(ModernQuotaRow.tileAttention(for: row) == expected, "example \(index)")
+            #expect(ModernQuotaRow.accessibilityLabel(for: row).contains("显示上次读取的额度")
+                    == (expected == .stale), "example \(index)")
+        }
+        let own = ModernQuotaRow.popoverItems(try overviewRow(reading(minutesAgo: 120)))
+        #expect(own.alerts.isEmpty && own.sourceNote == "2 小时前读取 · 没有返回额度")
+
+        // Folded: 「其余 N 个」 carries the badge and its popover names the row and the age.
+        for (used, badge, title): (Double, ModernQuotaRow.Attention, String?) in [(20, .stale, nil), (100, .alert, "Kimi Code 7d 额度已用完")] {
+            let kimi = reading(.kimiCode, used: used, source: .live, minutesAgo: 0, failure: nil)
+            let panel = QuotaPanelDisplay(snapshots: [reading(minutesAgo: 120), kimi],
+                                          enabled: [.claudeCode, .codex, .cursor, .grok, .kimiCode], selected: nil, now: now)
+            let remainder = try #require(panel.overview.remainder)
+            #expect(ModernQuotaRemainder(remainder: remainder).badgeAttention == badge)
+            #expect(ModernQuotaRemainder.accessibilityLabel(for: remainder).contains("其中有显示上次读取额度的"))
+            let alerts = remainder.hiddenRows.flatMap { ModernQuotaRow.popoverAlerts($0, named: true) }
+            #expect(alerts.map(\.title) == ["Grok", title].compactMap { $0 })
+            #expect(alerts.first?.detail == "2 小时前读取 · 没有返回额度")
+        }
+    }
+
     @Test @MainActor func foldedBadgeAndVoiceOverReflectAlertsAfterAPausedRow() throws {
         let paused = ProviderRateLimit(provider: .codex, status: .noData, liveFailure: .egressUnconfirmed)
         let order: [ProviderRateLimit.Provider] = [.cursor, .grok, .kimiCode, .codex, .claudeCode]

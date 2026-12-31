@@ -1,3 +1,5 @@
+import Foundation
+
 /// Fixed quota read messages shared by both panels and diagnostics.
 enum QuotaStatusText {
     static let readFailureTitle = "暂时读不到额度"
@@ -78,12 +80,15 @@ enum QuotaStatusText {
         }
     }
 
-    static func sourceNote(for snapshot: ProviderRateLimit, inPopover: Bool = false) -> String? {
+    /// With `popoverNow` (the new panel's hover popover) the note also names a
+    /// source that did not fail, and how old its numbers are: 「12 分钟前读取」
+    /// for an earlier read of our own, the age after its name for any other.
+    static func sourceNote(for snapshot: ProviderRateLimit, popoverNow: Date? = nil) -> String? {
         guard snapshot.status == .ok else { return nil }
         let failure = snapshot.liveFailure
-        guard failure != nil || (inPopover && snapshot.source != .live) else { return nil }
+        guard failure != nil || (popoverNow != nil && snapshot.source != .live) else { return nil }
         // The popover has already named a paused read above the meters.
-        let reason = inPopover && failure?.isPause == true ? nil : failure.map {
+        let reason = popoverNow != nil && failure?.isPause == true ? nil : failure.map {
             liveFailureText($0, provider: snapshot.provider)
         }
         let source: String
@@ -94,7 +99,13 @@ enum QuotaStatusText {
         case .localLog: source = "本地日志"
         case nil: return reason
         }
-        return ["来源：\(source)", reason].compactMap { $0 }.joined(separator: " · ")
+        var parts = ["来源：\(source)"]
+        if let popoverNow, let asOf = snapshot.dataAsOf {
+            let age = Formatters.formatRelativeTime(asOf, relativeTo: popoverNow)
+            let isOwnRead = snapshot.source == .live || snapshot.source == .cache
+            parts = isOwnRead ? ["\(age)读取"] : parts + [age]
+        }
+        return (parts + [reason].compactMap { $0 }).joined(separator: " · ")
     }
 
     /// Our own fixed copy for every reason a live read can report. Nothing

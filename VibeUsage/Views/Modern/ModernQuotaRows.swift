@@ -297,6 +297,10 @@ struct ModernQuotaRow: View {
         }
         var hot = windows.filter { $0.tone != .neutral }
         if let extra = row.additionalAlert, !hot.contains(extra) { hot.append(extra) }
+        // 收起的那几家没有自己的浮层，数字是多久前的写在这里。
+        if named, hot.isEmpty, row.showsOldNumbers, let note = row.sourceNote {
+            return [.init(title: row.provider.displayName, detail: note)]
+        }
         return hot.map { meter in
             let name = "\(prefix)\(meter.label) 额度"
             let usedUp = meter.remaining == 0
@@ -335,13 +339,14 @@ struct ModernQuotaRow: View {
         }
     }
 
-    /// 这一家要不要提醒：某个额度快了，或者读取停了（数字还在）。
+    /// 这一家要不要提醒：某个额度快了，或者读取停了（数字还在），或者没读成、留着的数字已经旧了。
     enum Attention { case alert, paused, stale }
     static func attention(for row: QuotaSubscriptionDisplay) -> Attention? {
         if row.showsSkeleton { return nil }
         if row.readState == .paused { return .paused }
         if !row.rows.isEmpty && row.readState != .normal { return .stale }
-        return row.tone == .neutral ? nil : .alert
+        if row.tone != .neutral { return .alert }
+        return row.showsOldNumbers ? .stale : nil
     }
     /// 行图标上的角标：一个数字都没有的行，原因已经写在条的位置，图标上不再挂角标（定稿）。
     /// 「其余 N 个」的汇总角标仍用 `attention(for:)`，收起时要看得出里面有一家暂停了。
