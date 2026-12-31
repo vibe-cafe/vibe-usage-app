@@ -408,7 +408,8 @@ struct PopoverView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(appState.isConfigured && appState.syncStatus == .syncing)
+            // Signed out it only reads quotas: hidden ones leave it nothing to do.
+            .disabled(appState.isConfigured ? appState.syncStatus == .syncing : !appState.panelShowsQuotas)
 
             // Quit button
             Button {

@@ -417,7 +417,9 @@ final class AppState {
     /// A channel change updates the in-memory choice and reuses existing figures.
     func applySkinSelection(_ id: String?, refreshVisiblePanel: Bool) {
         let wasModern = usesModernUsageRules
+        let showedQuotas = panelShowsQuotas
         selectedSkinID = id
+        if refreshVisiblePanel { readQuotasIfNowShown(before: showedQuotas) }
         guard wasModern != usesModernUsageRules else { return }
         if usesModernUsageRules {
             expireHourlyResults()
@@ -547,7 +549,20 @@ final class AppState {
             guard showQuotaSection != oldValue else { return }
             quotaDefaults.set(showQuotaSection, forKey: Self.showQuotaSectionKey)
             if !showQuotaSection { modernPanel.selectedSubscription = nil }
+            readQuotasIfNowShown(before: oldValue || selectedSkinID != nil)
         }
+    }
+
+    /// Whether anyone can see a quota on the panel: a native one hides them
+    /// with 「显示订阅配额」 off, a skin gets them whatever that switch says.
+    /// An open and 「更新数据」 read none while nobody can (maintainer,
+    /// 2026-12-31); a product's own actions in Settings still read it.
+    var panelShowsQuotas: Bool { showQuotaSection || selectedSkinID != nil }
+
+    /// Quotas that appear on an open panel are read as an open would.
+    private func readQuotasIfNowShown(before: Bool) {
+        guard !before, panelShowsQuotas, isPanelVisible else { return }
+        Task { await refreshSelectedRateLimitsIfNeeded() }
     }
 
     private(set) var quotaProducts: [QuotaProduct] = QuotaProductRegistry.catalog.map {
@@ -924,7 +939,8 @@ final class AppState {
 
     // MARK: - Sync
 
-    /// Both native footers start the independent quota reads while the CLI sync runs.
+    /// Both native footers start the independent quota reads while the CLI sync
+    /// runs; with the quotas hidden there is only the sync.
     func updatePanelData() async {
         async let sync: Void = triggerSync()
         async let quotas: Void = refreshAllRateLimits()
@@ -1448,6 +1464,8 @@ final class AppState {
         guard isQuotaProviderSelected(provider),
               !isRateLimitRefreshing(provider),
               let snapshot = rateLimits.first(where: { $0.provider == provider }),
+              // Hidden quotas are not read: 「未读取」 is then no problem to report.
+              panelShowsQuotas || snapshot.fetchedAt != nil,
               // Numbers kept on screen while the egress check pauses the
               // read still warn: they are not being refreshed.
               snapshot.status != .ok || snapshot.liveFailure?.isNetworkPause == true
@@ -1644,11 +1662,12 @@ final class AppState {
         await rateLimitCoordinator?.refreshClaudeIfNeeded()
     }
 
-    /// Refresh both Codex and Claude (in parallel). Prompt-free: Codex hits the
-    /// zero-quota usage endpoint with the CLI's own token, Claude reads the
-    /// local cache then delegates the live read to Claude Code. Safe to call
-    /// from the global user-initiated refresh path.
+    /// Refresh every enabled product, unless the panel hides them. Prompt-free:
+    /// Codex hits the zero-quota usage endpoint with the CLI's own token, Claude
+    /// reads the local cache then delegates the live read to Claude Code. Safe
+    /// to call from the global user-initiated refresh path.
     func refreshAllRateLimits() async {
+        guard panelShowsQuotas else { return }
         await rateLimitCoordinator?.refreshAll()
     }
 
@@ -1656,6 +1675,7 @@ final class AppState {
     /// native Codex/Claude adapters; its generic boundary prevents views from
     /// learning that implementation detail.
     func refreshSelectedRateLimitsIfNeeded() async {
+        guard panelShowsQuotas else { return }
         await rateLimitCoordinator?.refreshSelectedIfNeeded()
     }
 
@@ -1703,13 +1723,16 @@ final class AppState {
         usesModernUsageRules ? openModernUsage() : Task { await fetchUsageDataIfNeeded() }
     }
 
-    /// The menu-bar panel opened or closed. Closing cancels in-flight refreshes
-    /// for both providers — nothing off-screen is worth a round trip.
+    /// The menu-bar panel opened or closed. Quota reads in flight go on: the
+    /// next open shows their answer.
     func rateLimitPanelVisibilityChanged(visible: Bool) {
         isPanelVisible = visible
-        rateLimitCoordinator?.panelVisibilityChanged(visible: visible)
     }
 
+    /// Quitting stops the quota reads and the processes they started.
+    func cancelRateLimitRefreshes() {
+        rateLimitCoordinator?.cancelAllRefreshes()
+    }
 
     #if DEBUG
     /// Two buckets in the current hour totalling $230.20 and 364.1M Token.
@@ -1764,9 +1787,6 @@ final class AppState {
         let coord = makeRateLimitCoordinator(self)
         coord.seedPlaceholders()
         self.rateLimitCoordinator = coord
-        // Preserve panel state even when the coordinator is created lazily
-        // after the panel opened (for example, both providers started off).
-        coord.panelVisibilityChanged(visible: isPanelVisible)
     }
 
     /// Set by the app delegate for a login-item launch (`LoginLaunch`), before

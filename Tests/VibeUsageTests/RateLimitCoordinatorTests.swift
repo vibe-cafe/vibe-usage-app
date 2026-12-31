@@ -206,7 +206,7 @@ struct RateLimitCoordinatorTests {
         while !requestStarted { await Task.yield() }
         #expect(appState.rateLimits.isEmpty)
         #expect(sessionReads == 0)
-        coordinator.panelVisibilityChanged(visible: false)
+        coordinator.cancelAllRefreshes()
         await refresh.value
         #expect(appState.rateLimits.isEmpty)
     }
@@ -258,8 +258,280 @@ struct RateLimitCoordinatorTests {
         #expect(!appState.isCodexRateLimitRefreshing)
     }
 
+    /// Holds reads until `open()`, so a test can act while they run.
+    @MainActor
+    private final class Gate {
+        private(set) var reads = 0
+        private var isOpen = false
+        private var held: [CheckedContinuation<Void, Never>] = []
+
+        func pass() async {
+            reads += 1
+            if !isOpen { await withCheckedContinuation { held.append($0) } }
+        }
+
+        func open() {
+            isOpen = true
+            held.forEach { $0.resume() }
+            held.removeAll()
+        }
+    }
+
+    /// Every adapter's live read, made by `read`.
+    @MainActor
+    private func coordinator(
+        _ appState: AppState, read: @escaping @MainActor ([ProviderRateLimit.Provider]) async throws -> Void
+    ) -> RateLimitCoordinator {
+        func answer(_ provider: ProviderRateLimit.Provider) -> ProviderRateLimit {
+            ProviderRateLimit(provider: provider, sevenDay: RateLimitWindow(utilization: 42), status: .ok,
+                              fetchedAt: Date(), dataAsOf: Date(), source: .live)
+        }
+        return RateLimitCoordinator(
+            appState: appState,
+            fetchCodexLive: { try await read([.codex]); return answer(.codex) },
+            loadCodexCache: { nil },
+            readCodexFallback: { ProviderRateLimit(provider: .codex, status: .noData) },
+            claudeNonessentialTrafficDisabled: { false },
+            fetchClaudeLive: { try await read([.claudeCode]); return answer(.claudeCode) },
+            loadClaudeCache: { nil },
+            loadClaudeSignedInAccount: { nil },
+            fetchOpenCodeGoLive: { try await read([.opencodeGo]); return answer(.opencodeGo) },
+            fetchCLIQuotas: { providers, _, _ in try await read(providers); return providers.map(answer) }
+        )
+    }
+
+    /// A read takes up to 20 s, a glance at the panel less: what the open
+    /// started finishes and is kept, and the next open shows it.
     @Test @MainActor
-    func closingPanelCancelsCodexRefreshWithoutPublishingLateData() async {
+    func closingThePanelKeepsTheReadsItStarted() async {
+        let providers: [ProviderRateLimit.Provider] = [.codex, .claudeCode, .opencodeGo, .antigravity]
+        let (appState, suite) = selectedAppState(providers)
+        defer { TestPreferences.remove(suite) }
+        let gate = Gate()
+        appState.makeRateLimitCoordinator = { self.coordinator($0) { _ in await gate.pass() } }
+        appState.startRateLimitCoordinator()
+
+        appState.rateLimitPanelVisibilityChanged(visible: true)
+        let opened = Task { @MainActor in await appState.refreshSelectedRateLimitsIfNeeded() }
+        while gate.reads < providers.count { await Task.yield() }
+        appState.rateLimitPanelVisibilityChanged(visible: false)
+        #expect(providers.allSatisfy(appState.isRateLimitRefreshing))
+
+        // Opened again while they still run: the same reads.
+        appState.rateLimitPanelVisibilityChanged(visible: true)
+        let reopened = Task { @MainActor in await appState.refreshSelectedRateLimitsIfNeeded() }
+        await Task.yield()
+        appState.rateLimitPanelVisibilityChanged(visible: false)
+        gate.open()
+        await opened.value
+        await reopened.value
+        for provider in providers {
+            #expect(appState.rateLimits.first { $0.provider == provider }?.sevenDay?.utilization == 42)
+            #expect(!appState.isRateLimitRefreshing(provider))
+        }
+
+        // Within 60 s the next open reads nothing again.
+        await appState.refreshSelectedRateLimitsIfNeeded()
+        #expect(gate.reads == providers.count)
+    }
+
+    @Test(arguments: [ProviderRateLimit.Provider.codex, .claudeCode, .opencodeGo, .antigravity])
+    @MainActor
+    func switchingAProductOffCancelsItsRead(provider: ProviderRateLimit.Provider) async {
+        let (appState, suite) = selectedAppState([provider])
+        defer { TestPreferences.remove(suite) }
+        var started = 0
+        var cancelled = 0
+        appState.makeRateLimitCoordinator = {
+            self.coordinator($0) { _ in
+                started += 1
+                do { try await Task.sleep(for: .seconds(30)) } catch { cancelled += 1; throw error }
+            }
+        }
+        appState.startRateLimitCoordinator()
+        let read = Task { @MainActor in await appState.refreshSelectedRateLimitsIfNeeded() }
+        while started == 0 { await Task.yield() }
+
+        await appState.setQuotaProductSelected(provider, selected: false)
+        await read.value
+
+        #expect(started == 1 && cancelled == 1)
+        #expect(!appState.isRateLimitRefreshing(provider))
+        #expect(appState.rateLimits.isEmpty)
+    }
+
+    /// Antigravity takes 4 to 20 s. The others are read in a call of their
+    /// own before it, shown and done while it still runs; a retry of one of
+    /// them meanwhile spins at once and is read after it.
+    @Test @MainActor
+    func antigravityDoesNotHoldTheOtherCLIProductsBack() async {
+        let others: [ProviderRateLimit.Provider] = [.kimiCode, .grok, .cursor]
+        let (appState, suite) = selectedAppState(others + [.antigravity])
+        defer { TestPreferences.remove(suite) }
+        let gate = Gate()
+        var calls: [[ProviderRateLimit.Provider]] = []
+        appState.makeRateLimitCoordinator = {
+            self.coordinator($0) { providers in
+                calls.append(providers)
+                if providers == [.antigravity] { await gate.pass() }
+            }
+        }
+        appState.startRateLimitCoordinator()
+        let open = Task { @MainActor in await appState.refreshSelectedRateLimitsIfNeeded() }
+        while gate.reads == 0 { await Task.yield() }
+
+        #expect(calls == [others, [.antigravity]])
+        #expect(appState.cliQuotaRefreshingProviders == [.antigravity])
+        for provider in others {
+            #expect(appState.rateLimits.first { $0.provider == provider }?.sevenDay?.utilization == 42)
+        }
+        #expect(appState.rateLimits.first { $0.provider == .antigravity }?.status == .noData)
+
+        let retry = Task { @MainActor in await appState.refreshRateLimit(for: .kimiCode) }
+        while !appState.isRateLimitRefreshing(.kimiCode) { await Task.yield() }
+        #expect(calls.count == 2)
+        gate.open()
+        await open.value
+        await retry.value
+        #expect(calls == [others, [.antigravity], [.kimiCode]])
+        #expect(appState.rateLimits.allSatisfy { $0.status == .ok })
+        #expect(appState.cliQuotaRefreshingProviders.isEmpty)
+    }
+
+    @Test @MainActor
+    func antigravityIsStillReadWhenTheCallBeforeItFails() async {
+        let (appState, suite) = selectedAppState([.kimiCode, .antigravity])
+        defer { TestPreferences.remove(suite) }
+        let coordinator = coordinator(appState) { providers in
+            if providers == [.kimiCode] { throw CLIBridge.CLIError.timeout }
+        }
+        await coordinator.refreshCLIProviders([.kimiCode, .antigravity])
+        #expect(appState.rateLimits.first { $0.provider == .kimiCode }?.liveFailure == .cliTimedOut)
+        #expect(appState.rateLimits.first { $0.provider == .antigravity }?.status == .ok)
+        #expect(appState.cliQuotaRefreshingProviders.isEmpty)
+    }
+
+    /// Antigravity switched off while it is read: only its call stops, and the
+    /// product waiting behind it is read.
+    @Test @MainActor
+    func switchingAntigravityOffLetsTheProductWaitingBehindItGo() async {
+        let (appState, suite) = selectedAppState([.kimiCode, .antigravity])
+        defer { TestPreferences.remove(suite) }
+        var calls: [[ProviderRateLimit.Provider]] = []
+        appState.makeRateLimitCoordinator = {
+            self.coordinator($0) { providers in
+                calls.append(providers)
+                if providers == [.antigravity] { try await Task.sleep(for: .seconds(30)) }
+            }
+        }
+        appState.startRateLimitCoordinator()
+        let open = Task { @MainActor in await appState.refreshRateLimit(for: .antigravity) }
+        while calls.isEmpty { await Task.yield() }
+        let retry = Task { @MainActor in await appState.refreshRateLimit(for: .kimiCode) }
+        while !appState.isRateLimitRefreshing(.kimiCode) { await Task.yield() }
+
+        await appState.setQuotaProductSelected(.antigravity, selected: false)
+        await open.value
+        await retry.value
+        #expect(calls == [[.antigravity], [.kimiCode]])
+        #expect(appState.rateLimits.map(\.provider) == [.kimiCode])
+        #expect(appState.cliQuotaRefreshingProviders.isEmpty)
+    }
+
+    /// Switched off while it waits behind a running call: it stops spinning at
+    /// once and is not read, and that call goes on.
+    @Test @MainActor
+    func switchingAWaitingCLIProductOffTakesItOutOfTheQueue() async {
+        let (appState, suite) = selectedAppState([.kimiCode, .antigravity])
+        defer { TestPreferences.remove(suite) }
+        let gate = Gate()
+        var calls: [[ProviderRateLimit.Provider]] = []
+        appState.makeRateLimitCoordinator = {
+            self.coordinator($0) { providers in
+                calls.append(providers)
+                await gate.pass()
+            }
+        }
+        appState.startRateLimitCoordinator()
+        let open = Task { @MainActor in await appState.refreshSelectedRateLimitsIfNeeded() }
+        while gate.reads == 0 { await Task.yield() }
+        #expect(appState.cliQuotaRefreshingProviders == [.kimiCode, .antigravity])
+
+        await appState.setQuotaProductSelected(.antigravity, selected: false)
+        #expect(appState.cliQuotaRefreshingProviders == [.kimiCode])
+        gate.open()
+        await open.value
+
+        #expect(calls == [[.kimiCode]])
+        #expect(appState.rateLimits.map(\.provider) == [.kimiCode])
+        #expect(appState.rateLimits.first?.status == .ok)
+        #expect(appState.cliQuotaRefreshingProviders.isEmpty)
+    }
+
+    /// The CLI products share one read. Stopping it for one of them must not
+    /// cost the others the read the open asked for. The next call waits for
+    /// the stopped process to end, the callers wait for all of it, and nothing
+    /// stops spinning in between.
+    @Test @MainActor
+    func stoppingASharedCLIReadForOneProductReadsTheOthersAgain() async throws {
+        let (appState, suite) = selectedAppState([.kimiCode, .zCode, .antigravity], zCodeAPIKey: "old-key")
+        defer { TestPreferences.remove(suite) }
+        var calls: [Set<ProviderRateLimit.Provider>] = []
+        var running = 0
+        var mostAtOnce = 0
+        appState.makeRateLimitCoordinator = {
+            self.coordinator($0) { providers in
+                calls.append(Set(providers))
+                running += 1
+                mostAtOnce = max(mostAtOnce, running)
+                defer { running -= 1 }
+                guard calls.count < 3 else { return }
+                do { try await Task.sleep(for: .seconds(30)) } catch {
+                    // A stopped process takes a moment to exit.
+                    for _ in 0..<100 { await Task.yield() }
+                    throw error
+                }
+            }
+        }
+        appState.startRateLimitCoordinator()
+        let read = Task { @MainActor in await appState.refreshSelectedRateLimitsIfNeeded() }
+        while calls.count < 1 { await Task.yield() }
+
+        try appState.storeZCodeAPIKey("new-key")
+        #expect(appState.cliQuotaRefreshingProviders == [.kimiCode, .zCode, .antigravity])
+        while calls.count < 2 { await Task.yield() }
+        #expect(appState.cliQuotaRefreshingProviders == [.kimiCode, .zCode, .antigravity])
+        await appState.setQuotaProductSelected(.kimiCode, selected: false)
+        #expect(appState.cliQuotaRefreshingProviders == [.zCode, .antigravity])
+        await read.value
+
+        #expect(mostAtOnce == 1)
+        #expect(calls == [[.kimiCode, .zCode], [.kimiCode, .zCode], [.zCode], [.antigravity]])
+        #expect(Set(appState.rateLimits.filter { $0.status == .ok }.map(\.provider)) == [.zCode, .antigravity])
+        #expect(appState.cliQuotaRefreshingProviders.isEmpty)
+    }
+
+    @Test @MainActor
+    func switchingOffAProductThatIsNotBeingReadLeavesTheRunningReadAlone() async {
+        let (appState, suite) = selectedAppState([.kimiCode, .antigravity])
+        defer { TestPreferences.remove(suite) }
+        let gate = Gate()
+        appState.makeRateLimitCoordinator = { self.coordinator($0) { _ in await gate.pass() } }
+        appState.startRateLimitCoordinator()
+        let read = Task { @MainActor in await appState.refreshRateLimit(for: .antigravity) }
+        while gate.reads == 0 { await Task.yield() }
+
+        await appState.setQuotaProductSelected(.kimiCode, selected: false)
+        #expect(appState.isRateLimitRefreshing(.antigravity))
+        gate.open()
+        await read.value
+
+        #expect(gate.reads == 1)
+        #expect(appState.rateLimits.first { $0.provider == .antigravity }?.status == .ok)
+    }
+
+    @Test @MainActor
+    func quittingCancelsCodexRefreshWithoutPublishingLateData() async {
         let appState = AppState()
         var requestStarted = false
         let coordinator = RateLimitCoordinator(
@@ -282,11 +554,46 @@ struct RateLimitCoordinatorTests {
         while !requestStarted { await Task.yield() }
         #expect(appState.isCodexRateLimitRefreshing)
 
-        coordinator.panelVisibilityChanged(visible: false)
+        coordinator.cancelAllRefreshes()
         await refresh.value
 
         #expect(!appState.isCodexRateLimitRefreshing)
         #expect(appState.rateLimits.first(where: { $0.provider == .codex }) == nil)
+    }
+
+    @Test @MainActor
+    func quittingStopsTheRunningCLICallAndTheWaitingOne() async {
+        let (appState, suite) = selectedAppState([.kimiCode, .antigravity])
+        defer { TestPreferences.remove(suite) }
+        var calls: [[ProviderRateLimit.Provider]] = []
+        var cancelled = 0
+        let coordinator = coordinator(appState) { providers in
+            calls.append(providers)
+            do { try await Task.sleep(for: .seconds(30)) } catch { cancelled += 1; throw error }
+        }
+        let read = Task { @MainActor in await coordinator.refreshCLIProviders([.kimiCode, .antigravity]) }
+        while calls.isEmpty { await Task.yield() }
+
+        coordinator.cancelAllRefreshes()
+        await read.value
+
+        #expect(calls == [[.kimiCode]] && cancelled == 1)
+        #expect(appState.rateLimits.isEmpty && appState.cliQuotaRefreshingProviders.isEmpty)
+    }
+
+    /// 「刷新额度」 pressed right before quitting: its task has not started yet.
+    @Test @MainActor
+    func quittingStopsAFullRefreshBeforeItStarts() async {
+        let (appState, suite) = selectedAppState([.codex, .kimiCode])
+        defer { TestPreferences.remove(suite) }
+        var reads = 0
+        let coordinator = coordinator(appState) { _ in reads += 1 }
+        let refresh = Task { @MainActor in await coordinator.refreshAll() }
+        let quit = Task { @MainActor in coordinator.cancelAllRefreshes() }
+        await refresh.value
+        await quit.value
+        #expect(reads == 0)
+        #expect(!appState.isCodexRateLimitRefreshing && appState.cliQuotaRefreshingProviders.isEmpty)
     }
 
     /// A genuine endpoint failure with no usable fallback must remain visible;
@@ -409,7 +716,7 @@ struct RateLimitCoordinatorTests {
 
         await coordinator.refreshCLIProviders([.grok, .cursor, .antigravity])
 
-        #expect(calls == [[.grok, .cursor, .antigravity]])
+        #expect(calls == [[.grok, .cursor], [.antigravity]])
         #expect(appState.rateLimits.first(where: { $0.provider == .grok }) == grok)
         #expect(appState.rateLimits.first(where: { $0.provider == .cursor })?.status == .retryableError)
         #expect(appState.rateLimits.first(where: { $0.provider == .antigravity })?.status == .retryableError)
@@ -540,8 +847,10 @@ struct RateLimitCoordinatorTests {
         #expect(appState.rateLimits.allSatisfy { $0.provider != .zCode })
     }
 
+    /// A read queued behind one that is stopped still runs: another product
+    /// asked for it.
     @Test @MainActor
-    func closingPanelDoesNotRestartAQueuedCLIRequest() async {
+    func stoppingACLIReadStartsTheOneQueuedBehindIt() async {
         let (appState, suite) = selectedAppState([.kimiCode, .zCode])
         defer { TestPreferences.remove(suite) }
         var calls: [[ProviderRateLimit.Provider]] = []
@@ -550,8 +859,10 @@ struct RateLimitCoordinatorTests {
             appState: appState,
             fetchCLIQuotas: { providers, _, _ in
                 calls.append(providers)
-                firstRequestStarted = true
-                try await Task.sleep(for: .seconds(30))
+                if !firstRequestStarted {
+                    firstRequestStarted = true
+                    try await Task.sleep(for: .seconds(30))
+                }
                 return []
             }
         )
@@ -565,11 +876,12 @@ struct RateLimitCoordinatorTests {
         }
         try? await Task.sleep(for: .milliseconds(10))
 
-        coordinator.panelVisibilityChanged(visible: false)
+        await appState.setQuotaProductSelected(.kimiCode, selected: false)
+        coordinator.cancelRefresh(for: .kimiCode)
         await active.value
         await queued.value
 
-        #expect(calls == [[.kimiCode]])
+        #expect(calls == [[.kimiCode], [.zCode]])
         #expect(appState.cliQuotaRefreshingProviders.isEmpty)
     }
 
@@ -1486,7 +1798,7 @@ struct RateLimitCoordinatorTests {
             }
             // Read again at the normal interval, unlike an egress pause.
             await coordinator.refreshCLIProvidersIfNeeded(cli)
-            #expect(calls.count == 1)
+            #expect(calls.count == 2, "Antigravity has a call of its own")
         }
     }
 
@@ -1776,8 +2088,8 @@ struct RateLimitCoordinatorTests {
     }
 
     /// A newer disk cache replaces the numbers but not the open verdict on the
-    /// live read: if the probe is then cancelled (panel closed), the card must
-    /// still say live reading has not recovered.
+    /// live read: if the probe is then cancelled, the card must still say live
+    /// reading has not recovered.
     @Test @MainActor
     func cachePaintKeepsTheReasonUntilLiveReadingAnswers() async {
         let appState = AppState()
@@ -1836,17 +2148,26 @@ struct RateLimitCoordinatorTests {
         #expect(card?.liveFailure == .endpointUnreachable)
     }
 
-    @Test
-    func antigravityIsAskedAtMostEveryFiveMinutesOnPopoverOpen() {
-        #expect(RateLimitCoordinator.popoverRefreshInterval(for: .antigravity, default: 60) == 300)
-        for provider in [ProviderRateLimit.Provider.kimiCode, .zCode, .grok, .cursor] {
-            #expect(RateLimitCoordinator.popoverRefreshInterval(for: provider, default: 60) == 60)
-        }
+    /// One rule for every product (maintainer, 2026-12-31): an open reads what
+    /// was read more than the interval ago. Antigravity had 5 minutes of its own.
+    @Test @MainActor
+    func antigravityIsReadOnOpenLikeEveryOtherProduct() async {
+        let providers: [ProviderRateLimit.Provider] = [.kimiCode, .zCode, .grok, .cursor, .antigravity]
+        let (appState, suite) = selectedAppState(providers)
+        defer { TestPreferences.remove(suite) }
+        var calls: [Set<ProviderRateLimit.Provider>] = []
+        let coordinator = coordinator(appState) { calls.append(Set($0)) }
+        await coordinator.refreshCLIProvidersIfNeeded(providers)
+        await coordinator.refreshCLIProvidersIfNeeded(providers)
+        let once: [Set<ProviderRateLimit.Provider>] = [[.kimiCode, .zCode, .grok, .cursor], [.antigravity]]
+        #expect(calls == once)
+        await coordinator.refreshCLIProvidersIfNeeded(providers, maxAge: 0)
+        #expect(calls == once + once)
     }
 
-    /// The CLI answers Antigravity from its own record: after a reset it shows
-    /// the window as 0% (unused) or leaves it out (used since), under the same
-    /// `dataAsOf`. The card always takes that answer as is.
+    /// After a failed read the CLI answers Antigravity from its own record,
+    /// which can drop a window (past its reset) under the same `dataAsOf`; CLIs
+    /// before 2026-12-31 also answered it as 0%. The card takes that answer as is.
     @Test @MainActor
     func antigravityRecoveredWindowReplacesTheStalePercentage() async {
         let (appState, suite) = selectedAppState([.antigravity])

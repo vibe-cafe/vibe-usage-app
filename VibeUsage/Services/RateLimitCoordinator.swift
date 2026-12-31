@@ -2,8 +2,8 @@ import Foundation
 
 /// Refreshes rate-limit snapshots on demand and pushes results into AppState.
 ///
-/// Both providers follow the same shape: paint an on-disk snapshot instantly,
-/// then replace it with a live reading.
+/// Codex and Claude paint an on-disk snapshot instantly, then replace it with
+/// a live reading; OpenCode Go and the CLI-backed products are only read.
 ///
 /// Codex is network-first: `CodexUsageAPI` reads the zero-quota usage endpoint
 /// with the CLI's own OAuth token (a plain-file read — no prompts), falling
@@ -18,7 +18,8 @@ import Foundation
 ///
 /// Nothing is uploaded to the Vibe Usage backend. There is no background
 /// timer — refreshes are driven by popover-open (debounced) and user-initiated
-/// actions.
+/// actions. A read one of them started finishes and keeps its answer when the
+/// panel closes; closing starts nothing.
 @MainActor
 final class RateLimitCoordinator {
     private weak var appState: AppState?
@@ -26,7 +27,6 @@ final class RateLimitCoordinator {
     private var lastClaudeFetchAt: Date?
     private var lastClaudeLiveModels: (account: ClaudeQuotaAccountScope, meters: [RateLimitMeter], observedAt: Date)?
     private var lastOpenCodeGoFetchAt: Date?
-    private var isPanelVisible = false
     private var fullRefreshTask: Task<Void, Never>?
     private var codexRefreshTask: Task<Void, Never>?
     private var codexRefreshID: UUID?
@@ -35,10 +35,12 @@ final class RateLimitCoordinator {
     private var openCodeGoRefreshTask: Task<Void, Never>?
     private var openCodeGoRefreshID: UUID?
     private var cliRefreshTask: Task<Void, Never>?
-    private var cliRefreshID: UUID?
-    private var activeCLIProviders: Set<ProviderRateLimit.Provider> = []
+    /// The CLI call that task is waiting for.
+    private var cliCall: Task<Void, Never>?
+    /// In the CLI call running now, and still waiting for theirs.
+    private var activeCLIProviders: [ProviderRateLimit.Provider] = []
+    private var waitingCLIProviders: [ProviderRateLimit.Provider] = []
     private var lastCLIFetchAt: [ProviderRateLimit.Provider: Date] = [:]
-    private var cliCancellationGeneration: UInt = 0
     private let fetchCodexLive: @MainActor () async throws -> ProviderRateLimit
     private let loadCodexCache: @MainActor () async -> ProviderRateLimit?
     private let readCodexFallback: @MainActor () async -> ProviderRateLimit
@@ -552,49 +554,50 @@ final class RateLimitCoordinator {
         await refreshOpenCodeGo()
     }
 
-    /// Fetches one versioned CLI envelope for the requested CLI-backed set.
+    /// Reads the CLI-backed products in one task, one call after another (two
+    /// `npx` at the same time can collide). A product asked for meanwhile
+    /// joins its running call or waits for the next one, spinning at once.
     /// The CLI isolates provider failures, while this boundary also guards the
-    /// current selection before starting and again before publishing results.
+    /// current selection before each call and again before publishing results.
     func refreshCLIProviders(_ providers: [ProviderRateLimit.Provider]) async {
         guard let appState else { return }
-        let requested = providers.reduce(into: [ProviderRateLimit.Provider]()) { result, provider in
-            guard provider.usesQuotaCLI,
-                  appState.isQuotaProviderSelected(provider),
-                  !result.contains(provider)
-            else { return }
-            result.append(provider)
-        }
+        let requested = providers.filter { $0.usesQuotaCLI && appState.isQuotaProviderSelected($0) }
         guard !requested.isEmpty else { return }
-
-        if let task = cliRefreshTask {
-            let alreadyCovered = activeCLIProviders
-            let cancellationGeneration = cliCancellationGeneration
-            await task.value
-            guard !Task.isCancelled, cancellationGeneration == cliCancellationGeneration else { return }
-            let remaining = requested.filter {
-                !alreadyCovered.contains($0) && appState.isQuotaProviderSelected($0)
-            }
-            if !remaining.isEmpty { await refreshCLIProviders(remaining) }
-            return
+        for provider in requested
+        where !activeCLIProviders.contains(provider) && !waitingCLIProviders.contains(provider) {
+            waitingCLIProviders.append(provider)
         }
+        appState.cliQuotaRefreshingProviders.formUnion(requested)
 
-        let refreshID = UUID()
-        let requestedSet = Set(requested)
-        activeCLIProviders = requestedSet
-        appState.cliQuotaRefreshingProviders.formUnion(requestedSet)
-        let task = Task { @MainActor [weak self] in
-            guard let self else { return }
-            await self.performCLIRefresh(requested)
-            if self.cliRefreshID == refreshID {
-                self.cliRefreshTask = nil
-                self.cliRefreshID = nil
+        let task = cliRefreshTask ?? Task { @MainActor [weak self] in
+            while !Task.isCancelled, let self, let providers = self.nextCLICall() {
+                let call = Task { await self.performCLIRefresh(providers) }
+                self.cliCall = call
+                // Ends once its process has, also when it was cancelled.
+                await withTaskCancellationHandler { await call.value } onCancel: { call.cancel() }
+                guard !Task.isCancelled else { return }
                 self.activeCLIProviders = []
-                self.appState?.cliQuotaRefreshingProviders.subtract(requestedSet)
+                // Those of a restarted call wait again and go on spinning.
+                self.appState?.cliQuotaRefreshingProviders.subtract(
+                    providers.filter { !self.waitingCLIProviders.contains($0) })
             }
+            if !Task.isCancelled { self?.cliRefreshTask = nil }
         }
-        cliRefreshID = refreshID
         cliRefreshTask = task
         await task.value
+    }
+
+    /// The products of the next call, still selected ones only. Antigravity
+    /// goes last and alone: it takes 4 to 20 s, and the others in its call
+    /// would wait for it.
+    private func nextCLICall() -> [ProviderRateLimit.Provider]? {
+        let switchedOff = waitingCLIProviders.filter { appState?.isQuotaProviderSelected($0) != true }
+        waitingCLIProviders.removeAll(where: switchedOff.contains)
+        appState?.cliQuotaRefreshingProviders.subtract(switchedOff)
+        let others = waitingCLIProviders.filter { $0 != .antigravity }
+        activeCLIProviders = others.isEmpty ? waitingCLIProviders : others
+        waitingCLIProviders.removeAll(where: activeCLIProviders.contains)
+        return activeCLIProviders.isEmpty ? nil : activeCLIProviders
     }
 
     private func performCLIRefresh(_ providers: [ProviderRateLimit.Provider]) async {
@@ -633,10 +636,10 @@ final class RateLimitCoordinator {
                         // when it carries the same timestamp (Grok re-reading
                         // the same log event), while a CLI cache answer still
                         // marks the card as showing older data.
-                        // Antigravity is the exception: the CLI answers from
-                        // its own record, which can drop a window (used after
-                        // its reset) without a newer timestamp, so its answer
-                        // is always the whole current view.
+                        // Antigravity is the exception: after a failed read
+                        // the CLI answers from its own record, which drops a
+                        // window past its reset without a newer timestamp, so
+                        // its answer is always the whole current view.
                         if provider == .antigravity {
                             upsert(snapshot)
                         } else if !upsertIfNewer(snapshot) {
@@ -710,20 +713,6 @@ final class RateLimitCoordinator {
         }
     }
 
-    /// Antigravity is read at most every 5 minutes on popover open
-    /// (maintainer, 2026-11-24, 《Antigravity额度读取-封号风险与新做法》). The
-    /// CLI decides whether Google is asked at all — only after Antigravity was
-    /// used, never more often than this — so asking the CLI sooner only spawns
-    /// a process that answers from its record.
-    nonisolated static let antigravityRefreshInterval: TimeInterval = 5 * 60
-
-    nonisolated static func popoverRefreshInterval(
-        for provider: ProviderRateLimit.Provider,
-        default maxAge: TimeInterval
-    ) -> TimeInterval {
-        provider == .antigravity ? antigravityRefreshInterval : maxAge
-    }
-
     func refreshCLIProvidersIfNeeded(
         _ providers: [ProviderRateLimit.Provider],
         maxAge: TimeInterval = 60
@@ -732,8 +721,7 @@ final class RateLimitCoordinator {
             // A read the egress check paused is tried again at every open.
             if currentSnapshot(provider)?.liveFailure?.isEgressPause == true { return true }
             guard let last = lastCLIFetchAt[provider] else { return true }
-            return Date().timeIntervalSince(last)
-                >= Self.popoverRefreshInterval(for: provider, default: maxAge)
+            return Date().timeIntervalSince(last) >= maxAge
         }
         await refreshCLIProviders(stale)
     }
@@ -790,24 +778,22 @@ final class RateLimitCoordinator {
         upsert(ProviderRateLimit(provider: provider, status: .noData, fetchedAt: nil))
     }
 
-    // MARK: - Panel lifecycle
+    // MARK: - Cancellation
 
-    /// Off-screen refreshes have no one to display them, and both providers now
-    /// cost a real round trip (Codex over HTTP, Claude over a subprocess), so
-    /// closing the panel cancels whatever is in flight.
-    ///
-    /// There is no live file watcher any more: the statusline capture that used
-    /// to justify one is gone, and both providers refresh on open instead.
-    func panelVisibilityChanged(visible: Bool) {
-        isPanelVisible = visible
-        if !visible {
-            fullRefreshTask?.cancel()
-            fullRefreshTask = nil
-            cancelCodexRefresh()
-            cancelClaudeRefresh()
-            cancelOpenCodeGoRefresh()
-            cancelCLIRefresh()
-        }
+    /// Quitting: the processes a read started would outlive the app. Closing
+    /// the panel does not come here (maintainer, 2026-12-31): a read takes up
+    /// to 20 s, so a glance would never see new numbers, nor would the next.
+    func cancelAllRefreshes() {
+        fullRefreshTask?.cancel()
+        fullRefreshTask = nil
+        cancelCodexRefresh()
+        cancelClaudeRefresh()
+        cancelOpenCodeGoRefresh()
+        cliRefreshTask?.cancel()
+        cliRefreshTask = nil
+        activeCLIProviders = []
+        waitingCLIProviders = []
+        appState?.cliQuotaRefreshingProviders = []
     }
 
     /// Stop an in-flight Claude probe the moment monitoring is switched off, so
@@ -818,10 +804,8 @@ final class RateLimitCoordinator {
         }
     }
 
-    // MARK: - Helpers
-
-    /// Stop network work when the UI that requested it disappears. The
-    /// generation id prevents a late completion from clearing a newer task.
+    /// Stop the read of a product that was switched off. The refresh id
+    /// prevents a late completion from clearing a newer task.
     func cancelCodexRefresh() {
         codexRefreshTask?.cancel()
         codexRefreshTask = nil
@@ -851,40 +835,42 @@ final class RateLimitCoordinator {
             lastClaudeLiveModels = nil
             cancelClaudeRefresh()
         case .kimiCode, .zCode, .grok, .cursor, .antigravity:
-            cancelCLIRefresh()
+            restartCLIRefresh(ifReading: provider)
+            waitingCLIProviders.removeAll { $0 == provider }
+            appState?.cliQuotaRefreshingProviders.remove(provider)
         case .opencodeGo:
             cancelOpenCodeGoRefresh()
         }
     }
 
     /// ZCode's Key and region are part of its cache/request identity. Drop its
-    /// debounce timestamp and cancel a shared CLI request only when that
-    /// request actually includes ZCode.
+    /// debounce timestamp and restart the running CLI call only when that call
+    /// actually includes ZCode.
     func zCodeCredentialContextDidChange() {
         lastCLIFetchAt[.zCode] = nil
-        if activeCLIProviders.contains(.zCode) {
-            cancelCLIRefresh()
-        }
+        restartCLIRefresh(ifReading: .zCode)
     }
 
-    /// The Cursor sign-in changed (signed in or out in Settings): a read in
-    /// flight used the previous one, so it is dropped and the next is not
-    /// debounced.
+    /// The Cursor sign-in changed (signed in or out in Settings): a call in
+    /// flight used the previous one, so it is restarted, and the next read is
+    /// not debounced.
     func cursorCredentialContextDidChange() {
         lastCLIFetchAt[.cursor] = nil
-        if activeCLIProviders.contains(.cursor) {
-            cancelCLIRefresh()
-        }
+        restartCLIRefresh(ifReading: .cursor)
     }
 
-    func cancelCLIRefresh() {
-        cliCancellationGeneration &+= 1
-        cliRefreshTask?.cancel()
-        cliRefreshTask = nil
-        cliRefreshID = nil
+    /// Stops the running CLI call because of one product in it: switched off,
+    /// or its Key or sign-in changed. The open or the click asked for the
+    /// others too, so the same task reads those still selected again once the
+    /// stopped call has ended.
+    private func restartCLIRefresh(ifReading provider: ProviderRateLimit.Provider) {
+        guard activeCLIProviders.contains(provider) else { return }
+        waitingCLIProviders = activeCLIProviders + waitingCLIProviders
         activeCLIProviders = []
-        appState?.cliQuotaRefreshingProviders = []
+        cliCall?.cancel()
     }
+
+    // MARK: - Helpers
 
     private nonisolated static func readCodexSessionFiles() async -> ProviderRateLimit {
         let task = Task.detached(priority: .userInitiated) {
@@ -958,8 +944,8 @@ final class RateLimitCoordinator {
 
     /// A cache paint replaces the numbers and their source, not the verdict on
     /// the live read: the card keeps the current reason until a live read
-    /// succeeds or reports again. Otherwise a refresh cancelled right after
-    /// the paint (panel closed) would erase a failure that never recovered.
+    /// succeeds or reports again. Otherwise the paint alone would erase a
+    /// failure that never recovered.
     private func carryingLiveFailure(_ cached: ProviderRateLimit) -> ProviderRateLimit {
         var painted = cached
         if painted.liveFailure == nil {

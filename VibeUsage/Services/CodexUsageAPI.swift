@@ -114,7 +114,7 @@ enum CodexUsageAPI {
         for attempt in 1...maxAttempts {
             if attempt > 1 {
                 // 0.5s / 1s exponential backoff between attempts; a cancelled
-                // sleep (popover closed mid-fetch) aborts the whole fetch.
+                // sleep (switched off mid-fetch) aborts the whole fetch.
                 try await Task.sleep(for: .milliseconds(500 * (1 << (attempt - 2))))
             }
             // Direct to OpenAI: confirm the egress before the token goes out,

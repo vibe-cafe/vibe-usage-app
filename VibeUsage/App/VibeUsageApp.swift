@@ -76,5 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // or it would keep polling (and could finish signing in) with nothing
         // left to keep the sign-in or watch the proxy.
         appState.cursorLogin.cancelSignIn()
+        // Quota reads outlive the panel, but not the app.
+        appState.cancelRateLimitRefreshes()
     }
 }

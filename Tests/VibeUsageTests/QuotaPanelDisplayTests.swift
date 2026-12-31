@@ -450,6 +450,40 @@ struct QuotaPanelDisplayTests {
         }
     }
 
+    /// Numbers that are not from the read just made say how old they are, in
+    /// the hover popover only: the classic card's line stays as it was.
+    @Test func thePopoverSaysHowOldAKeptReadingIs() throws {
+        let ages: [(TimeInterval?, String?)] = [
+            (0, "刚刚"), (59, "刚刚"), (12.5 * 60, "12 分钟前"), (3.9 * hours, "3 小时前"), (49 * hours, "2 天前"), (nil, nil),
+        ]
+        for (age, text) in ages {
+            func note(_ source: ProviderRateLimit.Source, _ failure: ProviderRateLimit.LiveFailure? = nil) -> String? {
+                var quota = fixtures[0]
+                quota.dataAsOf = age.map { now.addingTimeInterval(-$0) }
+                quota.source = source
+                quota.liveFailure = failure
+                return panel(quota).detail?.sourceNote
+            }
+            #expect(note(.live) == nil)
+            // An earlier read of our own: when it was; unknown, as before.
+            #expect(note(.cache) == (text.map { "\($0)读取" } ?? "来源：缓存"))
+            #expect(note(.cache, .programNoAnswer) == (text.map { "\($0)读取" } ?? "来源：缓存") + " · 没有返回额度")
+            #expect(note(.live, .programNoAnswer) == (text.map { "\($0)读取" } ?? "来源：上次实时读取") + " · 没有返回额度")
+            // Paused: the reason is already the popover's first line.
+            #expect(note(.live, .egressUnconfirmed) == (text.map { "\($0)读取" } ?? "来源：上次实时读取"))
+            // Any other source keeps its name.
+            let aged = text.map { " · \($0)" } ?? ""
+            #expect(note(.desktopRecord) == "来源：Claude 桌面端记录\(aged)")
+            #expect(note(.localLog, .endpointTimedOut) == "来源：本地日志\(aged) · 读取超时")
+
+            var classic = fixtures[0]
+            classic.dataAsOf = age.map { now.addingTimeInterval(-$0) }
+            classic.source = .cache
+            classic.liveFailure = .programNoAnswer
+            #expect(RateLimitCardView.staleDataNote(for: classic) == "来源：缓存 · 没有返回额度")
+        }
+    }
+
     @Test func policyKeepsTheDesktopReadingAndExplainsOnlyTheLiveRead() throws {
         var quota = snapshot(.claudeCode, .init(utilization: 28), nil)
         quota.source = .desktopRecord

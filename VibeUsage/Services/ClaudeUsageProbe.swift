@@ -112,7 +112,7 @@ enum ClaudeUsageProbe {
     // MARK: - Entry point
 
     /// Try each discovered binary in order until one answers. Runs entirely off
-    /// the main actor; honors task cancellation (panel closed mid-probe) by
+    /// the main actor; honors task cancellation (switched off mid-probe) by
     /// terminating the child process. Starts nothing when the organization's
     /// policy forces Claude Code's nonessential traffic off.
     static func fetch(now: Date = Date()) async throws -> ProviderRateLimit {
@@ -175,7 +175,7 @@ enum ClaudeUsageProbe {
         let deadline = ProcessInfo.processInfo.systemUptime + max(0, timeout)
         var lastError: Error = ProbeError.noResponse
         var untried = 0
-        // A cancelled refresh (panel closed) keeps the previous completed
+        // A cancelled refresh (switched off) keeps the previous completed
         // record instead of replacing it with a half-run one.
         func finish() { lastAttempts.store(recorder, untried: untried) }
         for (index, candidate) in candidates.enumerated() {
@@ -668,7 +668,7 @@ enum ClaudeUsageProbe {
                 return data
             } catch {
                 // Preserve cancellation as the public result so `fetch` never
-                // moves on to another candidate after the panel has closed.
+                // moves on to another candidate after the card was switched off.
                 try Task.checkCancellation()
                 throw error
             }

@@ -529,6 +529,73 @@ struct ModernPanelTests {
         #expect(fixture.cliReads.count == 1)
     }
 
+    /// 「显示订阅配额」 off on a native panel: nobody can see a quota, so none
+    /// is read, and nothing is left loading or reported as a problem.
+    @Test @MainActor
+    func hiddenQuotasAreNotReadOnOpenOrUpdate() async {
+        let fixture = QuotaFixture([.codex, .kimiCode])
+        defer { fixture.tearDown() }
+        let state = fixture.state
+        state.showQuotaSection = false
+        await state.panelWillOpen().value
+        await state.updatePanelData()
+        #expect(fixture.codexReads == 0 && fixture.cliReads.isEmpty)
+        #expect(!state.isRefreshingQuotas(.all))
+        for provider in [ProviderRateLimit.Provider.codex, .kimiCode] {
+            #expect(state.quotaWarningSnapshot(for: provider) == nil)
+        }
+
+        // Settings acts on one product and still reads it, and shows the outcome.
+        await state.refreshRateLimit(for: .codex)
+        #expect(fixture.codexReads == 1)
+        #expect(state.quotaWarningSnapshot(for: .codex) != nil)
+
+        // Shown again with the panel closed: the next open reads.
+        state.rateLimitPanelVisibilityChanged(visible: false)
+        state.showQuotaSection = true
+        await Task.yield()
+        #expect(fixture.cliReads.isEmpty)
+        #expect(state.quotaWarningSnapshot(for: .kimiCode) != nil)
+        await state.panelWillOpen().value
+        #expect(fixture.cliReads == [[.kimiCode]])
+    }
+
+    @Test @MainActor
+    func updatingPanelDataWithHiddenQuotasOnlySyncs() async {
+        let fixture = QuotaFixture(
+            [.codex, .kimiCode], config: VibeUsageConfig(apiKey: "fixture", apiUrl: "https://example.test")
+        )
+        defer { fixture.tearDown() }
+        var syncs = 0
+        fixture.state.runSync = {
+            syncs += 1
+            return (.failure(.timeout), nil)
+        }
+        fixture.state.showQuotaSection = false
+        await fixture.state.updatePanelData()
+        #expect(syncs == 1)
+        #expect(fixture.codexReads == 0 && fixture.cliReads.isEmpty)
+    }
+
+    /// Quotas that appear on an open panel are read at once, by the switch or
+    /// by a skin; a skin is read for whatever the switch says.
+    @Test(arguments: [false, true]) @MainActor
+    func quotasShownOnAnOpenPanelAreReadAtOnce(bySkin: Bool) async {
+        let fixture = QuotaFixture([.codex, .kimiCode])
+        defer { fixture.tearDown() }
+        let state = fixture.state
+        state.showQuotaSection = false
+        await state.panelWillOpen().value
+        #expect(fixture.codexReads == 0)
+
+        if bySkin { state.selectSkin("fixture") } else { state.showQuotaSection = true }
+        await waitUntil { fixture.codexReads == 1 && fixture.cliReads == [[.kimiCode]] }
+        guard bySkin else { return }
+        await waitUntil { !state.isRefreshingQuotas(.all) }
+        await state.updatePanelData()
+        #expect(fixture.codexReads == 2 && fixture.cliReads.count == 2)
+    }
+
     @Test @MainActor
     func refreshSpinnerFollowsTheScope() {
         let fixture = QuotaFixture([.codex, .kimiCode])

@@ -687,6 +687,12 @@ struct PanelScene {
         PanelScene(id: "73-系统代理没响应-保留旧数字-指着 Codex",
                    syncStatus: .paused("系统代理没响应，已暂停同步"), recent: .init(), quotas: .proxyUnresolvedKept(.cache),
                    quotaPreview: .init(hoveredOverviewBadge: .codex)),
+        PanelScene(id: "74-Antigravity 没有返回额度-指着看旧数字多久前",
+                   subscriptions: [.claudeCode, .codex, .antigravity, .cursor], recent: .init(),
+                   quotas: .antigravityNoAnswer, quotaPreview: .init(hoveredOverviewBadge: .antigravity)),
+        PanelScene(id: "75-Antigravity 没有返回额度-显示两小时前的数字",
+                   subscriptions: [.claudeCode, .codex, .antigravity, .cursor], recent: .init(),
+                   quotas: .antigravityNoAnswer),
     ]
 }
 

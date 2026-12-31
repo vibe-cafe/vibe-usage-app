@@ -114,6 +114,9 @@ struct QuotaSubscriptionDisplay {
     let liveFailure: ProviderRateLimit.LiveFailure?
     private let reading: Reading
     let sourceNote: String?
+    /// The last read did not succeed and the numbers still shown are at least
+    /// 30 minutes old: without the row's 「!」 they would look current.
+    let showsOldNumbers: Bool
     let buttonRemaining: Double?
     let buttonPercent: Double?
     var readState: ReadState { reading.state }
@@ -163,10 +166,12 @@ struct QuotaSubscriptionDisplay {
         } else {
             rows = []
         }
-        sourceNote = rows.isEmpty ? nil : QuotaStatusText.sourceNote(for: snapshot, inPopover: true)
+        sourceNote = rows.isEmpty ? nil : QuotaStatusText.sourceNote(for: snapshot, popoverNow: now)
         let plan = rows.filter { !$0.isExtra }
         let current = plan.filter { $0.remaining != nil }
         tightest = current.min { ($0.remaining ?? 100) < ($1.remaining ?? 100) }
+        showsOldNumbers = snapshot.liveFailure != nil && tightest != nil
+            && snapshot.dataAsOf.map { now.timeIntervalSince($0) >= 30 * 60 } == true
         buttonRemaining = reportedExhausted ? 0 : tightest?.remaining
         buttonPercent = reportedExhausted ? mode.percent(used: 100) : tightest?.percent(in: mode)
 
